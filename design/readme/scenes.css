@@ -1,0 +1,17 @@
+/* The layout around the real interface. White or GitHub's dark background, and the interface's own font. */
+:root { --paper:light-dark(#fff,#0d1117); }
+html, body, main, #project, #home { background:var(--paper)!important; }
+body { display:block; }
+main { position:absolute; inset:0; height:100vh; }
+.side, #facts, .zoom, #tools, #notice, #unfold, #say, .close { display:none!important; }
+.say { position:absolute; z-index:9; color:light-dark(#14171a,#f2f4f5); }
+.say h1 { font-size:46px; line-height:1.06; font-weight:680; letter-spacing:-.028em; text-wrap:balance; }
+.say p { margin-top:12px; font-size:21px; line-height:1.32; letter-spacing:-.008em; color:light-dark(#50575d,#a9b1b8); text-wrap:balance; }
+.say svg { display:block; width:150px; height:auto; margin-bottom:22px; fill:currentColor; stroke:none; }
+.copy { position:absolute!important; transform-origin:0 0; z-index:5; }
+.copy header svg:not([aria-hidden]) , .copy header svg:has(.fruit) { display:none!important; }
+html, body, main { overflow:clip!important; }
+::-webkit-scrollbar { display:none; }
+[data-scene=every-project] #home { inset:auto!important; left:-24px!important; top:190px!important; width:1000px!important; height:700px!important; overflow:hidden!important; transform-origin:0 0; transform:rotate(-7deg) skewX(4deg) scaleY(.95); }
+[data-scene=every-project] :is(.hc-hello,.hc-find,.hc-saved) { display:none!important; }
+[data-scene=every-project] .hc-col { padding-top:14px!important; }

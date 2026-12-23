@@ -1,0 +1,26 @@
+{
+  "project": "Web shop API: sells tickets and emails them as PDF",
+  "folders": [
+    {"path": "src/orders", "purpose": "Order lifecycle, from cart to refund"}
+  ],
+  "files": [
+    {"path": "src/orders/checkout.ts", "purpose": "Reserves seats and charges the card; the only code that creates orders", "keywords": ["payment", "seats"]}
+  ],
+  "links": [
+    {"from": "src/orders/checkout.ts", "to": "src/jobs/ticket.ts", "kind": "triggers", "why": "Queues the PDF ticket once the charge succeeds"}
+  ],
+  "flows": [
+    {
+      "name": "Buy a ticket",
+      "steps": [
+        {"path": "src/routes/buy.ts", "does": "Validates the cart"},
+        {"path": "src/orders/checkout.ts", "does": "Charges and saves the order"},
+        {"path": "src/jobs/ticket.ts", "does": "Emails the PDF"}
+      ],
+      "why": "The email is queued so a slow mail server cannot fail a payment"
+    }
+  ],
+  "notes": [
+    {"kind": "decision", "text": "Seats are held for 10 minutes in Redis", "why": "Database locks blocked other buyers", "files": ["src/orders/checkout.ts"]}
+  ]
+}

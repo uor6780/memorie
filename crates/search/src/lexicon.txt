@@ -1,0 +1,459 @@
+abrir open
+acceso access login
+activar enable activate
+actualizar update refresh
+admin admin
+administrador admin
+agotar drain exhaust
+ajuste setting
+aleman german
+alerta alert
+alinear align
+almacenamiento storage
+ancho width
+animacion animation
+anterior previous
+apagar off shutdown
+aplicacion app application
+aprobar approve
+arbol tree
+archivo file
+arrancar start boot
+arranque startup start
+arrastrar drag
+asignar assign
+atajo shortcut
+audio audio
+autenticacion auth authentication
+autorizacion authorization permission
+aviso notice notification alert
+ayuda help
+bandeja tray inbox
+barra bar
+base database
+batalla battle
+bateria battery
+biblioteca library
+bloquear block lock
+bloqueo lock block
+borrar delete remove
+boton button
+bucle loop
+buscador search
+buscar search find
+busqueda search
+buzon mailbox inbox
+cabecera header
+cache cache
+caducar expire
+caducidad expiry expire
+calcular calculate compute
+calculo calculation compute
+calendario calendar
+camara camera
+cambio change
+campo field
+canal channel
+cancelar cancel
+cancion song
+cantidad quantity amount
+capa layer
+capitulo chapter
+captura screenshot capture
+carga load upload
+cargar load
+carpeta folder directory
+carrito cart
+categoria category
+centavo cent
+centimo cent
+cerrar close
+chat chat
+cierre close
+cifrado encrypt cipher
+ciudad city
+clave key password
+cliente client customer
+cobro charge payment
+codigo code
+cola queue
+colgar hang freeze
+color color
+columna column
+comentario comment
+compartir share
+compilar build compile
+compra purchase order checkout
+comprar buy checkout
+comprobar check verify
+comunidad community
+conectar connect
+conexion connection
+configuracion config settings
+consola console terminal
+consulta query
+contador counter
+contar count
+contenedor container
+contenido content
+contrasena password
+contrato contract
+control control
+convertir convert
+copia copy backup
+correo email mail
+cortar cut truncate
+credencial credential
+cuadricula grid
+cuenta account
+cuerpo body
+cupon coupon
+curso course
+cursor cursor
+dato data
+decimal decimal cent
+defecto default
+depurar debug
+derecha right
+desactivar disable deactivate
+desarrollo development
+desbordar overflow
+descarga download
+desconectar disconnect
+descripcion description
+descuento discount
+deshacer undo
+deslizar swipe scroll
+desplazamiento scroll offset
+desplazar scroll
+desplegar deploy
+despliegue deploy
+detectar detect
+detener stop
+devolucion refund return
+devolver refund return
+dia day date
+dibujar draw render
+dinero money payment
+direccion address
+disco disk
+diseno design layout
+dispositivo device
+documentacion docs
+documento document
+dominio domain
+duplicado duplicate
+duplicar duplicate copy
+duracion duration
+editar edit
+ejecutar run execute
+ejemplo example
+elegir choose select
+empleado employee
+empresa company
+encabezado header
+encender on start
+encontrar find
+enlace link
+enlazar link
+entorno environment env
+entrada input entry
+entrega delivery
+enviar send
+envio shipping send
+equipo team
+error error
+escala scale
+escanear scan
+escribir write
+espacio space
+espanol spanish
+espera wait
+esperar wait await
+esquema schema
+esquina corner
+estadistica statistics stats
+estado state status
+estilo style css
+estrella star
+etiqueta label tag
+evento event
+excepcion exception
+exportar export
+extension extension
+extraer extract
+factura invoice bill
+fallar fail
+favorito favorite favourite
+fecha date
+fila row
+filtro filter
+firma signature sign
+flecha arrow
+fondo background
+formato format
+formulario form
+foto photo image
+frances french
+fuente font source
+funcion function
+gancho hook
+gasto expense
+generar generate
+gestion management
+gestor manager
+girar rotate
+grafico chart graph
+grafo graph
+grupo group
+guardar save store
+habitacion room
+hijo child
+hilo thread
+historial history
+hoja sheet
+hora time hour
+horario schedule
+icono icon
+identidad identity
+identificador id identifier
+idioma language locale
+imagen image
+importar import
+imprimir print
+impuesto tax
+indice index
+informe report
+ingles english
+iniciar start init
+inicio home start
+insertar insert
+instalar install
+instantanea snapshot
+intentar try attempt
+intento attempt
+interfaz ui interface
+interruptor switch toggle
+inventario inventory stock
+invitacion invite invitation
+invitado guest
+italiano italian
+izquierda left
+juego game
+jugador player
+largo long length
+latencia latency
+lector reader
+leer read
+lenguaje language
+lento slow
+letra font letter
+libro book
+ligero light
+limitar limit
+limite limit
+limpiar clean clear
+limpieza cleanup clean
+linea line
+lista list
+llamada call
+llave key
+lote batch
+lugar place location
+mapa map
+maquina machine
+marca brand mark
+marcador bookmark marker
+margen margin
+memoria memory
+mensaje message
+menu menu
+mes month
+miembro member
+migracion migration migrate
+mitad half
+modal modal dialog
+modo mode theme
+moneda currency
+mostrar show display
+mover move
+movil mobile phone
+musica music
+navegador browser
+negativo negative
+negrita bold
+nivel level
+nodo node
+nombre name
+nota note
+notificacion notification
+nube cloud
+numero number
+ocultar hide
+oculto hidden
+opcion option
+orden order
+ordenar sort order
+origen origin source
+oscuro dark
+padre parent
+pagina page
+pago payment
+palabra word
+panel panel dashboard
+pantalla screen
+paquete package
+parpadear flicker blink
+partida match game
+pausa pause
+pausar pause
+pedido order
+pedir request ask
+perder lose lost
+perfil profile
+permiso permission role
+permitir allow
+peso weight
+pestana tab
+peticion request
+pico spike peak
+pie footer
+pila stack
+pintar paint render
+plano plan flat
+plantilla template
+plazo deadline
+portugues portuguese
+posicion position
+precio price
+predeterminado default
+pregunta question
+privado private
+producto product
+programar schedule
+progreso progress
+proveedor provider supplier
+proyecto project
+prueba test
+publicar publish post
+publico public
+puerto port
+puntero pointer
+punto point dot
+puntuacion score
+quedar remain
+raiz root
+raton mouse
+reanudar resume
+recargar reload refresh
+rechazar reject
+recibir receive
+recibo receipt invoice
+reconectar reconnect
+recordatorio reminder
+recorrido tour path
+recortar crop trim
+recuperar recover restore
+red network
+redactar redact write
+redondeo round
+reducir reduce
+reembolso refund
+referencia reference
+registro log register record
+regla rule
+rehacer redo
+reiniciar restart reset
+reintento retry
+reloj clock
+rendimiento performance
+repetir repeat retry
+reproducir play
+reproductor player
+reserva booking reservation
+responder reply respond
+respuesta response reply
+restablecer reset
+restaurar restore
+resultado result
+resumen summary
+retraso delay lag
+revertir rollback revert
+robot bot robot
+rol role
+rueda wheel
+ruido noise
+ruta route path
+saldo balance
+salir logout exit
+salto jump skip
+secreto secret
+seguridad security
+seleccion selection
+seleccionar select
+sensor sensor
+servidor server
+sesion session
+siguiente next
+silenciar silence mute
+silencio silence mute
+simbolo symbol
+sincronizacion sync
+sincronizar sync
+sitio site
+sobrescribir overwrite
+solicitud request
+sombra shadow
+sonido sound
+subida upload
+subir upload
+suma sum total
+suscripcion subscription
+suscriptor subscriber
+tabla table
+tamano size
+tardar slow delay
+tarea task job
+tarjeta card
+tecla key
+teclado keyboard
+telefono phone
+tema theme
+temperatura temperature
+temporal temporary temp
+temporizador timer
+texto text
+tiempo time
+tienda shop store
+tipo type kind
+titulo title
+total total
+traduccion translation
+traducir translate
+transparente transparent
+ubicacion location
+umbral threshold
+unidad unit
+unir join merge
+usuario user
+vacia empty
+vacio empty
+validacion validation
+validar validate
+valor value
+vehiculo vehicle
+velocidad speed
+vencer expire due
+vencimiento expiry due
+venta sale
+ventana window dialog
+verificar verify check
+version version
+viaje trip travel
+video video
+vinculo link
+visita visit
+vista view
+vivo live
+voz voice
+zona zone

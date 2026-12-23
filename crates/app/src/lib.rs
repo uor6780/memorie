@@ -1,0 +1,12 @@
+//! Turns the memory of each project into what the interface draws.
+
+pub mod command;
+mod export;
+mod forget;
+mod notice;
+mod person;
+
+pub use export::{connect_data, connect_text, export, page_data, script};
+pub use forget::forget;
+pub use notice::notice;
+pub use person::first_name;

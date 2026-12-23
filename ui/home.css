@@ -1,0 +1,174 @@
+#home.mounted.mounted { inset: 0; max-width: none; margin: 0; }
+.home-cards {
+  position: relative;
+  color: light-dark(#1b1b1b, #f0f0f0);
+  font: 400 12px/16px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.home-cards .hc-canvas {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  pointer-events: none;
+}
+.home-cards .hc-col {
+  position: relative;
+  box-sizing: border-box;
+  width: min(1104px, 100% - 64px);
+  margin: 0 auto;
+  padding-top: clamp(32px, 16vh, 180px);
+}
+
+/* The letters are drawn by the canvas, out of contour lines; the text itself stays for reading and selecting. */
+.home-cards .hc-hello {
+  height: 84px;
+  margin: 0;
+  overflow: hidden;
+  color: transparent;
+  font-size: 64px;
+  font-weight: 600;
+  line-height: 84px;
+  text-align: center;
+  white-space: nowrap;
+}
+.home-cards.flat .hc-hello { color: inherit; text-overflow: ellipsis; }
+
+.home-cards .hc-find {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  box-sizing: border-box;
+  width: min(560px, 100%);
+  height: 48px;
+  margin: 22px auto 0;
+  padding: 0 16px;
+  border: 1px solid light-dark(#cfcfcf, #3d3d3d);
+  border-radius: 12px;
+  background: light-dark(#fff, #232323);
+  box-shadow: 0 1px 2px light-dark(rgb(0 0 0 / .06), rgb(0 0 0 / .3)), 0 8px 18px -12px light-dark(rgb(0 0 0 / .22), rgb(0 0 0 / .7));
+  cursor: text;
+  transition: border-color .15s;
+}
+.home-cards .hc-find:hover { border-color: light-dark(#a9a9a9, #5a5a5a); }
+.home-cards .hc-find:focus-within { border-color: light-dark(#1b1b1b, #f0f0f0); }
+.home-cards .hc-find svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: light-dark(#5f5f5f, #a9a9a9);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+.home-cards .hc-find input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: inherit;
+  font: 400 16px/20px inherit;
+  font-family: inherit;
+  font-size: 16px;
+}
+.home-cards .hc-find input::placeholder { color: light-dark(#6a6a6a, #9c9c9c); opacity: 1; }
+
+.home-cards .hc-saved {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: baseline;
+  gap: 9px;
+  height: 40px;
+  margin: 26px 0 40px;
+  color: light-dark(#555, #b0b0b0);
+  font-size: 16px;
+  line-height: 40px;
+}
+.home-cards .hc-read { position: absolute; opacity: 0; }
+.home-cards .hc-num {
+  display: flex;
+  height: 40px;
+  color: light-dark(#1b1b1b, #f0f0f0);
+  font-size: 32px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.home-cards .hc-wheel {
+  height: 40px;
+  overflow: hidden;
+  -webkit-mask: linear-gradient(transparent 6%, #000 22% 78%, transparent 94%);
+  mask: linear-gradient(transparent 6%, #000 22% 78%, transparent 94%);
+}
+.home-cards .hc-wheel > span {
+  display: block;
+  transition: transform .72s cubic-bezier(.2, .75, .2, 1);
+}
+.home-cards .hc-wheel > span::before { content: '0\a 1\a 2\a 3\a 4\a 5\a 6\a 7\a 8\a 9'; white-space: pre; }
+.home-cards .hc-comma::before { content: ','; }
+.home-cards .hc-none {
+  position: absolute;
+  right: 0;
+  left: 0;
+  margin: 24px 0;
+  color: light-dark(#555, #b0b0b0);
+  font-size: 14px;
+  text-align: center;
+}
+
+.home-cards .hc-grid {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.home-cards .hc-grid > li { position: absolute; }
+.home-cards .hc-grid > li[hidden] { display: none; }
+.home-cards .hc-card {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border: 1px solid light-dark(#d6d6d6, #363636);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px light-dark(rgb(0 0 0 / .05), rgb(0 0 0 / .3)), 0 8px 18px -12px light-dark(rgb(0 0 0 / .22), rgb(0 0 0 / .7));
+  color: inherit;
+  text-decoration: none;
+  transition: border-color .18s, box-shadow .18s;
+}
+.home-cards.flat .hc-card { background: light-dark(#fff, #0c0e10); }
+.home-cards .hc-card:hover {
+  border-color: light-dark(#a0a0a0, #666);
+  box-shadow: 0 1px 2px light-dark(rgb(0 0 0 / .06), rgb(0 0 0 / .3)), 0 12px 22px -12px light-dark(rgb(0 0 0 / .38), rgb(0 0 0 / .9));
+}
+.home-cards .hc-card:focus-visible {
+  outline: 2px solid light-dark(#1b1b1b, #f0f0f0);
+  outline-offset: 3px;
+}
+.home-cards .hc-view { position: absolute; inset: 0; }
+.home-cards .hc-view svg { display: block; box-sizing: border-box; width: 100%; height: 100%; padding: 14px 14px 58px; }
+.home-cards .hc-foot {
+  position: absolute;
+  inset: auto 0 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1px 16px;
+  padding: 0 14px 11px;
+  color: light-dark(#4a4f53, #bfc4c8);
+  font-variant-numeric: tabular-nums;
+}
+.home-cards .hc-name {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  color: light-dark(#1b1b1b, #f5f5f5);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 19px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-cards .hc-when { grid-area: 2 / 1; }
+.home-cards .hc-side { grid-area: 2 / 2; display: flex; gap: 12px; }
+.home-cards .hc-err { color: light-dark(#bd2f24, #ff8276); font-weight: 600; }

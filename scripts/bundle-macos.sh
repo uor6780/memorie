@@ -1,0 +1,73 @@
+#!/bin/sh
+# Builds target/Memorie.app with both binaries inside. The bundle is not signed with a developer identity.
+# Usage: scripts/bundle-macos.sh [debug|release]
+set -eu
+
+profile="${1:-release}"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+target="${CARGO_TARGET_DIR:-$root/target}"
+bundle="$target/Memorie.app"
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+cd "$root"
+case "$profile" in
+  release)
+    # Keeps the paths of this computer out of the binaries.
+    RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build" \
+      cargo build --release --locked -p cli -p app
+    ;;
+  debug) cargo build -p cli -p app ;;
+  *) echo "usage: $0 [debug|release]" >&2; exit 2 ;;
+esac
+
+contents="$work/Memorie.app/Contents"
+mkdir -p "$contents/MacOS" "$contents/Resources"
+cp "$target/$profile/memorie" "$target/$profile/memorie-app" "$contents/MacOS/"
+
+# The mark on a white rounded tile, with the margins macOS icons have.
+{
+  printf '%s' '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">'
+  printf '%s' '<rect x="100" y="100" width="824" height="824" rx="185" fill="#fff" stroke="#d9d9d9" stroke-width="2"/>'
+  # The mark turns white on dark systems; the tile is always white.
+  sed -e 's/@media(prefers-color-scheme:dark){[^}]*}}//' \
+    -e 's/<svg /<svg x="232" y="232" width="560" height="560" /' "$root/design/brand/memorie-mark.svg"
+  printf '%s' '</svg>'
+} > "$work/icon.svg"
+sips -s format png "$work/icon.svg" --out "$work/icon.png" >/dev/null
+mkdir "$work/icon.iconset"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" "$work/icon.png" --out "$work/icon.iconset/icon_${size}x${size}.png" >/dev/null
+  double=$((size * 2))
+  sips -z "$double" "$double" "$work/icon.png" --out "$work/icon.iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$work/icon.iconset" -o "$contents/Resources/Memorie.icns"
+
+cat > "$contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Memorie</string>
+  <key>CFBundleDisplayName</key><string>Memorie</string>
+  <key>CFBundleIdentifier</key><string>app.memorie.desktop</string>
+  <key>CFBundleExecutable</key><string>memorie-app</string>
+  <key>CFBundleIconFile</key><string>Memorie</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+plutil -lint "$contents/Info.plist" >/dev/null
+
+# An ad hoc signature is needed to run on Apple silicon; it carries no identity.
+codesign --force --deep --sign - "$work/Memorie.app"
+
+rm -rf "$bundle"
+mv "$work/Memorie.app" "$bundle"
+echo "$bundle"

@@ -1,0 +1,593 @@
+//! What Memorie saved, from the usage of real runs and against itself.
+//!
+//! Every call sends the start of its run again: instructions, tools and skills.
+//! A light agent starts smaller, so each of its calls sent that much less than
+//! an ordinary subagent would have. How that one would have started comes from
+//! the user's own ordinary runs, without what Memorie adds to them: their
+//! median start, or less if the session that launched the light agent was
+//! itself smaller than usual.
+//!
+//! What it cost is taken off: agents with every tool that a light one had to
+//! start, light runs that had to be done again, and all the text Memorie put in
+//! any chat, for as many calls as it stayed there.
+//!
+//! Both sides count from the install of the savings. What Memorie added before
+//! is told apart, since there was nothing yet to set against it.
+
+use std::collections::HashMap;
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+
+use crate::read::{self, Call, Session};
+use crate::report::short;
+use crate::totals::{READ, READ_WHOLE, WRITE, WRITE_1H, median, reported};
+
+/// Fewer runs than this on a side are not enough to compare.
+pub const MIN_RUNS: usize = 20;
+
+/// Built-in agents with every default tool: the ones a light agent stands in for.
+/// Forks, workflow steps and the user's own agents start differently for other
+/// reasons.
+const ORDINARY: [&str; 4] = ["general-purpose", "claude", "Explore", "Plan"];
+/// Agents with every tool, which a light one can ask for.
+const FULL: [&str; 3] = ["claude", "full", "memorie-full"];
+/// Light agents whose instructions may not be in the transcript.
+const LIGHT: [&str; 4] =
+    ["memorie-light", "memorie-worker", "memorie-explorer", "memorie-general-purpose"];
+/// Fitted to how much real chats grew. Only used for the text Memorie adds.
+const CHARS_PER_TOKEN: f64 = 2.2;
+
+/// Changes when the cached facts change their meaning.
+const VERSION: u32 = 3;
+
+/// One kind of subagent run.
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct Side {
+    pub runs: usize,
+    pub calls: usize,
+    /// Median context of the first call.
+    pub start: f64,
+    /// Median weighted cost of a run, with cache reads at their price and whole.
+    pub run_cost: f64,
+    pub run_cost_reads_whole: f64,
+    /// Weighted cost of all runs divided by their calls.
+    pub call_cost: f64,
+    pub call_cost_reads_whole: f64,
+}
+
+/// The same tokens as they were sent, and weighted with cache reads at their
+/// price and whole.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Tokens {
+    pub sent: f64,
+    pub weighted: f64,
+    pub weighted_reads_whole: f64,
+}
+
+impl Tokens {
+    fn times(self, by: f64) -> Self {
+        Tokens {
+            sent: self.sent * by,
+            weighted: self.weighted * by,
+            weighted_reads_whole: self.weighted_reads_whole * by,
+        }
+    }
+
+    fn add(&mut self, more: Tokens) {
+        self.sent += more.sent;
+        self.weighted += more.weighted;
+        self.weighted_reads_whole += more.weighted_reads_whole;
+    }
+}
+
+/// What the net saving is made of.
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct Parts {
+    /// Smaller starts of light agents. Negative if they started larger.
+    pub smaller_starts: Tokens,
+    /// Taken off: the starts of agents with every tool that light ones launched.
+    pub full_agents: Tokens,
+    pub full_agent_runs: usize,
+    /// Taken off: everything sent by light runs that stopped for lack of a tool.
+    pub done_again: Tokens,
+    pub done_again_runs: usize,
+    /// Taken off: what Memorie added to every chat (estimated from its length).
+    pub added: Tokens,
+    /// The same before the savings were installed. In no net figure.
+    pub added_before: Tokens,
+}
+
+impl Parts {
+    fn net(&self, of: fn(&Tokens) -> f64) -> f64 {
+        of(&self.smaller_starts) - of(&self.full_agents) - of(&self.done_again) - of(&self.added)
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct Savings {
+    pub light: Side,
+    pub ordinary: Side,
+    /// Median start an ordinary subagent would have had in place of each light one.
+    pub replaced_start: Option<f64>,
+    pub parts: Parts,
+    /// Tokens not sent, most of them cache reads, less everything taken off.
+    /// Negative if Memorie added more. `None` until a light agent was used and
+    /// there are enough ordinary runs to know their usual start.
+    pub net_tokens: Option<f64>,
+    /// The same weighted by price, in tokens of plain input.
+    pub net_weighted: Option<f64>,
+    /// The same if the plan counts cache reads whole.
+    pub net_weighted_reads_whole: Option<f64>,
+    /// When the savings were installed, in seconds since 1970: what is counted
+    /// starts there. `None` counts everything.
+    pub since: Option<f64>,
+    /// Both sides have enough runs to compare them.
+    pub comparable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+enum Kind {
+    Main,
+    Light,
+    Ordinary,
+    Other,
+}
+
+/// Facts of one transcript. Numbers and opaque ids, never text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Run {
+    kind: Kind,
+    /// It began before the savings were installed.
+    old: bool,
+    /// It had every tool.
+    full: bool,
+    first: String,
+    calls: usize,
+    start: f64,
+    /// Part of the start that Memorie added.
+    own_start: f64,
+    /// Context of the first call of the session that launched it.
+    parent: Option<f64>,
+    /// The call that launched it.
+    by: Option<String>,
+    launched: Vec<String>,
+    handed_back: bool,
+    whole: Tokens,
+    /// Weight of one token of the start, added up over the calls.
+    carried: Tokens,
+    /// What Memorie added, added up over the calls that sent it. In a light run
+    /// only what came after the start, which already counts.
+    added: Tokens,
+    /// The part of it that was sent before the savings were installed is here instead.
+    added_before: Tokens,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Entry {
+    size: u64,
+    changed: u64,
+    run: Option<Run>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Cache {
+    version: u32,
+    since: Option<f64>,
+    files: HashMap<String, Entry>,
+}
+
+/// Everything known about the transcripts still on disk.
+#[derive(Debug, Default)]
+pub struct Measured {
+    /// Each with the folder of its project.
+    runs: Vec<(String, Run)>,
+    since: Option<f64>,
+}
+
+/// Reads the transcripts of the user whose home folder is `home`. Only changed
+/// ones are read again, so it is fast after the first time.
+pub fn measured(home: &Path) -> Measured {
+    let own = std::env::var_os("HOME").is_some_and(|mine| Path::new(&mine) == home);
+    let base = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| own && !dir.is_empty())
+        .map_or_else(|| home.join(".claude"), PathBuf::from);
+    measure(&base, store::data_dir().ok().as_deref())
+}
+
+/// Savings of the user whose home folder is `home`, in all projects or in one.
+pub fn savings(home: &Path, project: Option<&Path>) -> Savings {
+    measured(home).of(project)
+}
+
+/// When `memorie install claude` added the savings to the settings in `base`.
+fn installed(base: &Path, data: &Path) -> Option<f64> {
+    let file = data.join("savings.json");
+    let notes: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+    let about = notes.get(base.join("settings.json").to_str()?)?;
+    about.get("since").and_then(serde_json::Value::as_f64).or_else(|| {
+        // Earlier versions did not note it, but wrote this file then.
+        let changed = file.metadata().ok()?.modified().ok()?;
+        Some(changed.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs() as f64)
+    })
+}
+
+pub fn measure(base: &Path, data: Option<&Path>) -> Measured {
+    let since = data.and_then(|data| installed(base, data));
+    let file = data.map(|dir| dir.join(format!("savings-{:016x}.json", hash(base))));
+    let mut cache = file
+        .as_ref()
+        .and_then(|file| std::fs::read(file).ok())
+        .and_then(|bytes| serde_json::from_slice::<Cache>(&bytes).ok())
+        .filter(|cache| cache.version == VERSION && cache.since == since)
+        .unwrap_or(Cache { version: VERSION, since, files: HashMap::new() });
+
+    let root = base.join("projects");
+    let mut runs = Vec::new();
+    let mut kept = std::collections::HashSet::new();
+    let mut stale = Vec::new();
+    for path in read::transcripts(&root, SystemTime::UNIX_EPOCH, None) {
+        let Ok(about) = path.metadata() else { continue };
+        let changed = about
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map_or(0, |time| time.as_millis() as u64);
+        // Paths hold names of people and projects, so only a hash is kept.
+        let key = format!("{:016x}", hash(&path));
+        kept.insert(key.clone());
+        let size = about.len();
+        if let Some(entry) = cache.files.get(&key)
+            && (entry.size, entry.changed) == (size, changed)
+        {
+            runs.extend(entry.run.clone().map(|run| (project_of(&root, &path), run)));
+        } else {
+            stale.push((path, key, size, changed));
+        }
+    }
+    let mut fresh = false;
+    // In parts, so that only the text of a few files is ever held.
+    for part in stale.chunks(64) {
+        let paths: Vec<PathBuf> = part.iter().map(|(path, ..)| path.clone()).collect();
+        for ((path, key, size, changed), read) in part.iter().zip(read::parse(&paths)) {
+            // One that cannot be read, or is not described yet, is asked again next time.
+            let Some((session, _)) = read else { continue };
+            let Some(origin) = Origin::of(path) else { continue };
+            let run = facts(&session, origin, since);
+            runs.extend(run.clone().map(|run| (project_of(&root, path), run)));
+            cache.files.insert(key.clone(), Entry { size: *size, changed: *changed, run });
+            fresh = true;
+        }
+    }
+    let before = cache.files.len();
+    cache.files.retain(|key, _| kept.contains(key));
+    fresh |= cache.files.len() != before;
+    if fresh && let Some(file) = &file {
+        // Without a cache the next time is slower, nothing else.
+        let _ = save(file, &cache);
+    }
+    // A resumed run is copied to another file: only its longest copy counts.
+    runs.sort_by(|(_, a): &(String, Run), (_, b)| a.first.cmp(&b.first).then(b.calls.cmp(&a.calls)));
+    runs.dedup_by(|(_, a), (_, b)| a.first == b.first);
+    Measured { runs, since }
+}
+
+/// The folder of the project a transcript belongs to.
+fn project_of(root: &Path, path: &Path) -> String {
+    let inside = path.strip_prefix(root).ok().and_then(|path| path.components().next());
+    inside.map(|part| part.as_os_str().to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn save(file: &Path, cache: &Cache) -> anyhow::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let draft = file.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&draft, serde_json::to_vec(cache)?)?;
+    std::fs::rename(&draft, file).inspect_err(|_| {
+        let _ = std::fs::remove_file(&draft);
+    })?;
+    Ok(())
+}
+
+/// FNV-1a: the same on every version, unlike the standard hasher.
+fn hash(path: &Path) -> u64 {
+    path.to_string_lossy()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
+}
+
+/// `project/session/subagents/…` was launched by `project/session.jsonl`.
+fn parent(transcript: &Path) -> Option<PathBuf> {
+    let folder = transcript.ancestors().find(|dir| dir.ends_with("subagents"))?.parent()?;
+    Some(folder.with_extension("jsonl"))
+}
+
+/// What Claude Code notes next to the transcript of a subagent.
+struct Origin {
+    /// `None` for a conversation of the user.
+    agent: Option<String>,
+    built_in: bool,
+    by: Option<String>,
+    parent: Option<f64>,
+}
+
+impl Origin {
+    /// `None` if it is a subagent without its description.
+    fn of(transcript: &Path) -> Option<Origin> {
+        let Some(session) = parent(transcript) else {
+            return Some(Origin { agent: None, built_in: false, by: None, parent: None });
+        };
+        let about = std::fs::read(transcript.with_extension("meta.json")).ok()?;
+        let about: serde_json::Value = serde_json::from_slice(&about).ok()?;
+        Some(Origin {
+            agent: Some(about.get("agentType")?.as_str()?.to_string()),
+            // Older versions did not say it, when nothing else had these names.
+            built_in: about.get("isBuiltIn").is_none_or(|is| is == true),
+            by: about.get("toolUseId").and_then(|id| id.as_str()).map(str::to_string),
+            parent: read::start(&session),
+        })
+    }
+
+    fn kind(&self, session: &Session) -> Kind {
+        let Some(agent) = &self.agent else { return Kind::Main };
+        // An agent from a plugin has the name of the plugin first.
+        let name = agent.rsplit(':').next().unwrap_or(agent);
+        // A light agent has the name of a built-in one: its own instructions tell.
+        if session.light || LIGHT.contains(&name) {
+            Kind::Light
+        } else if self.built_in && ORDINARY.contains(&agent.as_str()) {
+            Kind::Ordinary
+        } else {
+            Kind::Other
+        }
+    }
+}
+
+/// Weight of a token of the context of `call` of which `hit` was in the cache.
+fn weight(call: &Call, hit: f64) -> Tokens {
+    let new = call.input + call.cache_write;
+    let plain = if new > 0.0 { call.input / new } else { 0.0 };
+    let hour = call.hour_share();
+    let write = WRITE * (1.0 - hour) + WRITE_1H * hour;
+    let of = |read: f64| hit * read + (1.0 - hit) * (plain + (1.0 - plain) * write);
+    Tokens { sent: 1.0, weighted: of(READ), weighted_reads_whole: of(READ_WHOLE) }
+}
+
+fn facts(session: &Session, origin: Origin, since: Option<f64>) -> Option<Run> {
+    let first = session.calls.first()?;
+    let start = first.context();
+    let kind = origin.kind(session);
+    // A call without a time cannot be shown to be old, so it counts.
+    let is_old = |call: &Call| since.is_some_and(|since| call.began > 0.0 && call.began < since);
+    let total = reported([session]);
+    let tokens = |chars: usize| chars as f64 / CHARS_PER_TOKEN;
+    let own_tools = tokens(session.own_tools);
+    let (mut carried, mut added) = (Tokens::default(), Tokens::default());
+    let mut added_before = Tokens::default();
+    let (mut held, mut before) = (0.0, 0.0);
+    for (at, call) in session.calls.iter().enumerate() {
+        // The start comes first in every request, so it is the first part to be
+        // read from cache, and what was not read was paid as new.
+        carried.add(weight(call, (call.cache_read / start).min(1.0)));
+        let news = tokens(call.own_chars);
+        if at == 0 && kind == Kind::Light {
+            continue;
+        }
+        if at == 0 || crate::sim::starts_over(call, before) {
+            held = if kind == Kind::Light { 0.0 } else { own_tools };
+        }
+        let side = if is_old(call) { &mut added_before } else { &mut added };
+        side.add(weight(call, (call.cache_read / before.max(1.0)).min(1.0)).times(held));
+        side.add(weight(call, 0.0).times(news));
+        held += news;
+        before = call.context();
+    }
+    Some(Run {
+        kind,
+        old: is_old(first),
+        full: origin.agent.is_some_and(|name| FULL.contains(&name.as_str())),
+        first: first.id.clone(),
+        calls: session.calls.len(),
+        start,
+        own_start: (own_tools + tokens(first.own_chars)).min(start),
+        parent: origin.parent,
+        by: origin.by,
+        launched: if kind == Kind::Light { session.launched.clone() } else { Vec::new() },
+        handed_back: session.handed_back,
+        whole: Tokens {
+            sent: total.input + total.cache_write + total.cache_read,
+            weighted: total.cost(),
+            weighted_reads_whole: total.cost_reads_whole(),
+        },
+        carried,
+        added,
+        added_before,
+    })
+}
+
+impl Measured {
+    /// Folders of the projects with a transcript.
+    fn folders(&self) -> std::collections::HashSet<&str> {
+        self.runs.iter().map(|(folder, _)| folder.as_str()).collect()
+    }
+
+    pub fn of(&self, project: Option<&Path>) -> Savings {
+        let folder = project
+            .map(|dir| read::folder_name(&dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())));
+        self.compare(folder.as_deref())
+    }
+
+    /// Net tokens of each project, by the name of its folder, once they are known for the user. Together
+    /// they are the net of all: a project without light agents only has what Memorie added to it.
+    pub fn by_folder(&self) -> HashMap<String, f64> {
+        if self.compare(None).net_tokens.is_none() {
+            return HashMap::new();
+        }
+        self.folders()
+            .into_iter()
+            .map(|folder| (folder.to_string(), self.compare(Some(folder)).parts.net(|part| part.sent)))
+            .collect()
+    }
+
+    /// The usual start always comes from all the runs of the user.
+    fn compare(&self, folder: Option<&str>) -> Savings {
+        let every = || self.runs.iter().map(|(_, run)| run);
+        let mine = || {
+            self.runs
+                .iter()
+                .filter(|(place, _)| folder.is_none_or(|folder| place == folder))
+                .map(|(_, run)| run)
+        };
+        let by_light: std::collections::HashSet<&str> =
+            every().flat_map(|run| &run.launched).map(String::as_str).collect();
+        let asked = |run: &Run| run.full && run.by.as_deref().is_some_and(|id| by_light.contains(id));
+        let is_ordinary = |run: &&Run| run.kind == Kind::Ordinary && !asked(run);
+        let is_light = |run: &&Run| run.kind == Kind::Light && !run.old;
+
+        let usual: Vec<&Run> = every().filter(is_ordinary).collect();
+        let bare = |run: &Run| run.start - run.own_start;
+        let usual_start = median(&mut usual.iter().map(|run| bare(run)).collect::<Vec<_>>());
+        // An ordinary subagent inherits from its session, so its start is a steady
+        // part of it. The usual start alone would invent savings in small setups.
+        let share = median(
+            &mut usual
+                .iter()
+                .filter_map(|run| Some(bare(run) / run.parent?))
+                .collect::<Vec<_>>(),
+        );
+        // Without its session there is no fair measure, so it saves nothing.
+        let replaced = |run: &Run| {
+            run.parent.map_or(run.start.min(usual_start), |parent| usual_start.min(share * parent))
+        };
+
+        let mut parts = Parts::default();
+        for run in mine() {
+            parts.added.add(run.added);
+            parts.added_before.add(run.added_before);
+            if run.old {
+                continue;
+            }
+            if run.kind == Kind::Light && run.handed_back {
+                parts.done_again.add(run.whole);
+                parts.done_again_runs += 1;
+            } else if run.kind == Kind::Light {
+                parts.smaller_starts.add(run.carried.times(replaced(run) - run.start));
+            } else if asked(run) {
+                parts.full_agents.add(run.carried.times(run.start));
+                parts.full_agent_runs += 1;
+            }
+        }
+        let light = side(mine().filter(is_light));
+        let ordinary = side(mine().filter(is_ordinary));
+        let known = light.runs > 0 && usual.len() >= MIN_RUNS;
+        let net = |of: fn(&Tokens) -> f64| known.then(|| parts.net(of));
+        Savings {
+            replaced_start: known.then(|| median(&mut mine().filter(is_light).map(replaced).collect::<Vec<_>>())),
+            net_tokens: net(|part| part.sent),
+            net_weighted: net(|part| part.weighted),
+            net_weighted_reads_whole: net(|part| part.weighted_reads_whole),
+            comparable: light.runs >= MIN_RUNS && ordinary.runs >= MIN_RUNS,
+            since: self.since,
+            light,
+            ordinary,
+            parts,
+        }
+    }
+}
+
+fn side<'a>(runs: impl Iterator<Item = &'a Run> + Clone) -> Side {
+    let middle = |value: fn(&Run) -> f64| median(&mut runs.clone().map(value).collect::<Vec<_>>());
+    let calls: usize = runs.clone().map(|run| run.calls).sum();
+    let each = |value: fn(&Run) -> f64| runs.clone().map(value).sum::<f64>() / calls.max(1) as f64;
+    Side {
+        runs: runs.clone().count(),
+        calls,
+        start: middle(|run| run.start),
+        run_cost: middle(|run| run.whole.weighted),
+        run_cost_reads_whole: middle(|run| run.whole.weighted_reads_whole),
+        call_cost: each(|run| run.whole.weighted),
+        call_cost_reads_whole: each(|run| run.whole.weighted_reads_whole),
+    }
+}
+
+pub fn text(found: &Savings) -> Result<String, std::fmt::Error> {
+    let mut out = String::new();
+    let (light, ordinary) = (&found.light, &found.ordinary);
+    writeln!(
+        out,
+        "Subagent runs still on this computer: {} with Memorie's light agents ({} calls), {} ordinary ({} calls).",
+        light.runs, light.calls, ordinary.runs, ordinary.calls
+    )?;
+    match (found.net_tokens, found.net_weighted, found.net_weighted_reads_whole, found.replaced_start) {
+        (Some(tokens), Some(price), Some(whole), Some(replaced)) => {
+            writeln!(
+                out,
+                "Net saving: {} tokens. Weighted by price that is {}; if your plan counts cache reads whole, {}.",
+                signed(tokens),
+                signed(price),
+                signed(whole)
+            )?;
+            let parts = &found.parts;
+            writeln!(
+                out,
+                "  {} not sent because light agents start smaller: {} (median) where an ordinary one would have started at {}, on each of their calls",
+                signed(parts.smaller_starts.sent),
+                short(light.start),
+                short(replaced)
+            )?;
+            for (tokens, what) in [
+                (parts.full_agents.sent, format!("{} agents with every tool that light ones started", parts.full_agent_runs)),
+                (parts.done_again.sent, format!("{} light runs that lacked a tool and were done again", parts.done_again_runs)),
+                (parts.added.sent, "what Memorie added to your chats, on every call that carried it (estimated)".into()),
+            ] {
+                writeln!(out, "  {} for {what}", signed(-tokens))?;
+            }
+            if found.since.is_some() {
+                writeln!(
+                    out,
+                    "All of this is since the savings were installed. Before, Memorie added {} that are not in these figures (estimated).",
+                    short(parts.added_before.sent)
+                )?;
+            }
+        }
+        _ if light.runs == 0 => writeln!(out, "Not enough data: no light agent was used yet.")?,
+        _ => writeln!(
+            out,
+            "Not enough data: {MIN_RUNS} ordinary runs are needed to know their usual start."
+        )?,
+    }
+    if !found.comparable {
+        write!(
+            out,
+            "Before and after: not enough data. Each side needs {MIN_RUNS} runs; there are {} light and {} ordinary.",
+            light.runs, ordinary.runs
+        )?;
+        return Ok(out);
+    }
+    writeln!(out, "Before and after, weighted cost with cache reads at x{READ} | x{READ_WHOLE}:")?;
+    for (name, before, after) in [
+        ("per call, average", (ordinary.call_cost, ordinary.call_cost_reads_whole), (light.call_cost, light.call_cost_reads_whole)),
+        ("per run, median", (ordinary.run_cost, ordinary.run_cost_reads_whole), (light.run_cost, light.run_cost_reads_whole)),
+    ] {
+        let change = |old: f64, new: f64| if old > 0.0 { (new / old - 1.0) * 100.0 } else { 0.0 };
+        writeln!(
+            out,
+            "  {name}: ordinary {} | {}, light {} | {} ({:+.0}% | {:+.0}%)",
+            short(before.0),
+            short(before.1),
+            short(after.0),
+            short(after.1),
+            change(before.0, after.0),
+            change(before.1, after.1)
+        )?;
+    }
+    write!(out, "These are different tasks and projects, so part of that difference can come from the work itself.")?;
+    Ok(out)
+}
+
+fn signed(tokens: f64) -> String {
+    if tokens < -0.5 { format!("-{}", short(-tokens)) } else { short(tokens.max(0.0)) }
+}

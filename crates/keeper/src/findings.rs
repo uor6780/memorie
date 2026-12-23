@@ -1,0 +1,255 @@
+use crate::text::{Meaning, shorten, words};
+use anyhow::Result;
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    hash::{DefaultHasher, Hash, Hasher},
+};
+use store::{Note, Store};
+
+const MAX_NOTES: usize = 500;
+const MAX_DOCUMENTS: usize = 2000;
+const SKETCH: usize = 128;
+const MIN_SKETCH: usize = 20;
+const SAME_DOCUMENT: f64 = 0.5;
+const SAME_NOTE: f64 = 0.6;
+const SAME_TOPIC: f64 = 0.5;
+const DOCUMENTS: &[&str] = &["md", "mdx", "markdown", "txt", "rst", "adoc", "org"];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Finding {
+    /// duplicate_document, conflicting_notes, duplicate_notes, related_errors or stale_note.
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    /// Paths, or ids such as 'note:12' and 'error:3'.
+    pub refs: Vec<String>,
+}
+
+pub(crate) struct Pair {
+    pub newer: i64,
+    pub older: i64,
+    pub conflict: bool,
+}
+
+pub fn findings(store: &Store) -> Result<Vec<Finding>> {
+    let notes = store.notes(Some("current"))?;
+    let by_id: HashMap<i64, &Note> = notes.iter().map(|note| (note.id, note)).collect();
+    let mut found = duplicate_documents(store)?;
+    let (conflicts, duplicates): (Vec<_>, Vec<_>) =
+        note_pairs(&notes).into_iter().partition(|pair| pair.conflict);
+    for pair in conflicts.into_iter().chain(duplicates) {
+        let (kind, title) = if pair.conflict {
+            ("conflicting_notes", "Two notes may contradict each other")
+        } else {
+            ("duplicate_notes", "Two notes say nearly the same")
+        };
+        found.push(Finding {
+            kind: kind.into(),
+            title: title.into(),
+            detail: format!(
+                "{} / {}",
+                shorten(&by_id[&pair.newer].text, 160),
+                shorten(&by_id[&pair.older].text, 160)
+            ),
+            refs: vec![note_ref(pair.newer), note_ref(pair.older)],
+        });
+    }
+    found.extend(related_errors(store)?);
+    found.extend(stale_notes(store, &notes)?);
+    Ok(found)
+}
+
+pub(crate) fn note_ref(id: i64) -> String {
+    format!("note:{id}")
+}
+
+/// `notes` come newest first.
+pub(crate) fn note_pairs(notes: &[Note]) -> Vec<Pair> {
+    let read: Vec<_> = notes
+        .iter()
+        .take(MAX_NOTES)
+        .map(|note| (note, Meaning::of(&note.text)))
+        .collect();
+    let mut pairs = Vec::new();
+    for (index, (newer, left)) in read.iter().enumerate() {
+        for (older, right) in &read[index + 1..] {
+            let alike = left.similarity(right);
+            if alike < SAME_TOPIC {
+                continue;
+            }
+            let same_file = newer
+                .files
+                .iter()
+                .any(|file| older.files.iter().any(|other| other.path == file.path));
+            let opposed = left.may_oppose(right);
+            let todo = newer.kind == "todo" || older.kind == "todo";
+            if (opposed && same_file && !todo) || (!opposed && alike >= SAME_NOTE) {
+                pairs.push(Pair {
+                    newer: newer.id,
+                    older: older.id,
+                    conflict: opposed,
+                });
+            }
+        }
+    }
+    pairs
+}
+
+/// Files of a note that are gone, and files that changed after it was written.
+pub(crate) fn outdated_files(store: &Store, note: &Note) -> Result<(Vec<String>, Vec<String>)> {
+    let (mut gone, mut changed) = (Vec::new(), Vec::new());
+    for file in &note.files {
+        if !store.root.join(&file.path).exists() {
+            gone.push(file.path.clone());
+        } else if note.kind == "finding"
+            && let Some(row) = store.file(&file.path)?
+            && !file.hash.is_empty()
+            && !row.hash.is_empty()
+            && row.hash != file.hash
+        {
+            changed.push(file.path.clone());
+        }
+    }
+    Ok((gone, changed))
+}
+
+fn stale_notes(store: &Store, current: &[Note]) -> Result<Vec<Finding>> {
+    let mut found = Vec::new();
+    for note in store.notes(Some("stale"))?.iter().chain(current) {
+        let (gone, changed) = outdated_files(store, note)?;
+        let title = if !gone.is_empty() {
+            format!("A note points to a missing file: {}", gone.join(", "))
+        } else if !changed.is_empty() {
+            format!("A note is older than the file it describes: {}", changed.join(", "))
+        } else if note.status == "stale" {
+            "A note is marked as out of date".to_owned()
+        } else {
+            continue;
+        };
+        found.push(Finding {
+            kind: "stale_note".into(),
+            title,
+            detail: shorten(&note.text, 200),
+            refs: std::iter::once(note_ref(note.id))
+                .chain(gone)
+                .chain(changed)
+                .collect(),
+        });
+    }
+    Ok(found)
+}
+
+fn related_errors(store: &Store) -> Result<Vec<Finding>> {
+    let mut by_path: BTreeMap<String, Vec<_>> = BTreeMap::new();
+    for error in store.open_errors()? {
+        if let Some(path) = error.path.clone() {
+            by_path.entry(path).or_default().push(error);
+        }
+    }
+    Ok(by_path
+        .into_iter()
+        .filter(|(_, errors)| errors.len() > 1)
+        .map(|(path, errors)| Finding {
+            kind: "related_errors".into(),
+            title: format!("{} open errors in {path} may share a cause", errors.len()),
+            detail: errors
+                .iter()
+                .take(3)
+                .map(|error| shorten(&error.message, 100))
+                .collect::<Vec<_>>()
+                .join(" / "),
+            refs: std::iter::once(path)
+                .chain(errors.iter().map(|error| format!("error:{}", error.id)))
+                .collect(),
+        })
+        .collect())
+}
+
+fn duplicate_documents(store: &Store) -> Result<Vec<Finding>> {
+    let mut documents = Vec::new();
+    let mut bodies = store
+        .conn
+        .prepare_cached("SELECT body FROM chunks WHERE kind = 'file' AND path = ?1 ORDER BY id")?;
+    let files = store.files()?;
+    for file in files
+        .iter()
+        .filter(|file| {
+            file.path.rsplit_once('.').is_some_and(|(_, extension)| {
+                DOCUMENTS.contains(&extension.to_ascii_lowercase().as_str())
+            })
+        })
+        .take(MAX_DOCUMENTS)
+    {
+        let body = bodies
+            .query_map([&file.path], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .join("\n");
+        documents.push((file, sketch(&body)));
+    }
+
+    // Only documents with a hash in common are compared.
+    let mut holders: HashMap<u64, Vec<usize>> = HashMap::new();
+    let mut candidates = BTreeSet::new();
+    for (index, (_, sketch)) in documents.iter().enumerate() {
+        for hash in sketch {
+            let known = holders.entry(*hash).or_default();
+            // A sentence found in many documents is boilerplate.
+            if known.len() < 20 {
+                candidates.extend(known.iter().map(|other| (*other, index)));
+                known.push(index);
+            }
+        }
+    }
+    let mut found: Vec<(f64, Finding)> = candidates
+        .into_iter()
+        .filter_map(|(left, right)| {
+            let ((a, left), (b, right)) = (&documents[left], &documents[right]);
+            let score = if !a.hash.is_empty() && a.hash == b.hash {
+                1.0
+            } else if left.len() < MIN_SKETCH || right.len() < MIN_SKETCH {
+                return None;
+            } else {
+                overlap(left, right)
+            };
+            (score >= SAME_DOCUMENT).then(|| {
+                let title = format!("{} and {} overlap", a.path, b.path);
+                let detail = if score == 1.0 {
+                    "They have the same text.".to_owned()
+                } else {
+                    format!("About {:.0}% of their text is the same.", score * 100.0)
+                };
+                let refs = vec![a.path.clone(), b.path.clone()];
+                (score, Finding { kind: "duplicate_document".into(), title, detail, refs })
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Ok(found.into_iter().map(|(_, finding)| finding).collect())
+}
+
+/// The smallest hashes of every run of four words: a fixed-size sample that two texts can compare.
+fn sketch(text: &str) -> BTreeSet<u64> {
+    let words: Vec<String> = words(text).collect();
+    let mut hashes: Vec<u64> = words
+        .windows(4)
+        .map(|run| {
+            let mut hasher = DefaultHasher::new();
+            run.hash(&mut hasher);
+            hasher.finish()
+        })
+        .collect();
+    hashes.sort_unstable();
+    hashes.dedup();
+    hashes.truncate(SKETCH);
+    hashes.into_iter().collect()
+}
+
+fn overlap(left: &BTreeSet<u64>, right: &BTreeSet<u64>) -> f64 {
+    let sample: Vec<_> = left.union(right).take(SKETCH).collect();
+    let shared = sample
+        .iter()
+        .filter(|hash| left.contains(hash) && right.contains(hash))
+        .count();
+    shared as f64 / sample.len().max(1) as f64
+}

@@ -1,0 +1,18 @@
+[package]
+name = "index"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+store.workspace = true
+digest.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+ignore.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "agent"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+store.workspace = true
+digest.workspace = true
+index.workspace = true
+search.workspace = true
+atlas.workspace = true
+meter.workspace = true
+prefix.workspace = true
+rusqlite.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+# Keeps the order of keys in configuration files that belong to the user.
+serde_json = { workspace = true, features = ["preserve_order"] }
+# Only checks that a settings file is valid before and after a change.
+toml = "1"
+
+[dev-dependencies]
+tempfile.workspace = true

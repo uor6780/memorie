@@ -1,0 +1,302 @@
+//! Saves what agents learned: every valid item, with a fix for each of the others.
+
+use crate::{ApplyReport, MAX_PURPOSE, MAX_WHY, Problem, project::Project};
+use anyhow::{Result, anyhow, bail, ensure};
+use rusqlite::params;
+use serde_json::Value;
+use std::path::Path;
+use store::{FlowStep, NewFlow, NewNote, NewPurpose, NewRelation, Store};
+
+const MAX_ITEMS: usize = 1000;
+const MAX_NOTE: usize = 2000;
+const MAX_NAME: usize = 80;
+const MAX_STEPS: usize = 30;
+const LISTS: [&str; 5] = ["folders", "files", "links", "flows", "notes"];
+
+/// Saves a batch written by an agent. Redacts secrets before saving.
+pub fn apply(store: &Store, author: &str, batch: &Value) -> Result<ApplyReport> {
+    let batch = batch.get("batch").unwrap_or(batch);
+    let Some(fields) = batch.as_object() else {
+        bail!("the batch must be a JSON object with project, folders, files, links, flows or notes");
+    };
+    let author = clean_author(author);
+    let project = refreshed(store, batch)?;
+    let mut report = ApplyReport::default();
+    store.atomic(|| {
+        let mut count = |item: String, result: Result<bool>| match result {
+            Ok(true) => report.saved += 1,
+            Ok(false) => report.unchanged += 1,
+            Err(error) => report.problems.push(Problem { item, fix: error.to_string() }),
+        };
+        if let Some(value) = batch.get("project").filter(|value| !value.is_null()) {
+            let purpose = value.get("purpose").unwrap_or(value);
+            count("project".into(), save_purpose(store, "project".into(), purpose, &Value::Null, &author));
+        }
+        let mut left = MAX_ITEMS;
+        for list in LISTS {
+            let Some(value) = batch.get(list).filter(|value| !value.is_null()) else { continue };
+            let Some(items) = value.as_array() else {
+                count(list.into(), Err(anyhow!("must be a list")));
+                continue;
+            };
+            for (index, item) in items.iter().take(left).enumerate() {
+                let result = match list {
+                    "folders" => describe(store, &project, "folder", item, &author),
+                    "files" => describe(store, &project, "file", item, &author),
+                    "links" => link(store, &project, item, &author),
+                    "flows" => flow(store, &project, item, &author),
+                    _ => note(store, &project, item, &author),
+                };
+                count(format!("{list}[{index}]"), result);
+            }
+            if items.len() > left {
+                count(list.into(), Err(anyhow!("only {MAX_ITEMS} items fit in a batch; send the rest in another")));
+            }
+            left = left.saturating_sub(items.len());
+        }
+        for key in fields.keys().filter(|key| *key != "project" && *key != "author" && !LISTS.contains(&key.as_str())) {
+            count(
+                digest::clean(key).chars().take(40).collect(),
+                Err(anyhow!("unknown key; use project, folders, files, links, flows or notes")),
+            );
+        }
+        Ok(())
+    })?;
+    Ok(report)
+}
+
+/// Files named in the batch may be newer than the index.
+fn refreshed(store: &Store, batch: &Value) -> Result<Project> {
+    let project = Project::load(store)?;
+    let mut named = Vec::new();
+    collect_paths(batch, &mut named);
+    let mut missing: Vec<String> = named
+        .into_iter()
+        .filter_map(|path| store.rel_path(Path::new(path)))
+        .filter(|path| project.spelling(path).is_none() && store.root.join(path).is_file())
+        .collect();
+    missing.sort();
+    missing.dedup();
+    missing.truncate(50);
+    if missing.is_empty() {
+        return Ok(project);
+    }
+    for path in &missing {
+        index::sync_file(store, Path::new(path))?;
+    }
+    Project::load(store)
+}
+
+fn collect_paths<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| match item {
+            Value::String(path) => found.push(path),
+            item => collect_paths(item, found),
+        }),
+        Value::Object(fields) => fields.iter().for_each(|(key, value)| match value {
+            Value::String(path) if matches!(key.as_str(), "path" | "from" | "to") => found.push(path),
+            Value::String(_) => {}
+            value => collect_paths(value, found),
+        }),
+        _ => {}
+    }
+}
+
+fn describe(store: &Store, project: &Project, kind: &str, item: &Value, author: &str) -> Result<bool> {
+    let path = known_path(store, project, required(item, "path")?)?;
+    let is_folder = project.folders.contains_key(&path);
+    ensure!(
+        is_folder == (kind == "folder"),
+        "'{path}' is a {}; put it in {}",
+        if is_folder { "folder" } else { "file" },
+        if is_folder { "folders" } else { "files" }
+    );
+    save_purpose(store, format!("{kind}:{path}"), &item["purpose"], &item["keywords"], author)
+}
+
+fn save_purpose(store: &Store, subject: String, purpose: &Value, keywords: &Value, author: &str) -> Result<bool> {
+    let purpose = purpose.as_str().ok_or_else(|| anyhow!("'purpose' is missing; say in one sentence what it is for"))?;
+    let new = NewPurpose { subject, purpose: text(purpose, "purpose", MAX_PURPOSE)?, keywords: words(keywords)?, author: author.to_owned() };
+    let changed = store.set_purpose(&new)?;
+    make_searchable(store, &new.subject, &new.purpose, &new.keywords)?;
+    Ok(changed)
+}
+
+/// The chunk with the purpose is the only one of its file without a line.
+fn make_searchable(store: &Store, subject: &str, purpose: &str, keywords: &[String]) -> Result<()> {
+    let Some((_, path)) = subject.split_once(':') else { return Ok(()) };
+    let body = [purpose, &keywords.join(", ")].join("\n");
+    let body = body.trim_end();
+    let old: Vec<(i64, String)> = store
+        .conn
+        .prepare_cached("SELECT id, body FROM chunks WHERE kind = 'file' AND ref = ?1 AND line_start IS NULL")?
+        .query_map([path], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if old.len() == 1 && old[0].1 == body {
+        return Ok(());
+    }
+    for (id, _) in old {
+        store.conn.execute("DELETE FROM chunks_fts WHERE rowid = ?1", params![id])?;
+        store.conn.execute("DELETE FROM chunks WHERE id = ?1", params![id])?;
+    }
+    store.index_chunk("file", path, Some(path), purpose, None, body)?;
+    Ok(())
+}
+
+/// Indexing a file again drops its purpose from search; this puts back the missing ones.
+pub fn restore_search(store: &Store) -> Result<()> {
+    let missing: Vec<(String, String, String)> = store
+        .conn
+        .prepare_cached(
+            "SELECT p.subject, p.purpose, p.keywords FROM purposes p
+             WHERE p.subject != 'project' AND NOT EXISTS (
+               SELECT 1 FROM chunks c WHERE c.kind = 'file' AND c.line_start IS NULL
+                 AND c.ref = substr(p.subject, instr(p.subject, ':') + 1))",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    store.atomic(|| {
+        missing.iter().try_for_each(|(subject, purpose, keywords)| {
+            make_searchable(store, subject, purpose, std::slice::from_ref(keywords))
+        })
+    })
+}
+
+fn link(store: &Store, project: &Project, item: &Value, author: &str) -> Result<bool> {
+    store.set_relation(&NewRelation {
+        src: known_path(store, project, required(item, "from")?)?,
+        dst: known_path(store, project, required(item, "to")?)?,
+        kind: required(item, "kind")?.trim().to_lowercase(),
+        why: text(required(item, "why")?, "why", MAX_WHY)?,
+        author: author.to_owned(),
+    })
+}
+
+fn flow(store: &Store, project: &Project, item: &Value, author: &str) -> Result<bool> {
+    let steps = item["steps"].as_array().ok_or_else(|| anyhow!("'steps' must be a list of {{path, does}}"))?;
+    ensure!(steps.len() <= MAX_STEPS, "{} steps; keep the {MAX_STEPS} that matter", steps.len());
+    let steps = steps
+        .iter()
+        .map(|step| {
+            Ok(FlowStep {
+                path: known_path(store, project, required(step, "path")?)?,
+                does: text(required(step, "does")?, "does", MAX_PURPOSE)?,
+            })
+        })
+        .collect::<Result<_>>()?;
+    store.set_flow(&NewFlow {
+        name: text(required(item, "name")?, "name", MAX_NAME)?,
+        steps,
+        why: optional(item, "why", MAX_WHY)?,
+        author: author.to_owned(),
+    })
+}
+
+fn note(store: &Store, project: &Project, item: &Value, author: &str) -> Result<bool> {
+    let files = match &item["files"] {
+        Value::Null => Vec::new(),
+        Value::Array(files) => files
+            .iter()
+            .map(|file| known_path(store, project, file.as_str().ok_or_else(|| anyhow!("'files' must be a list of paths"))?))
+            .collect::<Result<_>>()?,
+        _ => bail!("'files' must be a list of paths"),
+    };
+    let note = NewNote {
+        kind: required(item, "kind")?.to_owned(),
+        text: text(required(item, "text")?, "text", MAX_NOTE)?,
+        why: optional(item, "why", MAX_NOTE)?,
+        keywords: words(&item["keywords"])?,
+        evidence: optional(item, "evidence", MAX_NOTE)?,
+        author: author.to_owned(),
+        session: None,
+        files,
+    };
+    let known = store
+        .conn
+        .prepare_cached("SELECT 1 FROM notes WHERE status = 'current' AND kind = ?1 AND text = ?2")?
+        .exists(params![note.kind, note.text])?;
+    let id = store.add_note(&note)?;
+    if let Some(old) = replaced(&note.text).filter(|old| *old != id) {
+        store.note_set_status(old, "superseded")?;
+    }
+    Ok(!known)
+}
+
+/// The id in a note that starts with 'Replaces note:12'.
+fn replaced(text: &str) -> Option<i64> {
+    let rest = text.strip_prefix("Replaces note:")?;
+    rest.split(|letter: char| !letter.is_ascii_digit()).next()?.parse().ok()
+}
+
+fn known_path(store: &Store, project: &Project, written: &str) -> Result<String> {
+    let written = written.trim();
+    let shown: String = digest::clean(written).chars().take(120).collect();
+    let path = store.rel_path(Path::new(written)).ok_or_else(|| {
+        anyhow!("'{shown}' is not inside the project; use a path relative to the root")
+    })?;
+    if let Some(path) = project.spelling(&path) {
+        return Ok(path);
+    }
+    let closest = project.closest(&path);
+    if store.root.join(&path).exists() {
+        bail!("'{shown}' exists but Memorie does not index it (ignored, empty folder, binary or too large); leave it out");
+    }
+    match closest.is_empty() {
+        true => bail!("'{shown}' does not exist"),
+        false => bail!("'{shown}' does not exist; closest: {}", closest.join(", ")),
+    }
+}
+
+fn required<'a>(item: &'a Value, key: &str) -> Result<&'a str> {
+    item[key].as_str().ok_or_else(|| anyhow!("'{key}' is missing or not text"))
+}
+
+fn optional(item: &Value, key: &str, max: usize) -> Result<Option<String>> {
+    match &item[key] {
+        Value::Null => Ok(None),
+        Value::String(value) if value.trim().is_empty() => Ok(None),
+        Value::String(value) => text(value, key, max).map(Some),
+        _ => bail!("'{key}' must be text"),
+    }
+}
+
+fn text(value: &str, key: &str, max: usize) -> Result<String> {
+    let value = one_line(&digest::clean(value));
+    ensure!(!value.is_empty(), "'{key}' is empty");
+    let length = value.chars().count();
+    ensure!(length <= max, "'{key}' is {} characters too long (max {max})", length - max);
+    Ok(value)
+}
+
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn words(value: &Value) -> Result<Vec<String>> {
+    let list: Vec<&str> = match value {
+        Value::Null => return Ok(Vec::new()),
+        Value::String(list) => list.split(',').collect(),
+        Value::Array(list) => list.iter().filter_map(Value::as_str).flat_map(|word| word.split(',')).collect(),
+        _ => bail!("'keywords' must be a list of words"),
+    };
+    Ok(list
+        .into_iter()
+        .map(|word| one_line(&digest::clean(word)).chars().take(40).collect::<String>())
+        .filter(|word| !word.is_empty())
+        .take(12)
+        .collect())
+}
+
+fn clean_author(author: &str) -> String {
+    let author: String = author
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|letter| letter.is_alphanumeric() || "-_. ".contains(*letter))
+        .take(40)
+        .collect();
+    if author.trim().is_empty() { "agent".into() } else { author.trim().into() }
+}

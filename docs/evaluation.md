@@ -1,0 +1,129 @@
+# Does Memorie save tokens, with work as good?
+
+**Yes when subagents do most of the work, with one mistake in the largest test.** That task cost 48% less with Memorie, but
+a subagent also wrote in a file it had been told not to touch. Everyday savings are smaller: replaying a real 30-day history
+gives an **estimated 21% to 25% off all use** (26% to 32% if cached tokens count in full). Its last seven days alone give 6% to 10%
+(10% to 15% in full). Part of that comes from a setting that no live run has tested yet.
+
+Two costs are shown because how a subscription counts cached tokens is not published. **Price** counts cache reads at a
+tenth; **full** counts them whole. In both, cache writes count x1.25, output x5 and other input x1.
+
+## Results
+
+Default install against the same Claude Code setup without Memorie.
+
+| Round | Task | Runs, without / with | Passed, without / with | Price | Full | Time |
+| --- | --- | --- | --- | --- | --- | --- |
+| Four | Six subagents, nine tickets each | 1 / 1 | 1/1, **0/1** | **-48%** | **-63%** | -14% |
+| Three | Four short subagents, large setup | 1 / 1 | 1/1, 1/1 | -14% | -17% | -34% |
+| Two | Four subagents | 1 / 2 | 1/1, 2/2 | -9% | -10% | -10% |
+| Two | One long session, no subagents | 1 / 2 | 1/1, 2/2 | -19% | -26% | -4% |
+| Two | A small job, one skill and one connector | 2 / 1 | 2/2, 1/1 | -7% | +7% | same |
+
+In the long session, plain runs of nearly the same task differed by 21%. Against the mean of all three, the saving is 11%.
+
+### Round four, the long subagents
+
+| Per subagent, mean of six | Without | With Memorie | Change |
+| --- | --- | --- | --- |
+| First call, tokens | 94,635 | 15,616 | -83% |
+| Calls | 18.3 | 18.3 | 0% |
+| Tokens added per call | 2,372 | 2,029 | -14% |
+| Price | 426,132 | 202,843 | -52% |
+| Full | 2,299,903 | 734,674 | -68% |
+| Whole task passed | 70 of 70 checks | **69 of 70** | |
+
+- **The failed check:** "nothing else touched". One subagent added 14 lines meant for its package to the project's main README,
+  because it thought an earlier `cd` still held. It put them in the right place too, but left the stray ones. The same
+  subagent ran a Git command although Git was forbidden.
+- **Changed since, not checked:** two sentences of the text subagents receive were rewritten to avoid this mistake. No run has tested them.
+- **What was as good:** all 54 tickets passed their hidden checks on both sides. Subagents with Memorie wrote fewer new tests
+  (204 against 229), but on both sides they caught every defect that could be put back on purpose (29 each).
+- **Where the saving comes from:** the smaller start, not fewer calls.
+
+### Rounds two and three
+
+- **Subagents that need more:** one in four needed a connector that light subagents lack. It got one with every tool, which cost
+  53% more than the plain one with the same job; the three light ones cost 56% less. In the real history 1.3% of launches used a tool that light ones lack.
+- **Instructions kept (round two):** the prompt asked to break each function five ways by hand. With Memorie 8 of 8 modules got it,
+  without it 2 of 4.
+- **Functions (round three):** a hand-off to the full subagent and two compactions with a saved note worked. One of 17 checks failed: it
+  looked for something Claude Code does not write in its records, so it could not have passed.
+
+## What to expect in daily use
+
+**Estimate, not a measurement.** It replays 1,644 real sessions with 48,000 calls, at their real lengths, pauses and sizes, and changes
+only this. Savings are parts of all use; where two replays differed, the smaller one is used:
+
+| Part | Price | Full |
+| --- | --- | --- |
+| Light subagents, starting at 15,000 to 30,000 tokens | -17% to -22% | -20% to -25% |
+| Hand-offs: 1.3% of launches, each paying a full subagent as well | +1.5% | +1.5% |
+| Light subagents compacted near 200,000 tokens (`autoCompactWindow: 233000`) | -5% | -8% |
+| **Last 30 days, together** | **-21% to -25%** | **-26% to -32%** |
+| **Last 7 days, together** | **-6% to -10%** | **-10% to -15%** |
+
+**No live run has tested the compaction of subagents.** Its saving was replayed on top of the light start, so the two can be added. In that
+replay 26 of 1,487 subagents cost over 2% more, the worst 19%. Main sessions that start above 85,000 tokens are not changed.
+Subagents of other types keep their own start. The replay assumes the agent works the same way, and it leaves out:
+
+- fewer calls, shorter output, the smaller start of main sessions and any task done again;
+- what the round-four mistake would cost a person to find and fix.
+
+**It depends on the setup.** In that history subagents were about 80% of the cost and started at 90,000 tokens (median), because
+many connectors were installed. The last week saves less because two very long conversations weigh heavily in it, and its
+subagents started at only 43,000 tokens but carried 149,000 per call, so a smaller start changes less of each call.
+
+Projecting round four gives 32% to 38% of the price from the light start alone, but it treats every subagent as a run of 26 calls. The
+replay uses the real mix, where half make 13 or fewer, so it is the figure to trust. `memorie usage --simulate` replays your own chats.
+
+## Tried and dropped
+
+| Idea | Why |
+| --- | --- |
+| Hiding unused connectors from the main session (`--lean-main`) | 12% cheaper in the long session but its run failed; 57% dearer in the small job. An option, not the default |
+| Asking the agent to save a note before compaction | No cheaper in trials, and the agent rewrote it needlessly; the note is now optional |
+| A window of 500,000 tokens for large main sessions | Claude Code already compacts near 367,000 by itself, so it would cost 2% more (4% in full) |
+| Compacting at 40,000 tokens | Summaries and rewritten cache took back what it saved |
+| Shortening long output as a main saving | Under 1% in the real history |
+| Keeping the cache of subagents for an hour | About 4% dearer in the replay |
+| Reading the project map before short tasks | A larger context, no fewer tokens |
+
+## Method
+
+- **Runs:** `claude -p` with `claude-sonnet-5-5` at medium effort on a made-up depot service in Python. Both sides started together, except
+  the small job, whose plain runs came earlier. Real user settings and skills were loaded, plus made-up connectors.
+- **Checks:** hidden from the agent and tested without a model before round four: an untouched project fails, a reference solution
+  passes all 70. A task was fixed before its round and not changed after it; a run that fails stays in the tables.
+  In round one, three checks turned out to be wrong or unclear. Two were corrected and finished runs checked again; one was removed.
+- **Large setup:** the subagent tasks of rounds three and four add nine made-up connectors to both sides, an imitation of a desktop start.
+- **Cost:** from Claude Code's own records, subagents and compactions included. The first call is priced as if nothing was cached.
+
+## Limits
+
+- One or two runs per case, one model, one project. Differences under about 20% can be chance.
+- Round four favours Memorie: no step needs a missing tool, and its six pieces are alike.
+- Tasks changed between rounds. The step that breaks functions by hand was removed after round two, on both sides.
+- The replay counts tokens only. It says nothing about quality.
+- Not tested: agents other than Claude Code, large repositories, and whether memory from earlier sessions saves work.
+
+## History
+
+**Round one** (default install, before the last changes): four subagents -39%, small job -6%, long session +6% with one
+of two runs failed. Tasks were made harder or clearer after it, so it is not comparable with round two.
+
+**Before light subagents**, Memorie saved nothing. Subagents were off, and sessions started with an empty memory.
+
+| Test | Passed, without / with | Cost with Memorie |
+| --- | --- | --- |
+| Trace an event through 14 handlers | 2/3, 3/3 | +6% |
+| Fix a rounding fault in two places | 2/2, 2/2 | +13% |
+| Add a feature across packages | 2/2, 2/2 | 0% |
+| One session of five prompts | 2/2, 1/1 | -3% |
+| The same, compacted at 40,000 tokens | 2/2, 2/2 | +19% |
+| Six questions on a small project (Haiku) | 6/6, 6/6 | +11%, and 18% slower |
+
+A second round with a shorter text after compaction still cost 2% to 9% more. The causes were a larger first call and the
+map being read before every short task. Those findings led to the present design.
+
+To repeat any of it, see [bench/README.md](../bench/README.md).

@@ -1,0 +1,848 @@
+use anyhow::Result;
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, HashMap},
+    env,
+    fmt::Write,
+    fs,
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex, PoisonError},
+    thread,
+    time::{Duration, Instant},
+};
+use store::{FlowStep, Store, registry::Project};
+
+const MAX_CHATS: usize = 40;
+const TITLE_CHARS: usize = 80;
+const TEXT_CHARS: usize = 180;
+const MIN_REQUEST_CHARS: usize = 12;
+/// An agent's own save can reach the disk a little after its edit is recorded.
+const SAVE_MARGIN_MS: i64 = 60_000;
+const SLOW_SIZES: Duration = Duration::from_millis(40);
+const SIZES_REST: u32 = 30;
+/// Reading every changed chat again costs more than the rest of the page.
+const SAVED_REST: Duration = Duration::from_secs(60);
+
+/// One project as `ui/format.js` reads it. The interface can also show a cost change (`cut`), but
+/// the usage table only counts characters, so none is claimed.
+#[derive(Debug, Serialize)]
+struct Card {
+    id: String,
+    kind: &'static str,
+    name: String,
+    root: String,
+    /// Its folder is not there now. What is known about it is kept.
+    missing: bool,
+    connected: BTreeMap<&'static str, bool>,
+    tidy: usize,
+    /// How much each folder takes on disk. The empty path is the whole project.
+    sizes: BTreeMap<String, String>,
+    /// What is failing now, latest first.
+    failing: Vec<Failure>,
+    /// When an agent last used this memory, and which one.
+    used: Option<Used>,
+    /// Tokens the chats of this project did not send thanks to Memorie, less those it added, from their real
+    /// usage. Can be negative. Nothing until there is enough to measure it.
+    saved: Option<i64>,
+    raw: String,
+    purposes: Vec<Meaning>,
+    relations: Vec<Tie>,
+    flows: Vec<Story>,
+}
+
+#[derive(Debug, Serialize)]
+struct Failure {
+    path: Option<String>,
+    line: Option<i64>,
+    message: String,
+    command: String,
+}
+
+#[derive(Debug, Serialize)]
+struct Used {
+    minutes: i64,
+    by: String,
+}
+
+#[derive(Debug, Serialize)]
+struct Meaning {
+    subject: String,
+    purpose: String,
+    author: String,
+    old: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct Tie {
+    from: String,
+    to: String,
+    kind: String,
+    why: String,
+    author: String,
+}
+
+#[derive(Debug, Serialize)]
+struct Story {
+    name: String,
+    steps: Vec<FlowStep>,
+    why: Option<String>,
+    author: String,
+}
+
+/// The projects as a JSON array. Projects whose memory cannot be read are left out.
+pub fn export(projects: &[Project]) -> String {
+    let cards: Vec<Card> = projects
+        .iter()
+        .filter(|project| project.root.is_dir() || has_memory(project))
+        .filter_map(|project| {
+            card(project)
+                .inspect_err(|error| eprintln!("cannot read a project: {error:#}"))
+                .ok()
+        })
+        .collect();
+    script(&cards)
+}
+
+/// The `data.js` the page loads first. `user` is who it greets, or nothing.
+pub fn page_data(projects: &[Project], user: &str) -> String {
+    format!(
+        "window.MEMORIE_USER = {};\nwindow.MEMORIE_AGENTS = {};\nwindow.MEMORIE_CONNECT = {};\nwindow.MEMORIE = {};\n",
+        script(user),
+        script(&agent::clients()),
+        script(&connect_data()),
+        export(projects)
+    )
+}
+
+/// How to connect each agent, or nothing when there is no home folder.
+pub fn connect_data() -> serde_json::Value {
+    let Ok(launcher) = agent::launcher() else { return serde_json::Value::Null };
+    serde_json::json!({"agents": agent::connect_options(&launcher)})
+}
+
+/// The text the page shows for an agent.
+pub fn connect_text(launcher: &Path, agent: &str, manual: bool) -> Option<String> {
+    let option = agent::connect_options(launcher).into_iter().find(|option| option.id == agent)?;
+    Some(if manual { option.manual.text } else { option.auto })
+}
+
+/// JSON that is also safe inside a script.
+pub fn script<T: Serialize + ?Sized>(value: &T) -> String {
+    serde_json::to_string(value)
+        .unwrap_or_else(|_| "null".to_owned())
+        .replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+fn home() -> Option<PathBuf> {
+    env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
+fn has_memory(project: &Project) -> bool {
+    store::db_path(&project.root).is_ok_and(|db| db.is_file())
+}
+
+fn card(project: &Project) -> Result<Card> {
+    fill(project, &Store::open(&project.root)?, saved(&project.root))
+}
+
+fn fill(project: &Project, store: &Store, saved: Option<i64>) -> Result<Card> {
+    Ok(Card {
+        id: project.id.clone(),
+        kind: if project.root.join(".git").exists() { "repo" } else { "folder" },
+        name: project.name.clone(),
+        root: shown_path(&project.root),
+        missing: !project.root.is_dir(),
+        connected: agent::clients()
+            .iter()
+            .map(|client| (client.id, agent::status(&project.root, client.id)))
+            .collect(),
+        tidy: keeper::findings(store).map_or(0, |found| found.len()),
+        sizes: sizes(&project.root)
+            .into_iter()
+            .map(|(folder, bytes)| (folder, size(bytes as i64)))
+            .collect(),
+        failing: store
+            .open_errors()?
+            .into_iter()
+            .map(|error| Failure {
+                path: error.path,
+                line: error.line,
+                message: short(&error.message, TEXT_CHARS),
+                command: short(&error.command, TITLE_CHARS),
+            })
+            .collect(),
+        used: store
+            .last_use()?
+            .map(|(ts, by)| Used { minutes: (store::now() - ts).max(0) / 60_000, by }),
+        saved,
+        raw: raw(store)?,
+        purposes: store
+            .purposes()?
+            .into_iter()
+            .map(|p| Meaning {
+                subject: p.subject,
+                purpose: p.purpose,
+                author: p.author,
+                old: p.may_be_old,
+            })
+            .collect(),
+        relations: store
+            .relations()?
+            .into_iter()
+            .map(|r| Tie { from: r.src, to: r.dst, kind: r.kind, why: r.why, author: r.author })
+            .collect(),
+        flows: store
+            .flows()?
+            .into_iter()
+            .map(|f| Story { name: f.name, steps: f.steps, why: f.why, author: f.author })
+            .collect(),
+    })
+}
+
+/// Sizes that were slow to add up, when they were ready, and how long they took.
+type Slow = HashMap<PathBuf, (Instant, Duration, BTreeMap<String, u64>)>;
+
+/// Adding up a large project takes time, so it may only use a small share of it: one that takes 100 ms
+/// is added up at most every 3 seconds, and small ones always.
+fn sizes(root: &Path) -> BTreeMap<String, u64> {
+    static SLOW: LazyLock<Mutex<Slow>> = LazyLock::new(Mutex::default);
+    let slow = || SLOW.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((ready, took, sizes)) = slow().get(root)
+        && ready.elapsed() < *took * SIZES_REST
+    {
+        return sizes.clone();
+    }
+    let start = Instant::now();
+    let sizes = index::sizes(root);
+    let took = start.elapsed();
+    if took >= SLOW_SIZES {
+        slow().insert(root.to_owned(), (Instant::now(), took, sizes.clone()));
+    } else {
+        slow().remove(root);
+    }
+    sizes
+}
+
+/// What each project saved, by the folder where Claude Code keeps its chats.
+type Totals = HashMap<String, i64>;
+
+/// The last known savings, and when they were last looked for.
+#[derive(Default)]
+struct Saved {
+    totals: Option<Totals>,
+    asked: Option<Instant>,
+    busy: bool,
+}
+
+/// What a project saved, as last measured. It never waits: when that is old, it is measured again in the
+/// background and the next export has it.
+fn saved(root: &Path) -> Option<i64> {
+    static SAVED: LazyLock<Mutex<Saved>> = LazyLock::new(Mutex::default);
+    if shares_chats(root, &store::registry::list().ok()?) {
+        return None;
+    }
+    let (home, file) = (home()?, store::data_dir().ok()?.join("saved.json"));
+    last_saved(&SAVED, &file, root, move || {
+        let totals = meter::measured(&home).by_folder();
+        totals.into_iter().map(|(folder, net)| (folder, net.round() as i64)).collect()
+    })
+}
+
+/// Where Claude Code keeps the chats of a project.
+fn chats_folder(root: &Path) -> String {
+    meter::folder_name(&root.canonicalize().unwrap_or_else(|_| root.to_owned()))
+}
+
+/// Claude Code writes every sign of a path as `-`, so `my.app` and `my-app` have their chats together. Nobody
+/// can tell whose they are by the folder, and each would show the savings of both.
+fn shares_chats(root: &Path, projects: &[Project]) -> bool {
+    let folder = chats_folder(root);
+    projects.iter().any(|other| other.root != root && chats_folder(&other.root) == folder)
+}
+
+fn last_saved(
+    known: &'static Mutex<Saved>,
+    file: &Path,
+    root: &Path,
+    measure: impl FnOnce() -> Totals + Send + 'static,
+) -> Option<i64> {
+    let lock = || known.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut now = lock();
+    if !now.busy && now.asked.is_none_or(|asked| asked.elapsed() >= SAVED_REST) {
+        (now.busy, now.asked) = (true, Some(Instant::now()));
+        let file = file.to_owned();
+        thread::spawn(move || {
+            let totals = std::panic::catch_unwind(std::panic::AssertUnwindSafe(measure));
+            if let Ok(totals) = &totals {
+                // Only for the first page after the app opens again.
+                let _ = write_saved(&file, totals);
+            }
+            let mut now = lock();
+            now.busy = false;
+            now.asked = Some(Instant::now());
+            if let Ok(totals) = totals {
+                now.totals = Some(totals);
+            }
+        });
+    }
+    let totals = now.totals.get_or_insert_with(|| {
+        fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    });
+    totals.get(&chats_folder(root)).copied()
+}
+
+fn write_saved(file: &Path, totals: &Totals) -> Result<()> {
+    let draft = file.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&draft, serde_json::to_vec(totals)?)?;
+    Ok(fs::rename(draft, file)?)
+}
+
+fn shown_path(root: &Path) -> String {
+    match home().and_then(|home| root.strip_prefix(home).ok().map(Path::to_path_buf)) {
+        Some(inside) => format!("~/{}", inside.display()),
+        None => root.display().to_string(),
+    }
+}
+
+fn raw(store: &Store) -> Result<String> {
+    let now = store::now();
+    let minutes = |ts: i64| (now - ts).max(0) / 60_000;
+    let mut out = String::new();
+
+    let mut links: HashMap<String, Vec<String>> = HashMap::new();
+    for (src, dst) in store.links()? {
+        links.entry(src).or_default().push(dst);
+    }
+    let mut errors: HashMap<String, (usize, String)> = HashMap::new();
+    for error in store.open_errors()? {
+        if let Some(path) = error.path {
+            errors.entry(path).or_insert((0, error.message)).0 += 1;
+        }
+    }
+
+    let requests = requests(store)?;
+    for file in store.files()? {
+        // Without a hash the file was edited by an agent but is not in the project: ignored or deleted.
+        if file.hash.is_empty() {
+            continue;
+        }
+        let changed = file.last_change_ts.unwrap_or(0);
+        let by_agent = changed > 0 && file.mtime <= changed + SAVE_MARGIN_MS;
+        let (author, when, text) = if by_agent {
+            (
+                author(file.last_author.as_deref()),
+                changed,
+                requests
+                    .get(&file.path)
+                    .or(file.last_change.as_ref())
+                    .unwrap_or(&file.summary)
+                    .as_str(),
+            )
+        } else {
+            (String::new(), file.mtime, file.summary.as_str())
+        };
+        write!(
+            out,
+            "{}|{}|{}|{}|{}|{}|{}|{}",
+            path_field(&file.path),
+            weight(file.tokens),
+            size(file.size),
+            file.edits,
+            author,
+            minutes(when),
+            field(&short(text, TEXT_CHARS)),
+            references(links.get(&file.path).into_iter().flatten()),
+        )?;
+        if let Some((count, message)) = errors.get(&file.path) {
+            write!(out, "|{count} {}", field(&short(message, TEXT_CHARS)))?;
+        }
+        out.push('\n');
+    }
+
+    for note in store.notes(Some("current"))? {
+        let kind = match note.kind.as_str() {
+            "decision" => "Decision",
+            "failed_attempt" => "Failed",
+            "todo" => "Task",
+            _ => "Fact",
+        };
+        let why = note.why.as_deref().or(note.evidence.as_deref()).unwrap_or("");
+        writeln!(
+            out,
+            "!{kind}|{}|1|{}|{}|{}|{}|{}|{}",
+            weight(tokens(note.text.len() + why.len())),
+            author(Some(&note.author)),
+            minutes(note.ts),
+            field(&short(&note.text, TITLE_CHARS)),
+            field(&short(why, TEXT_CHARS)),
+            references(note.files.iter().map(|file| &file.path)),
+            note.id,
+        )?;
+    }
+    chats(store, &mut out, minutes)?;
+    Ok(out)
+}
+
+/// What was asked for in the chat that last edited each file. Tiny replies such as "go on" say nothing.
+fn requests(store: &Store) -> Result<HashMap<String, String>> {
+    let mut query = store.conn.prepare(
+        "SELECT e.path,
+                (SELECT SUBSTR(v.body, 1, 600) FROM events v
+                 WHERE v.session = e.session AND v.kind = 'prompt' AND v.ts <= e.ts
+                 ORDER BY v.id DESC LIMIT 1)
+         FROM edits e WHERE e.id IN (SELECT MAX(id) FROM edits GROUP BY path)",
+    )?;
+    let rows = query.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })?;
+    let mut found = HashMap::new();
+    for row in rows {
+        if let (path, Some(asked)) = row?
+            && short(&asked, TEXT_CHARS).chars().count() >= MIN_REQUEST_CHARS
+        {
+            found.insert(path, asked);
+        }
+    }
+    Ok(found)
+}
+
+fn chats(store: &Store, out: &mut String, minutes: impl Fn(i64) -> i64) -> Result<()> {
+    let mut totals = store.conn.prepare(
+        "SELECT COALESCE(SUM(kind = 'prompt'), 0), COALESCE(SUM(LENGTH(body)), 0),
+                (SELECT SUBSTR(body, 1, 600) FROM events
+                 WHERE session = ?1 AND kind = 'prompt' ORDER BY id LIMIT 1),
+                (SELECT SUBSTR(body, 1, 600) FROM events
+                 WHERE session = ?1 AND kind = 'reply' ORDER BY id DESC LIMIT 1)
+         FROM events WHERE session = ?1",
+    )?;
+    let mut edited = store
+        .conn
+        .prepare("SELECT DISTINCT path FROM edits WHERE session = ?1 ORDER BY path")?;
+    let mut shown = 0;
+    for session in store.sessions()? {
+        if shown == MAX_CHATS {
+            break;
+        }
+        let (prompts, chars, first, last) = totals.query_row([&session.id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        let Some(first) = first else { continue };
+        let paths = edited
+            .query_map([&session.id], |row| row.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        writeln!(
+            out,
+            "~|{}|{prompts}|{}|{}|{}|{}|{}",
+            weight(tokens(chars as usize)),
+            author(Some(&session.agent)),
+            minutes(session.last_seen),
+            field(&short(&first, TITLE_CHARS)),
+            field(&short(last.as_deref().unwrap_or(""), TEXT_CHARS)),
+            references(&paths),
+        )?;
+        shown += 1;
+    }
+    Ok(())
+}
+
+/// Letters for the agents the page draws from the start, the id of any other.
+fn author(name: Option<&str>) -> String {
+    let name = name.unwrap_or("").to_ascii_lowercase();
+    match name.as_str() {
+        "claude" => "C".into(),
+        "codex" => "X".into(),
+        "you" | "user" => "Y".into(),
+        _ => field(&name),
+    }
+}
+
+fn tokens(chars: usize) -> i64 {
+    chars.div_ceil(4) as i64
+}
+
+/// Thousands of tokens, never zero so that everything has a size on the map.
+fn weight(tokens: i64) -> String {
+    format!("{:.2}", (tokens as f64 / 1000.0).max(0.01))
+}
+
+fn size(bytes: i64) -> String {
+    match bytes as f64 {
+        b if b < 1024.0 => format!("{bytes} B"),
+        b if b < 1024.0 * 1024.0 => format!("{:.1} KB", b / 1024.0),
+        b => format!("{:.1} MB", b / 1024.0 / 1024.0),
+    }
+}
+
+/// The first line with text, cut at `max` characters.
+fn short(text: &str, max: usize) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    if line.chars().count() <= max {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(max - 1).collect();
+    format!("{}\u{2026}", cut.trim_end())
+}
+
+fn field(text: &str) -> String {
+    text.replace('%', "%25")
+        .replace('|', "%7C")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
+
+fn path_field(path: &str) -> String {
+    let safe = field(path);
+    match safe.as_bytes().first() {
+        Some(b'!') => format!("%21{}", &safe[1..]),
+        Some(b'~') => format!("%7E{}", &safe[1..]),
+        _ => safe,
+    }
+}
+
+fn references<'a>(paths: impl IntoIterator<Item = &'a String>) -> String {
+    paths
+        .into_iter()
+        .map(|path| field(path).replace(' ', "%20"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use store::{FileRow, NewError, NewEvent, NewNote};
+
+    fn project() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("memory.db"), dir.path()).unwrap();
+        (dir, store)
+    }
+
+    fn file(path: &str) -> FileRow {
+        FileRow {
+            path: path.into(),
+            hash: "h".into(),
+            size: 2048,
+            mtime: store::now() - 5 * 60_000,
+            tokens: 512,
+            summary: "Reads a | b\nsecond".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn writes_escaped_lines_with_real_numbers_only() {
+        let (_dir, store) = project();
+        store.upsert_file(&file("!odd|100%.ts")).unwrap();
+        store.upsert_file(&file("src/a b.ts")).unwrap();
+        store
+            .set_links("src/a b.ts", &["!odd|100%.ts".into(), "x y.ts".into()])
+            .unwrap();
+        for message in ["Bad | type", "Other"] {
+            store
+                .record_error(&NewError {
+                    fingerprint: message.into(),
+                    message: message.into(),
+                    path: Some("src/a b.ts".into()),
+                    line: None,
+                    command: "test".into(),
+                })
+                .unwrap();
+        }
+        let raw = raw(&store).unwrap();
+        let lines: Vec<_> = raw.lines().collect();
+        assert_eq!(lines[0], "%21odd%7C100%25.ts|0.51|2.0 KB|0||5|Reads a %7C b|");
+        assert!(lines[1].starts_with(
+            "src/a b.ts|0.51|2.0 KB|0||5|Reads a %7C b|!odd%7C100%25.ts x%20y.ts|2 "
+        ));
+        assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn closed_errors_and_old_notes_are_not_shown() {
+        let (_dir, store) = project();
+        store.upsert_file(&file("a.ts")).unwrap();
+        let (error, _) = store
+            .record_error(&NewError {
+                fingerprint: "f".into(),
+                message: "Broken".into(),
+                path: Some("a.ts".into()),
+                line: None,
+                command: "test".into(),
+            })
+            .unwrap();
+        store.close_error(error.id).unwrap();
+        let note = |text: &str| NewNote {
+            kind: "failed_attempt".into(),
+            text: text.into(),
+            author: "codex".into(),
+            files: vec!["a.ts".into()],
+            ..Default::default()
+        };
+        let old = store.add_note(&note("Old")).unwrap();
+        store.note_set_status(old, "stale").unwrap();
+        let id = store.add_note(&note("Kept")).unwrap();
+        let raw = raw(&store).unwrap();
+        assert!(!raw.contains("Broken") && !raw.contains("Old"));
+        assert!(raw.contains(&format!("!Failed|0.01|1|X|0|Kept||a.ts|{id}\n")));
+    }
+
+    fn shown(store: &Store) -> serde_json::Value {
+        let project = Project {
+            id: "0123456789abcdef".into(),
+            root: store.root.clone(),
+            name: "shop".into(),
+            last_opened: 0,
+        };
+        serde_json::to_value(fill(&project, store, None).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn every_open_error_is_failing_and_no_closed_one() {
+        let (_dir, store) = project();
+        let mut ids = Vec::new();
+        for (message, path) in [("Closed", Some("a.ts")), ("In a file", Some("a.ts")), ("Nowhere", None)] {
+            let error = NewError {
+                fingerprint: message.into(),
+                message: message.into(),
+                path: path.map(Into::into),
+                line: path.map(|_| 7),
+                command: "npm test".into(),
+            };
+            ids.push(store.record_error(&error).unwrap().0.id);
+        }
+        store.close_error(ids[0]).unwrap();
+        let mut failing = shown(&store)["failing"].as_array().unwrap().clone();
+        failing.sort_by_key(|error| error["message"].to_string());
+        assert_eq!(
+            serde_json::Value::from(failing),
+            serde_json::json!([
+                {"path": "a.ts", "line": 7, "message": "In a file", "command": "npm test"},
+                {"path": null, "line": null, "message": "Nowhere", "command": "npm test"},
+            ])
+        );
+        store.close_error(ids[1]).unwrap();
+        store.close_error(ids[2]).unwrap();
+        assert_eq!(shown(&store)["failing"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn programs_the_computer_lacks_are_not_failing() {
+        let (_dir, store) = project();
+        // As older versions saved them.
+        for (message, path) in [
+            ("(eval):1: command not found: timeout", None),
+            ("sh: jest: command not found", None),
+            ("error: 'cargo-fmt' is not installed for the toolchain 'stable-aarch64-apple-darwin'.", None),
+            ("ModuleNotFoundError: No module named 'missing'", None),
+            ("runs: command not found: x", Some("src/shell.rs")),
+        ] {
+            let error = NewError {
+                fingerprint: message.into(),
+                message: message.into(),
+                path: path.map(Into::into),
+                line: None,
+                command: "test".into(),
+            };
+            store.record_error(&error).unwrap();
+        }
+        let card = shown(&store);
+        let failing = card["failing"].as_array().unwrap();
+        let mut messages: Vec<_> = failing.iter().map(|error| error["message"].as_str().unwrap()).collect();
+        messages.sort_unstable();
+        assert_eq!(messages, ["ModuleNotFoundError: No module named 'missing'", "runs: command not found: x"]);
+        assert_eq!(store.stats().unwrap().open_errors, 2);
+    }
+
+    #[test]
+    fn only_an_agent_counts_as_use() {
+        let (dir, store) = project();
+        std::fs::write(dir.path().join("a.ts"), "export const a = 1;\n").unwrap();
+        index::sync(&store, std::time::Duration::from_secs(5)).unwrap();
+        store
+            .add_note(&NewNote {
+                kind: "finding".into(),
+                text: "By hand".into(),
+                author: "user".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store.add_usage("mcp", "memory_map", 0, 10).unwrap();
+        assert_eq!(shown(&store)["used"], serde_json::Value::Null);
+        store.touch_session("s", "claude").unwrap();
+        assert_eq!(shown(&store)["used"], serde_json::json!({"minutes": 0, "by": "claude"}));
+        store.conn.execute("UPDATE sessions SET last_seen = last_seen - 600000", []).unwrap();
+        assert_eq!(shown(&store)["used"]["minutes"], 10);
+        store.add_usage("mcp:cursor", "memory_map", 0, 10).unwrap();
+        assert_eq!(shown(&store)["used"], serde_json::json!({"minutes": 0, "by": "cursor"}));
+    }
+
+    #[test]
+    fn chats_and_agent_edits() {
+        let (_dir, store) = project();
+        store.touch_session("s", "claude").unwrap();
+        store.touch_session("silent", "codex").unwrap();
+        for (kind, body) in [("prompt", "Fix it\nplease"), ("reply", "Done")] {
+            store
+                .add_event(&NewEvent {
+                    session: "s".into(),
+                    agent: "claude".into(),
+                    kind: kind.into(),
+                    body: body.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        store.upsert_file(&file("a.ts")).unwrap();
+        store.record_edit("s", "claude", "a.ts", Some("Retries")).unwrap();
+        store.record_edit("s", "claude", "ignored.ts", None).unwrap();
+        let raw = raw(&store).unwrap();
+        assert_eq!(
+            raw,
+            "a.ts|0.51|2.0 KB|1|C|0|Retries|\n~|0.01|1|C|0|Fix it|Done|a.ts ignored.ts\n"
+        );
+        store
+            .add_event(&NewEvent {
+                session: "s".into(),
+                agent: "claude".into(),
+                kind: "prompt".into(),
+                body: "Retry failed uploads".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store.record_edit("s", "claude", "a.ts", Some("+1 -1 lines")).unwrap();
+        assert!(super::raw(&store).unwrap().starts_with("a.ts|0.51|2.0 KB|2|C|0|Retry failed uploads|"));
+    }
+
+    #[test]
+    fn shortened_output_is_not_a_saving() {
+        let (_dir, store) = project();
+        store.add_usage("s", "condense", 40_000, 800).unwrap();
+        assert_eq!(shown(&store)["saved"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn what_was_saved_is_measured_apart_and_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, root) = (dir.path().join("saved.json"), dir.path().join("shop"));
+        let folder = meter::folder_name(&root);
+        let fresh = || -> &'static Mutex<Saved> { Box::leak(Box::default()) };
+        let settle = |known: &Mutex<Saved>| {
+            for _ in 0..500 {
+                if !known.lock().unwrap().busy {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("it never ended");
+        };
+
+        let known = fresh();
+        let (open, wait) = std::sync::mpsc::channel::<()>();
+        let totals = Totals::from([(folder.clone(), -7)]);
+        let measure = move || {
+            wait.recv().unwrap();
+            totals
+        };
+        // Nothing is known yet, and it does not wait to know.
+        assert_eq!(last_saved(known, &file, &root, measure), None);
+        assert_eq!(last_saved(known, &file, &root, || panic!("already on it")), None);
+        open.send(()).unwrap();
+        settle(known);
+        assert_eq!(last_saved(known, &file, &root, || panic!("too soon")), Some(-7));
+        assert_eq!(last_saved(known, &file, &dir.path().join("other"), || panic!("too soon")), None);
+
+        // After a restart the last value is there at once, and one that fails keeps it.
+        let known = fresh();
+        assert_eq!(last_saved(known, &file, &root, || panic!("cannot measure (expected)")), Some(-7));
+        settle(known);
+        assert_eq!(last_saved(known, &file, &root, Totals::new), Some(-7));
+    }
+
+    #[test]
+    fn projects_that_share_a_folder_of_chats_claim_nothing() {
+        let project = |root: &str| Project { id: root.into(), name: root.into(), root: root.into(), last_opened: 0 };
+        let all = [project("/w/my-app"), project("/w/my.app"), project("/w/shop")];
+        assert!(shares_chats(Path::new("/w/my-app"), &all) && shares_chats(Path::new("/w/my.app"), &all));
+        assert!(!shares_chats(Path::new("/w/shop"), &all));
+    }
+
+    #[test]
+    fn the_page_knows_who_to_greet() {
+        assert!(page_data(&[], "Ada").starts_with("window.MEMORIE_USER = \"Ada\";\n"));
+        assert!(page_data(&[], "").starts_with("window.MEMORIE_USER = \"\";\n"));
+        assert!(!page_data(&[], "</script>").contains("</script>"));
+    }
+
+    #[test]
+    fn script_cannot_leave_its_place() {
+        assert_eq!(script("</script>\u{2028}"), "\"\\u003c/script>\\u2028\"");
+    }
+
+    #[test]
+    fn the_page_gets_what_agents_wrote_and_keeps_missing_projects() {
+        let (dir, store) = project();
+        store.upsert_file(&file("a.ts")).unwrap();
+        store
+            .set_purpose(&store::NewPurpose {
+                subject: "file:a.ts".into(),
+                purpose: "Reads".into(),
+                author: "cursor".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store.upsert_file(&FileRow { hash: "changed".into(), ..file("a.ts") }).unwrap();
+        store
+            .set_relation(&store::NewRelation {
+                src: "a.ts".into(),
+                dst: "b.ts".into(),
+                kind: "uses".into(),
+                why: "Parses".into(),
+                author: "gemini".into(),
+            })
+            .unwrap();
+        store
+            .set_flow(&store::NewFlow {
+                name: "Read".into(),
+                steps: vec![FlowStep { path: "a.ts".into(), does: "Opens".into() }],
+                why: None,
+                author: "you".into(),
+            })
+            .unwrap();
+        let project = Project {
+            id: "0123456789abcdef".into(),
+            root: dir.path().join("gone"),
+            name: "gone".into(),
+            last_opened: 0,
+        };
+        let card = serde_json::to_value(fill(&project, &store, Some(-5)).unwrap()).unwrap();
+        assert_eq!(card["missing"], true);
+        assert_eq!(card["saved"], -5);
+        assert_eq!(
+            card["purposes"][0],
+            serde_json::json!({"subject": "file:a.ts", "purpose": "Reads", "author": "cursor", "old": true})
+        );
+        assert_eq!(
+            card["relations"][0],
+            serde_json::json!({"from": "a.ts", "to": "b.ts", "kind": "uses", "why": "Parses", "author": "gemini"})
+        );
+        assert_eq!(
+            card["flows"][0],
+            serde_json::json!({"name": "Read", "steps": [{"path": "a.ts", "does": "Opens"}], "why": null, "author": "you"})
+        );
+        assert_eq!(card["connected"]["claude"], false);
+    }
+}

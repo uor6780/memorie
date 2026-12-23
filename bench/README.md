@@ -1,0 +1,49 @@
+# Benchmarks
+
+They run real tasks with Claude Code on a made-up project, with and without Memorie, and check the result.
+
+**They use your own subscription.** Each run is a real `claude -p` session on your account. A round of the long tasks can use a
+noticeable part of your limit: one side of L4 took about 0.3 to 0.6 million tokens of new context and up to 13 million of cache reads.
+`round` starts everything at once; `compare` and `batch.py` start nothing more after a usage limit.
+
+You need Python 3.9 or later, Git, `claude` signed in, and a built `memorie` (`cargo build --release -p cli`). There is nothing to install.
+
+## Long tasks
+
+```sh
+cd bench/long
+python3 run.py L3 variants/plain.json 1 --out /tmp/bench      # the smallest one: a few calls
+python3 run.py round L4:variants/plain.json:1 L4:/tmp/memorie.json:1 --out /tmp/bench
+python3 run.py report --out /tmp/bench                        # the table again, no new run
+```
+
+| Task | What it is |
+| --- | --- |
+| L1 | One session of eleven prompts |
+| L2, L2S | Four subagents; L2S leaves out breaking the code by hand |
+| L3 | A small job with one skill and one connector |
+| L4 | Six subagents, nine tickets each |
+| F1 | Functions, not cost: a hand-off and a compaction |
+
+A variant is a JSON file. For Memorie, with the full path of your build:
+
+```json
+{"name": "default", "memorie_bin": "/path/to/target/release/memorie"}
+```
+
+- `"load": "desktop"` adds nine made-up connectors. Use it on both sides.
+- `"install"` is a list of extra words for `memorie install claude`.
+
+The long tasks load your real user settings, skills and connectors, but do not change them. Memorie is installed only in the temporary copy.
+Claude Code keeps the transcripts of the runs in its usual folder.
+
+## Short tasks
+
+These load no user settings:
+
+```sh
+MEMORIE_BIN=/path/to/memorie python3 bench/batch.py /tmp/short A-plain-1 A-memorie-1
+python3 bench/report.py /tmp/short
+```
+
+Results: [docs/evaluation.md](../docs/evaluation.md).

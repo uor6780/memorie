@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+store = { path = "crates/store" }
+digest = { path = "crates/digest" }
+index = { path = "crates/index" }
+search = { path = "crates/search" }
+agent = { path = "crates/agent" }
+mcp = { path = "crates/mcp" }
+keeper = { path = "crates/keeper" }
+atlas = { path = "crates/atlas" }
+watch = { path = "crates/watch" }
+prefix = { path = "crates/prefix" }
+gather = { path = "crates/gather" }
+meter = { path = "crates/meter" }
+
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+ignore = "0.4"
+regex = "1"
+blake3 = "1"
+include_dir = "0.7"
+tao = "0.38"
+wry = "0.58"
+tempfile = "3"
+notify = "8"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+# Panics must unwind: the hook command turns them into a harmless '{}'.
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
