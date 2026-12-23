@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds target/Memorie.app with both binaries inside. The bundle is not signed with a developer identity.
 # Usage: scripts/bundle-macos.sh [debug|release]
+# MEMORIE_TARGETS names the Rust targets to join in one app, such as "aarch64-apple-darwin x86_64-apple-darwin".
 set -eu
 
 profile="${1:-release}"
@@ -8,23 +9,36 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 target="${CARGO_TARGET_DIR:-$root/target}"
 bundle="$target/Memorie.app"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)"
+targets="${MEMORIE_TARGETS:-}"
+# The page needs the light-dark() colours of the web view in macOS 14.5.
+export MACOSX_DEPLOYMENT_TARGET=14.5
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 cd "$root"
+set --
+for name in $targets; do set -- "$@" --target "$name"; done
 case "$profile" in
   release)
     # Keeps the paths of this computer out of the binaries.
     RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build" \
-      cargo build --release --locked -p cli -p app
+      cargo build --release --locked -p cli -p app "$@"
     ;;
-  debug) cargo build -p cli -p app ;;
-  *) echo "usage: $0 [debug|release]" >&2; exit 2 ;;
+  debug) cargo build -p cli -p app "$@" ;;
+  *) echo "usage: scripts/bundle-macos.sh [debug|release]" >&2; exit 2 ;;
 esac
 
 contents="$work/Memorie.app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
-cp "$target/$profile/memorie" "$target/$profile/memorie-app" "$contents/MacOS/"
+for program in memorie memorie-app; do
+  if [ -z "$targets" ]; then
+    cp "$target/$profile/$program" "$contents/MacOS/"
+  else
+    set --
+    for name in $targets; do set -- "$@" "$target/$name/$profile/$program"; done
+    lipo -create "$@" -output "$contents/MacOS/$program"
+  fi
+done
 
 # The mark on a white rounded tile, with the margins macOS icons have.
 {
@@ -57,7 +71,7 @@ cat > "$contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
-  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>

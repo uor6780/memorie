@@ -8,7 +8,10 @@ use std::{
     collections::{HashMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
-    sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    sync::{
+        OnceLock,
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -383,7 +386,13 @@ impl Live {
 
 /// The path agents are given. It stays the same when the app moves or is updated.
 fn launcher() -> Result<PathBuf> {
-    agent::install_launcher(&command_line()?)
+    static READY: OnceLock<PathBuf> = OnceLock::new();
+    // The app may have been replaced since it started, by one the person has not allowed yet.
+    if let Some(ready) = READY.get().filter(|ready| agent::is_copy(ready)) {
+        return Ok(ready.clone());
+    }
+    let launcher = agent::install_launcher(&command_line()?)?;
+    Ok(READY.get_or_init(|| launcher).clone())
 }
 
 /// Asks for a look as soon as any process changes the list of projects.
@@ -402,10 +411,7 @@ fn watch_registry(dir: &Path, jobs: Sender<Job>) -> Result<notify::RecommendedWa
 /// The command agents call, installed next to the app.
 fn command_line() -> Result<PathBuf> {
     let app = env::current_exe()?;
-    ensure!(
-        !app.components().any(|part| part.as_os_str() == "AppTranslocation"),
-        "Move Memorie to the Applications folder first, then connect"
-    );
+    agent::check_place(&app)?;
     let exe = app.with_file_name(format!("memorie{}", env::consts::EXE_SUFFIX));
     ensure!(exe.is_file(), "The memorie command is missing next to the app");
     Ok(exe)

@@ -44,6 +44,9 @@ scripts/bundle-macos.sh
 open target/Memorie.app
 ```
 
+`scripts/package-macos.sh` makes the file for a release, `dist/Memorie.dmg`, for Apple silicon and Intel. The app needs
+macOS 14.5 or later.
+
 The app is not signed with a developer identity. You can also run the window without a bundle:
 
 ```sh
@@ -117,6 +120,10 @@ has been tried as a real agent; the other connections were tested with simulated
 Files it creates are added to `.git/info/exclude`, because they contain a path on your computer. If Git already
 tracks one of these files, Memorie writes just `memorie` there, so the command must be on the `PATH`. If you move
 the app, open it once from its new place; the settings use a launcher in Memorie's data folder.
+
+With a downloaded app that launcher is a copy of the command. After you update the app, open it once: until then
+agents keep the version they had, and `memorie status` says so. If you delete the app, the copy still works;
+run `memorie uninstall <agent>` for each agent first if you want Memorie gone.
 
 For other agents it adds only the `memorie` server to the project file listed in [docs/agents.md](agents.md).
 
@@ -222,5 +229,5 @@ says "not enough data", and if Memorie added more than it saved, the number is n
 ## Not built yet
 
 - File versions, compare and restore.
-- Downloads, installers and automatic updates.
+- Automatic updates, and downloads for Linux and Windows.
 - A fully native map. The window currently uses the system web view.

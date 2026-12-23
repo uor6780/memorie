@@ -20,10 +20,71 @@ pub fn launcher() -> Result<PathBuf> {
     Ok(base.join("bin").join(PROGRAM))
 }
 
-/// Points the launcher to `exe`.
+/// Refuses a program in a disk image, or in the temporary place macOS runs a download from: every agent would
+/// lose it when the image is ejected.
+pub fn check_place(exe: &Path) -> Result<()> {
+    let is_moved = exe.components().any(|part| part.as_os_str() == "AppTranslocation");
+    ensure!(!is_moved && !is_read_only(exe), "Move Memorie to the Applications folder first, then connect");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn is_read_only(path: &Path) -> bool {
+    use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else { return false };
+    let mut disk = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the path ends in a zero, and the result is read only after a success, which fills it.
+    unsafe {
+        libc::statfs(path.as_ptr(), disk.as_mut_ptr()) == 0
+            && disk.assume_init().f_flags & libc::MNT_RDONLY as u32 != 0
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_read_only(_: &Path) -> bool {
+    false
+}
+
+/// Whether macOS marked this file as a download. It then refuses to run it until the person allows the app.
+#[cfg(target_os = "macos")]
+fn is_download(path: &Path) -> bool {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt, ptr};
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else { return false };
+    // SAFETY: both texts end in a zero, and without a buffer only the size is asked.
+    unsafe { libc::getxattr(path.as_ptr(), c"com.apple.quarantine".as_ptr(), ptr::null_mut(), 0, 0, 0) >= 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_download(_: &Path) -> bool {
+    false
+}
+
+/// Whether agents run a copy of the command, and not a link to it.
+pub fn is_copy(launcher: &Path) -> bool {
+    launcher.symlink_metadata().is_ok_and(|found| found.is_file())
+}
+
+/// The app the copy came from, when the app there now has another command. Only opening that app may bring it:
+/// the person has not allowed it yet.
+pub fn newer_app() -> Option<PathBuf> {
+    let launcher = launcher().ok().filter(|launcher| is_copy(launcher))?;
+    let exe = PathBuf::from(fs::read_to_string(origin(&launcher)).ok()?);
+    let is_same = fs::read(&exe).ok()? == fs::read(&launcher).ok()?;
+    let app = exe.ancestors().find(|dir| dir.extension().is_some_and(|end| end == "app")).unwrap_or(&exe);
+    (!is_same).then(|| app.to_owned())
+}
+
+/// The file that says where the copy came from.
+fn origin(launcher: &Path) -> PathBuf {
+    launcher.with_extension("origin")
+}
+
+/// Points the launcher to `exe`. For a downloaded app, which is running and so was allowed, the launcher is a
+/// copy: an update that was not opened yet, or an app in the bin, must not stop the agents.
 pub fn install_launcher(exe: &Path) -> Result<PathBuf> {
     let launcher = launcher()?;
     point(&launcher, exe)?;
+    let exe = if is_download(exe) { &launcher } else { exe };
     // Configurations written by earlier versions still name the one in the data folder.
     if let Ok(old) = store::data_dir().map(|dir| dir.join("bin").join(PROGRAM))
         && old != launcher
@@ -38,7 +99,8 @@ pub fn install_launcher(exe: &Path) -> Result<PathBuf> {
 fn point(launcher: &Path, exe: &Path) -> Result<()> {
     // The program may be running through the launcher itself.
     let exe = fs::canonicalize(exe).with_context(|| format!("cannot find {}", exe.display()))?;
-    if fs::canonicalize(launcher).is_ok_and(|current| current == exe) {
+    let is_copied = is_download(&exe);
+    if fs::canonicalize(launcher).is_ok_and(|current| current == exe) && (!is_copied || is_copy(launcher)) {
         return Ok(());
     }
     let folder = launcher.parent().context("the launcher has no folder")?;
@@ -50,6 +112,20 @@ fn point(launcher: &Path, exe: &Path) -> Result<()> {
     let draft = folder.join(format!("memorie.{}.tmp", process::id()));
     let _ = fs::remove_file(&draft);
     #[cfg(unix)]
+    if is_copied {
+        // Only the bytes: `fs::copy` would bring the mark of a download too.
+        let content = fs::read(&exe)?;
+        fs::write(origin(launcher), exe.to_string_lossy().as_bytes())?;
+        if is_copy(launcher) && !is_download(launcher) && fs::read(launcher).is_ok_and(|current| current == content) {
+            return Ok(());
+        }
+        if let Err(error) = write_program(&draft, &content).and_then(|()| fs::rename(&draft, launcher)) {
+            let _ = fs::remove_file(&draft);
+            return Err(error).with_context(|| format!("cannot write {}", launcher.display()));
+        }
+        return Ok(());
+    }
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&exe, &draft)?;
     #[cfg(not(unix))]
     fs::copy(&exe, &draft)?;
@@ -60,7 +136,16 @@ fn point(launcher: &Path, exe: &Path) -> Result<()> {
             return Err(error).with_context(|| format!("cannot replace {}", launcher.display()));
         }
     }
+    let _ = fs::remove_file(origin(launcher));
     Ok(())
+}
+
+#[cfg(unix)]
+fn write_program(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o755).open(path)?;
+    file.write_all(content)?;
+    file.sync_all()
 }
 
 /// The launcher as it is typed in a shell.
@@ -121,6 +206,19 @@ mod tests {
             assert_eq!(fs::read_link(&launcher).unwrap(), exe);
         }
         assert_eq!(fs::read_dir(dir.path().join("bin")).unwrap().count(), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_program_that_will_go_away_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("memorie");
+        fs::write(&exe, "").unwrap();
+        assert!(check_place(&exe).is_ok());
+        // The system's own disk is read-only, as a disk image is.
+        assert!(check_place(Path::new("/usr/bin/true")).is_err());
+        let moved = "/private/var/folders/x/AppTranslocation/1/d/Memorie.app/Contents/MacOS/memorie";
+        assert!(check_place(Path::new(moved)).is_err());
     }
 
     #[test]

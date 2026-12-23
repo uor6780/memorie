@@ -20,5 +20,8 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 # Only checks that a settings file is valid before and after a change.
 toml = "1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile.workspace = true

@@ -206,7 +206,7 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
         "connect" => {
             let client = args.word("an agent; see memorie agents")?;
             args.finish()?;
-            let exe = agent::install_launcher(&env::current_exe()?)?;
+            let exe = agent::install_launcher(&program()?)?;
             let is_automatic = agent::clients()
                 .iter()
                 .any(|known| known.id == client && known.scope == agent::Scope::Project);
@@ -449,11 +449,27 @@ fn known(name: &str) -> Result<(&'static str, &'static str)> {
         })
 }
 
+/// This program, in a place where agents can keep finding it.
+fn program() -> Result<PathBuf> {
+    let exe = env::current_exe()?.canonicalize()?;
+    agent::check_place(&exe)?;
+    Ok(exe)
+}
+
+/// Says that the app was updated but not opened, so agents still run the command of the one before.
+fn tell_newer(out: &mut impl Write) -> Result<()> {
+    if let Some(app) = agent::newer_app() {
+        writeln!(out, "Agents still use the Memorie from before {} changed; open it once to update them.", app.display())?;
+    }
+    Ok(())
+}
+
 /// One agent, or every agent on this computer.
 fn install(out: &mut impl Write, name: Option<&str>, savings: &agent::Savings) -> Result<()> {
-    let launcher = agent::install_launcher(&env::current_exe()?).context(
+    let launcher = agent::install_launcher(&program()?).context(
         "Memorie could not write in your home folder. If a sandbox blocks it, allow this command and run it again",
     )?;
+    tell_newer(out)?;
     let chosen = match name {
         Some(name) => vec![known(name)?],
         None => {
@@ -506,7 +522,7 @@ fn join(out: &mut impl Write, root: &Path, name: Option<&str>) -> Result<()> {
                            person can open Memorie, choose Manual and copy the text for you";
     anyhow::ensure!(root.is_dir(), "{} is not a folder", root.display());
     agent::check_root(root)?;
-    let launcher = agent::install_launcher(&env::current_exe()?).context(BLOCKED)?;
+    let launcher = agent::install_launcher(&program()?).context(BLOCKED)?;
     let store = Store::open(root).context(BLOCKED)?;
     let synced = index::sync(&store, JOIN_SYNC)?;
     let project = registry::touch(root).context(BLOCKED)?;
@@ -517,6 +533,7 @@ fn join(out: &mut impl Write, root: &Path, name: Option<&str>) -> Result<()> {
         count => format!("{count} files"),
     };
     writeln!(out, "Memorie now remembers this project: {} ({files}).", project.name)?;
+    tell_newer(out)?;
     if !synced.complete {
         writeln!(out, "It is still reading the files; the next commands continue.")?;
     }
@@ -591,6 +608,7 @@ fn open(out: &mut impl Write, root: &Path) -> Result<()> {
 fn status(out: &mut impl Write, store: &Store) -> Result<()> {
     let root = store.root.as_path();
     writeln!(out, "{}", root.display())?;
+    tell_newer(out)?;
     for client in agent::clients() {
         let state = if agent::status(root, client.id) {
             "connected"

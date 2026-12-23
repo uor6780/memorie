@@ -24,13 +24,9 @@ One memory per project, shared by all your coding agents. Free, local and writte
 
 ## Start
 
-Memorie builds from source for now, with a current stable [Rust](https://rustup.rs). On a Mac, clone this repository and
-run this inside it:
-
-```sh
-scripts/bundle-macos.sh
-open target/Memorie.app
-```
+[**Download Memorie for Mac**](https://getmemorie.pages.dev/Memorie.dmg), free, for macOS 14.5 or later. Drag it to
+Applications and open it. Apple has not signed it, so macOS blocks the first opening: allow it in System Settings, Privacy &
+Security, Open Anyway. You can also [build it from source](docs/usage.md#install-from-source).
 
 Then connect your agent. This one line works for every project:
 

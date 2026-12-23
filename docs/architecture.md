@@ -23,7 +23,8 @@ refused there until `memorie join`. If a project has its own hooks too, each eve
 
 `memorie join` connects the agent that runs it to one project. The app, `install` and `join` keep a launcher at
 `bin/memorie` in the data folder (a symlink; a copy on Windows), and every setting uses that path, so the app can
-move. The window watches `registry.json`, so a project that joins appears by itself. To check this in the real
+move. When macOS marked the app as a download, the launcher is a copy without that mark, written only while the app
+the person allowed is running, and `memorie.origin` next to it says where it came from. The window watches `registry.json`, so a project that joins appears by itself. To check this in the real
 web view, without showing a window, run `memorie-app --check --wait-join <seconds>` with an empty `MEMORIE_HOME` and join from another shell.
 
 Claude Code and Codex also have hooks, which run `memorie hook <agent>` at fixed moments of a chat. The guides for
