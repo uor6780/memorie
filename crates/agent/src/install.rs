@@ -67,6 +67,10 @@ fn server_file(id: &str) -> Result<Option<(PathBuf, &'static str)>> {
     Ok(Some(match id {
         "claude" => (claude_state()?, "mcpServers"),
         "codex" => (base("CODEX_HOME", ".codex")?.join("config.toml"), "mcp_servers"),
+        // Its Code tab is Claude Code and has the account's settings; this file is for the other chats.
+        "claude-desktop" if cfg!(target_os = "macos") => {
+            (home.join("Library/Application Support/Claude/claude_desktop_config.json"), "mcpServers")
+        }
         "cursor" => (home.join(".cursor/mcp.json"), "mcpServers"),
         "vscode" => {
             let folder = if cfg!(target_os = "macos") {
@@ -247,6 +251,7 @@ pub fn install_with(id: &str, launcher: &Path, savings: &Savings) -> Result<Inst
     }
     match id {
         "codex" => done.notes.push("Codex asks once to trust Memorie's hooks: open /hooks and accept them.".into()),
+        "claude-desktop" => done.notes.push("Quit Claude and open it again. Its Code tab uses 'memorie install claude'.".into()),
         "amp" => done.notes.push("Approve it once: amp mcp approve memorie".into()),
         _ => {}
     }

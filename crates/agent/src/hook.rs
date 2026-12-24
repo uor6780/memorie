@@ -99,7 +99,7 @@ fn is_first(store: &Store, agent: Agent, input: &Value) -> Result<bool> {
     store.claim_moment(session, &format!("{agent}{}", json!(parts)))
 }
 
-/// Reads a project that was just added, in a process of its own so that the agent does not wait.
+/// Reads a project that was just added, or what a hook had no time for, in a process of its own so that the agent does not wait.
 fn index_apart(root: &Path) {
     let Ok(exe) = env::current_exe() else { return };
     // Tests run this code from programs of their own.
@@ -463,7 +463,10 @@ impl Call<'_> {
         if !reply.trim().is_empty() {
             self.save("reply", None, None, first_line(reply), reply)?;
         }
-        let _ = index::sync(self.store, STOP_SYNC);
+        // What does not fit in the wait is finished by a process of its own.
+        if index::sync(self.store, STOP_SYNC).is_ok_and(|report| !report.complete || report.links_pending) {
+            index_apart(&self.store.root);
+        }
         // The turn is never given back: that would be one more call than without Memorie.
         Ok(None)
     }

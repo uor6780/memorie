@@ -2,6 +2,7 @@
 
 mod clients;
 mod connect;
+pub mod faults;
 mod handoff;
 mod helpers;
 mod hook;

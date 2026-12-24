@@ -330,3 +330,20 @@ fn secrets_are_never_stored() {
     assert_eq!(matches(&store, &secret), []);
     assert!(!store.file("a.ts").unwrap().unwrap().summary.contains(&secret));
 }
+
+#[test]
+fn many_new_files_at_once_get_the_links_of_files_that_were_there() {
+    let imports: String = (0..200).map(|n| format!("import part{n}\n")).collect();
+    let (_dir, store) = project(&[("main.py", &imports)]);
+    index::sync(&store, BUDGET).unwrap();
+    for n in 0..200 {
+        write(&store, &format!("part{n}.py"), format!("x = {n}\n"));
+    }
+    // Too little time to read the rest of the project, but enough to know that it is pending.
+    let mut report = index::sync(&store, Duration::from_millis(1900)).unwrap();
+    assert!(report.complete && report.links_pending && links(&store).is_empty());
+    report = index::sync(&store, BUDGET).unwrap();
+    assert!(!report.links_pending);
+    assert_eq!(links(&store).len(), 200);
+    assert!(!index::sync(&store, Duration::from_millis(500)).unwrap().links_pending);
+}

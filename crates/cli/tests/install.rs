@@ -30,6 +30,8 @@ const EDITS: &[(&str, &str, &str)] = &[
     ("warp", ".warp/.mcp.json", "{\"a\": 1}\n"),
     ("droid", ".factory/mcp.json", "{\"a\": 1}\n"),
     #[cfg(target_os = "macos")]
+    ("claude-desktop", "Library/Application Support/Claude/claude_desktop_config.json", "{\n  \"preferences\": {\n    \"a\": true\n  }\n}\n"),
+    #[cfg(target_os = "macos")]
     ("vscode", "Library/Application Support/Code/User/mcp.json", "{\n\t\"servers\": {},\n\t\"inputs\": []\n}\n"),
     ("antigravity", ".gemini/config/mcp_config.json", "{\"a\": 1}\n"),
 ];

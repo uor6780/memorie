@@ -132,6 +132,7 @@ fn official_command(id: &str, launcher: &Path, typed: &str) -> Option<String> {
 /// The settings of the whole account.
 fn user_file(id: &str) -> Option<&'static str> {
     Some(match id {
+        "claude-desktop" => "~/Library/Application Support/Claude/claude_desktop_config.json",
         "vscode" => "mcp.json",
         "cursor" => "~/.cursor/mcp.json",
         "zed" if cfg!(windows) => "settings.json",

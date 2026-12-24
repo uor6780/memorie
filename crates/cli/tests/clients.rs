@@ -405,7 +405,7 @@ fn every_line_for_an_agent_runs_in_a_real_shell() {
         let output = paste(&place, option.id);
         assert!(output.status.success(), "{}: {output:?}", option.id);
         let text = String::from_utf8(output.stdout).unwrap();
-        let by_hand = ["cline", "goose", "other"].contains(&option.id);
+        let by_hand = ["claude-desktop", "cline", "goose", "other"].contains(&option.id);
         let expected = if by_hand { "MCP is not set up".to_owned() } else { format!("Connected {}", option.id) };
         assert!(text.contains(&expected) && text.contains("RIGHT NOW"), "{}: {text}", option.id);
     }

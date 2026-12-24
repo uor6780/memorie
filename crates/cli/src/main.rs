@@ -55,6 +55,8 @@ Usage: memorie <command>
   keeper                       List things to tidy
   keeper --run [--agent <claude|codex>]   Tidy them, optionally with your own agent
   keeper --undo <run>          Undo a Keeper run
+  faults [text]                Show the list of Memorie's own faults, or add one. Off until you choose the file
+      --to <file>  --off
   export                       Print the project's memory as JSON
   mcp                          Serve the memory over MCP, for any client
   hook <claude|codex>          Handle an agent's hook (used by agents)
@@ -94,10 +96,10 @@ fn hook(name: Option<String>) {
         let input = String::from_utf8_lossy(&input);
         if name == "launch" { agent::launch(&input) } else { agent::handle(name.parse()?, &input) }
     });
-    let answer = match answer {
-        Ok(Ok(answer)) => answer,
-        _ => "{}".to_owned(),
-    };
+    let answer = answer.unwrap_or_else(|_| Err(anyhow::anyhow!("it stopped in the middle"))).unwrap_or_else(|error| {
+        agent::faults::notice("hook", &format!("{error:#}"));
+        "{}".to_owned()
+    });
     let _ = writeln!(io::stdout(), "{answer}");
 }
 
@@ -386,6 +388,29 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
             serde_json::to_writer(&mut out, &data).map_err(io::Error::from)?;
             writeln!(out)?;
         }
+        "faults" => {
+            let to = args.option("--to")?;
+            let is_off = args.flag("--off");
+            let text = args.next_word();
+            args.finish()?;
+            match (to, text) {
+                (Some(path), _) => {
+                    writeln!(out, "Faults of Memorie are kept in {}", agent::faults::turn_on(Path::new(&path))?.display())?;
+                }
+                _ if is_off => {
+                    agent::faults::turn_off()?;
+                    writeln!(out, "Faults are no longer kept. The list stays where it is.")?;
+                }
+                (None, Some(text)) => {
+                    let is_new = agent::faults::add(&text)?;
+                    writeln!(out, "{}", if is_new { "Added to the list." } else { "Already in the list." })?;
+                }
+                (None, None) => match agent::faults::file() {
+                    Some(path) => writeln!(out, "{}\n\n{}", path.display(), std::fs::read_to_string(&path)?.trim_end())?,
+                    None => writeln!(out, "Off. Turn it on with: memorie faults --to <file>")?,
+                },
+            }
+        }
         "mcp" => {
             args.finish()?;
             drop(out);
@@ -473,7 +498,9 @@ fn install(out: &mut impl Write, name: Option<&str>, savings: &agent::Savings) -
     let chosen = match name {
         Some(name) => vec![known(name)?],
         None => {
-            agent::clients().into_iter().filter(|client| client.detected).map(|client| (client.id, client.name)).collect()
+            // Its tools would cost tokens in every chat, also in those about something else, so it is asked for by name.
+            let wanted = |client: &agent::Client| client.detected && client.id != "claude-desktop";
+            agent::clients().into_iter().filter(wanted).map(|client| (client.id, client.name)).collect()
         }
     };
     let mut ready = 0;

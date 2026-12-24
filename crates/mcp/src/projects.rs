@@ -9,6 +9,9 @@ use std::{
 };
 use store::{Store, is_off_limits, registry};
 
+/// How many projects are named to an agent that did not say which one it means.
+const MAX_KNOWN: usize = 20;
+
 struct Open {
     store: Store,
     // Without a watcher each answer still reads what changed.
@@ -118,10 +121,18 @@ impl Projects {
         if let [only] = &self.named[..] {
             return Ok(only.clone());
         }
+        let known: Vec<String> = registry::list()
+            .unwrap_or_default()
+            .iter()
+            .filter(|project| project.root.is_dir())
+            .take(MAX_KNOWN)
+            .map(|project| format!("\n- {}", project.root.display()))
+            .collect();
+        let known = if known.is_empty() { String::new() } else { format!(" Projects with a memory:{}", known.concat()) };
         bail!(
             "Memorie cannot tell which project you are in. Repeat this call adding the argument \
              \"project\" with the absolute path of the project's root folder, for example \
-             \"project\": \"/path/to/project\". Send it in every call."
+             \"project\": \"/path/to/project\". Send it in every call.{known}"
         )
     }
 

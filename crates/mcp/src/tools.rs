@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use store::{NewNote, Note, Store};
 
+/// Offered only to a person who keeps the list of faults.
+pub const FAULT: &str = "memory_fault";
 const MAX_TEXT: usize = 600;
 const MAX_WHY: usize = 400;
 const MAX_EVIDENCE: usize = 200;
@@ -44,7 +46,26 @@ pub fn list(offered: bool, needed: bool) -> Value {
             }
         }
     }
+    if agent::faults::file().is_some()
+        && let Some(tools) = tools["tools"].as_array_mut()
+    {
+        tools.push(json!({
+            "name": FAULT,
+            "description": "Report a fault of Memorie itself, not of the project. Goes to the person's one list.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "text": { "type": "string", "description": "what you did, expected and got" } },
+                "required": ["text"],
+            },
+            "annotations": { "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+        }));
+    }
     tools
+}
+
+pub fn fault(arguments: &Value) -> Result<String> {
+    let is_new = agent::faults::add(&required(arguments, "text", MAX_TEXT)?)?;
+    Ok(if is_new { "Added to the list." } else { "Already in the list." }.into())
 }
 
 pub fn exists(name: &str) -> bool {

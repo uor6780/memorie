@@ -187,6 +187,9 @@ is left in the inbox, then removes the folder.
 
 ## Limits
 
+- **Claude Desktop has two kinds of chat.** Its Code tab is Claude Code, so `memorie install claude` covers it, hooks
+  included. Its other chats have no hooks: `memorie install claude-desktop` gives them the memory's tools, and Claude
+  decides when to use them. `memorie install` without a name leaves those chats alone.
 - **Web chats cannot read this memory by themselves.** claude.ai and chatgpt.com run on remote servers and cannot start
   a program on your computer. Their connectors need a server they can reach remotely, and Memorie does not offer one.
   You can paste or upload `MAP.md`, but that copy will not update, and it sends the content to that service.

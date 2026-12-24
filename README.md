@@ -48,7 +48,7 @@ estimate 21% to 25% over a real month, and only 6% to 10% over its last week. [E
   connections for Codex, Cursor, Gemini and others were tested with simulated clients.
 - **Your data stays on your computer.** No accounts, no AI inside, no network calls. What Memorie gives an agent does
   reach that agent's provider, like the rest of the chat.
-- **No licence yet**, so for now the code can be read but not reused.
+- **Open source** under the [Mozilla Public License 2.0](LICENSE).
 
 [Every command and setting](docs/usage.md), [all agents](docs/agents.md), [how it is built](docs/architecture.md) and
 [how to contribute](CONTRIBUTING.md).

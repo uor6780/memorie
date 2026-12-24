@@ -74,6 +74,9 @@ struct Known {
 const KNOWN: &[Known] = &[
     Known { id: "claude", name: "Claude Code", files: &[".mcp.json"], shape: PLAIN,
         next: "Open a new chat and approve the project's server if asked.", found_by: &["claude"] },
+    Known { id: "claude-desktop", name: "Claude Desktop chats",
+        files: &["~/Library/Application Support/Claude/claude_desktop_config.json"], shape: PLAIN,
+        next: "Quit Claude and open it again.", found_by: &["Claude.app"] },
     Known { id: "codex", name: "Codex", files: &[".codex/config.toml"], shape: Shape::Toml,
         next: "Trust the project in Codex.", found_by: &["codex", "Codex.app"] },
     Known { id: "cursor", name: "Cursor", files: &[".cursor/mcp.json"], shape: STDIO,

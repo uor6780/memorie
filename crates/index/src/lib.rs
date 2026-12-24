@@ -26,8 +26,12 @@ use store::{FileRow, Move, Store};
 
 const BATCH: usize = 64;
 const MAX_WORKERS: usize = 8;
-/// Above this many new files at once, unchanged files are not checked for references to them.
+/// Above this many new files at once, unchanged files are checked for references to them later, all together.
 const MAX_RELINKED: usize = 32;
+/// A sync with less time than this leaves that check for the next one.
+const RELINK_BUDGET: Duration = Duration::from_secs(2);
+/// Where the memory keeps that the check is pending.
+const RELINK_KEY: (&str, &str) = ("memorie-index", "relink");
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SyncReport {
@@ -42,6 +46,8 @@ pub struct SyncReport {
     pub moved: Vec<Move>,
     /// False when the time budget ran out before the whole project was visited.
     pub complete: bool,
+    /// Unchanged files may still lack links to new ones. A sync with more time adds them.
+    pub links_pending: bool,
 }
 
 impl SyncReport {
@@ -181,7 +187,7 @@ fn sync_until(
     }
     report.complete = walked;
     if pending.is_empty() {
-        return Ok(());
+        return if walked { relink_pending(store, seen, budget, report) } else { Ok(()) };
     }
 
     let fresh: Vec<String> = pending
@@ -195,8 +201,37 @@ fn sync_until(
     let paths = Paths::new(seen);
     let finished = index_all(store, &known, &pending, &paths, deadline, report)?;
     report.complete &= finished;
-    if known.values().any(|file| !file.hash.is_empty()) && fresh.len() <= MAX_RELINKED {
-        relink(store, &fresh, &paths)?;
+    if known.values().any(|file| !file.hash.is_empty()) && !fresh.is_empty() {
+        if fresh.len() <= MAX_RELINKED {
+            relink(store, &fresh, &paths)?;
+        } else {
+            store.mark_sent(RELINK_KEY.0, RELINK_KEY.1)?;
+        }
+    }
+    if report.complete {
+        let all = known_files(store)?.into_keys().collect();
+        return relink_pending(store, all, budget, report);
+    }
+    report.links_pending = store.was_sent(RELINK_KEY.0, RELINK_KEY.1)?;
+    Ok(())
+}
+
+/// Reads the links of every file again when many new files left that for later.
+fn relink_pending(store: &Store, files: HashSet<String>, budget: Duration, report: &mut SyncReport) -> Result<()> {
+    if !store.was_sent(RELINK_KEY.0, RELINK_KEY.1)? {
+        return Ok(());
+    }
+    if budget < RELINK_BUDGET {
+        report.links_pending = true;
+        return Ok(());
+    }
+    // Cleared first: files that arrive meanwhile ask for it again.
+    store.clear_sent(RELINK_KEY.0)?;
+    let sources: Vec<String> = files.iter().cloned().collect();
+    let paths = Paths::new(files);
+    for some in sources.chunks(BATCH) {
+        let links = read_links(store, some.iter().cloned(), &paths);
+        store.atomic(|| links.iter().try_for_each(|(source, links)| store.set_links(source, links)))?;
     }
     Ok(())
 }
@@ -520,19 +555,21 @@ fn relink(store: &Store, fresh: &[String], paths: &Paths) -> Result<()> {
             sources.insert(source?);
         }
     }
-    let links: Vec<(String, Vec<String>)> = sources
-        .into_iter()
-        .filter(|source| !fresh.contains(source))
+    let links = read_links(store, sources.into_iter().filter(|source| !fresh.contains(source)), paths);
+    if links.is_empty() {
+        return Ok(());
+    }
+    store.atomic(|| links.iter().try_for_each(|(source, links)| store.set_links(source, links)))
+}
+
+fn read_links(store: &Store, sources: impl Iterator<Item = String>, paths: &Paths) -> Vec<(String, Vec<String>)> {
+    sources
         .filter_map(|source| {
             let (_, content) = read_text(&store.root.join(&source))?;
             let links = paths.links(&source, &digest::redact(&content));
             Some((source, links))
         })
-        .collect();
-    if links.is_empty() {
-        return Ok(());
-    }
-    store.atomic(|| links.iter().try_for_each(|(source, links)| store.set_links(source, links)))
+        .collect()
 }
 
 fn is_busy(error: &anyhow::Error) -> bool {
