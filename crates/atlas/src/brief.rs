@@ -311,7 +311,7 @@ fn tool(command: &str) -> String {
 }
 
 /// A folder of someone's computer or an address: nothing that other people's agents should be told.
-fn is_personal(text: &str) -> bool {
+pub(crate) fn is_personal(text: &str) -> bool {
     let lower = text.to_lowercase();
     let is_address = |word: &str| word.split_once('@').is_some_and(|(name, place)| !name.is_empty() && place.contains('.'));
     let user = std::env::var_os("HOME").map(PathBuf::from);
@@ -333,8 +333,7 @@ fn checks(store: &Store, rules: &Rules) -> Result<Vec<String>> {
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?
         .into_iter()
-        // A chain of commands was made for one moment, not for the project.
-        .filter(|command| !command.contains(['\n', ';', '|', '&', '>']) && is_check(command))
+        .filter(|command| !is_chain(command) && is_check(command))
         .take(2)
         .collect();
     for document in DOCUMENTS {
@@ -377,9 +376,25 @@ fn checks(store: &Store, rules: &Rules) -> Result<Vec<String>> {
         .iter()
         .filter(|command| command.len() <= 80 && !is_personal(command) && rules.allow_command(command))
         .map(|command| format!("`{}`", safe(&digest::redact(command))))
-        .filter(|command| seen.insert(command.clone()))
+        .filter(|command| seen.insert(same_command(command.trim_matches('`'))))
         .take(CHECKS)
         .collect())
+}
+
+/// One spelling for commands that do the same: `npm test` is `npm run test`. Not in Bun, whose `bun test` is its own runner.
+pub(crate) fn same_command(command: &str) -> String {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    match words[..] {
+        ["npm", "t" | "tst", ref rest @ ..] => [&["npm", "test"], rest].concat().join(" "),
+        [runner @ ("npm" | "pnpm" | "yarn"), "run" | "run-script", ref rest @ ..] if !rest.is_empty() => [&[runner], rest].concat().join(" "),
+        ["python" | "python3", "-m", "pytest", ref rest @ ..] => [&["pytest"], rest].concat().join(" "),
+        _ => words.join(" "),
+    }
+}
+
+/// Made for one moment, not for the project, and often run in another folder.
+pub(crate) fn is_chain(command: &str) -> bool {
+    command.contains(['\n', ';', '|', '&', '>'])
 }
 
 fn is_check(command: &str) -> bool {
@@ -587,6 +602,21 @@ mod tests {
         ] {
             assert_eq!(tool(command), name);
         }
+    }
+
+    #[test]
+    fn one_check_is_told_once_however_it_was_typed() {
+        let (_dir, store) = project(&[("package.json", r#"{"scripts":{"test":"vitest run","lint":"eslint ."}}"#), ("a.js", "a = 1\n")]);
+        for command in ["npm test", "npm  test", "cd /Users/someone/other && npm test"] {
+            store.conn.execute("INSERT INTO runs (session, command, ok, ts) VALUES ('s', ?1, 1, 1)", [command]).unwrap();
+        }
+        let text = brief_for(&store, None).unwrap().unwrap();
+        assert!(text.contains("Checks: `npm test`; `npm run lint`"), "{text}");
+        let map = crate::overview(&store, crate::MAX_CHARS).unwrap();
+        assert!(map.contains("npm test: vitest run (passed before)\nnpm run lint: eslint .\n"), "{map}");
+        assert!(!map.contains("someone"), "{map}");
+        assert_eq!(same_command("yarn run test --watch"), "yarn test --watch");
+        assert_ne!(same_command("bun run test"), same_command("bun test"));
     }
 
     #[test]

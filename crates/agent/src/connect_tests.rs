@@ -19,6 +19,15 @@ fn get(root: &Path, file: &str) -> String {
 }
 
 #[test]
+fn every_subagent_that_gets_the_project_facts_calls_the_hook() {
+    let (_, matcher) = events(Agent::Claude).iter().find(|(event, _)| *event == "SubagentStart").unwrap();
+    let mut called: Vec<_> = matcher.unwrap().split('|').collect();
+    let mut served = crate::subagent::SERVED.to_vec();
+    (called.sort(), served.sort());
+    assert_eq!(called, served);
+}
+
+#[test]
 fn claude_round_trip_keeps_what_was_there() {
     let dir = project();
     let root = dir.path();

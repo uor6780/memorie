@@ -7,8 +7,8 @@
 //! median start, or less if the session that launched the light agent was
 //! itself smaller than usual.
 //!
-//! What it cost is taken off: agents with every tool that a light one had to
-//! start, light runs that had to be done again, and all the text Memorie put in
+//! What it cost is taken off: agents with every tool that a light one started,
+//! light runs that had to be done again, and all the text Memorie put in
 //! any chat, for as many calls as it stayed there.
 //!
 //! Both sides count from the install of the savings. What Memorie added before
@@ -29,6 +29,7 @@ use crate::totals::{READ, READ_WHOLE, WRITE, WRITE_1H, median, reported};
 pub const MIN_RUNS: usize = 20;
 
 /// Built-in agents with every default tool: the ones a light agent stands in for.
+/// Memorie's own `general-purpose` starts like them and counts with them.
 /// Forks, workflow steps and the user's own agents start differently for other
 /// reasons.
 const ORDINARY: [&str; 4] = ["general-purpose", "claude", "Explore", "Plan"];
@@ -338,7 +339,7 @@ impl Origin {
         // A light agent has the name of a built-in one: its own instructions tell.
         if session.light || LIGHT.contains(&name) {
             Kind::Light
-        } else if self.built_in && ORDINARY.contains(&agent.as_str()) {
+        } else if session.whole || self.built_in && ORDINARY.contains(&agent.as_str()) {
             Kind::Ordinary
         } else {
             Kind::Other
@@ -518,7 +519,7 @@ pub fn text(found: &Savings) -> Result<String, std::fmt::Error> {
     let (light, ordinary) = (&found.light, &found.ordinary);
     writeln!(
         out,
-        "Subagent runs still on this computer: {} with Memorie's light agents ({} calls), {} ordinary ({} calls).",
+        "Subagent runs still on this computer: {} light ({} calls), {} ordinary ({} calls). Light ones are 'memorie-light' and, up to Memorie 0.1.2, its 'general-purpose'.",
         light.runs, light.calls, ordinary.runs, ordinary.calls
     )?;
     match (found.net_tokens, found.net_weighted, found.net_weighted_reads_whole, found.replaced_start) {
@@ -533,8 +534,9 @@ pub fn text(found: &Savings) -> Result<String, std::fmt::Error> {
             let parts = &found.parts;
             writeln!(
                 out,
-                "  {} not sent because light agents start smaller: {} (median) where an ordinary one would have started at {}, on each of their calls",
+                "  {} {}: {} (median) where an ordinary one would have started at {}, on each of their calls",
                 signed(parts.smaller_starts.sent),
+                if parts.smaller_starts.sent < 0.0 { "because light agents started larger" } else { "not sent because light agents start smaller" },
                 short(light.start),
                 short(replaced)
             )?;
@@ -559,6 +561,10 @@ pub fn text(found: &Savings) -> Result<String, std::fmt::Error> {
             "Not enough data: {MIN_RUNS} ordinary runs are needed to know their usual start."
         )?,
     }
+    if found.net_tokens.is_none() && found.parts.added.sent > 0.5 {
+        writeln!(out, "Memorie added {} to your chats, on every call that carried it (estimated).", short(found.parts.added.sent))?;
+    }
+    writeln!(out, "Not in these figures: earlier compaction and shortened output, whose effect is not measured.")?;
     if !found.comparable {
         write!(
             out,

@@ -4,7 +4,10 @@ activar enable activate
 actualizar update refresh
 admin admin
 administrador admin
+agente agent
 agotar drain exhaust
+ahorrar save savings
+ahorro savings saving
 ajuste setting
 aleman german
 alerta alert
@@ -13,6 +16,8 @@ almacenamiento storage
 ancho width
 animacion animation
 anterior previous
+anunciante seller
+anuncio listing ad announcement
 apagar off shutdown
 aplicacion app application
 aprobar approve
@@ -25,6 +30,7 @@ asignar assign
 atajo shortcut
 audio audio
 autenticacion auth authentication
+autor author
 autorizacion authorization permission
 aviso notice notification alert
 ayuda help
@@ -34,10 +40,12 @@ base database
 batalla battle
 bateria battery
 biblioteca library
+bienvenida welcome
 bloquear block lock
 bloqueo lock block
 borrar delete remove
 boton button
+brillo glow brightness
 bucle loop
 buscador search
 buscar search find
@@ -67,11 +75,14 @@ carrito cart
 categoria category
 centavo cent
 centimo cent
+cerebro brain
 cerrar close
 chat chat
 cierre close
 cifrado encrypt cipher
 ciudad city
+claras light
+claros light
 clave key password
 cliente client customer
 cobro charge payment
@@ -80,10 +91,14 @@ cola queue
 colgar hang freeze
 color color
 columna column
+comando command
 comentario comment
+compactar compact
+comparar compare
 compartir share
 compilar build compile
 compra purchase order checkout
+comprador buyer
 comprar buy checkout
 comprobar check verify
 comunidad community
@@ -96,6 +111,7 @@ contador counter
 contar count
 contenedor container
 contenido content
+contexto context
 contrasena password
 contrato contract
 control control
@@ -103,6 +119,7 @@ convertir convert
 copia copy backup
 correo email mail
 cortar cut truncate
+coste cost
 credencial credential
 cuadricula grid
 cuenta account
@@ -113,6 +130,7 @@ cursor cursor
 dato data
 decimal decimal cent
 defecto default
+dependencia dependency
 depurar debug
 derecha right
 desactivar disable deactivate
@@ -123,6 +141,7 @@ desconectar disconnect
 descripcion description
 descuento discount
 deshacer undo
+desinstalar uninstall
 deslizar swipe scroll
 desplazamiento scroll offset
 desplazar scroll
@@ -136,6 +155,7 @@ dia day date
 dibujar draw render
 dinero money payment
 direccion address
+directorio directory folder
 disco disk
 diseno design layout
 dispositivo device
@@ -159,6 +179,8 @@ enlazar link
 entorno environment env
 entrada input entry
 entrega delivery
+entrenamiento training train
+entrenar train
 enviar send
 envio shipping send
 equipo team
@@ -166,6 +188,7 @@ error error
 escala scale
 escanear scan
 escribir write
+escritorio desktop
 espacio space
 espanol spanish
 espera wait
@@ -186,6 +209,7 @@ factura invoice bill
 fallar fail
 favorito favorite favourite
 fecha date
+fichero file
 fila row
 filtro filter
 firma signature sign
@@ -197,7 +221,9 @@ foto photo image
 frances french
 fuente font source
 funcion function
+fusionar merge
 gancho hook
+gastar spend spent
 gasto expense
 generar generate
 gestion management
@@ -208,6 +234,7 @@ grafo graph
 grupo group
 guardar save store
 habitacion room
+herramienta tool
 hijo child
 hilo thread
 historial history
@@ -228,6 +255,7 @@ ingles english
 iniciar start init
 inicio home start
 insertar insert
+instalador installer install
 instalar install
 instantanea snapshot
 intentar try attempt
@@ -265,6 +293,7 @@ maquina machine
 marca brand mark
 marcador bookmark marker
 margen margin
+medir measure
 memoria memory
 mensaje message
 menu menu
@@ -287,6 +316,7 @@ nodo node
 nombre name
 nota note
 notificacion notification
+novedad novelty
 nube cloud
 numero number
 ocultar hide
@@ -303,6 +333,7 @@ palabra word
 panel panel dashboard
 pantalla screen
 paquete package
+parche patch
 parpadear flicker blink
 partida match game
 pausa pause
@@ -328,6 +359,7 @@ posicion position
 precio price
 predeterminado default
 pregunta question
+presupuesto budget
 privado private
 producto product
 programar schedule
@@ -343,12 +375,14 @@ punto point dot
 puntuacion score
 quedar remain
 raiz root
+rama branch
 raton mouse
 reanudar resume
 recargar reload refresh
 rechazar reject
 recibir receive
 recibo receipt invoice
+recompensa reward
 reconectar reconnect
 recordatorio reminder
 recorrido tour path
@@ -360,6 +394,7 @@ redondeo round
 reducir reduce
 reembolso refund
 referencia reference
+registrador registrar
 registro log register record
 regla rule
 rehacer redo
@@ -368,6 +403,7 @@ reintento retry
 reloj clock
 rendimiento performance
 repetir repeat retry
+repositorio repository repo
 reproducir play
 reproductor player
 reserva booking reservation
@@ -377,6 +413,7 @@ restablecer reset
 restaurar restore
 resultado result
 resumen summary
+reto challenge
 retraso delay lag
 revertir rollback revert
 robot bot robot
@@ -391,6 +428,7 @@ secreto secret
 seguridad security
 seleccion selection
 seleccionar select
+semilla seed
 sensor sensor
 servidor server
 sesion session
@@ -407,6 +445,7 @@ sombra shadow
 sonido sound
 subida upload
 subir upload
+sugerencia suggestion
 suma sum total
 suscripcion subscription
 suscriptor subscriber
@@ -430,7 +469,9 @@ titulo title
 total total
 traduccion translation
 traducir translate
+trampa cheat
 transparente transparent
+traspaso transfer
 ubicacion location
 umbral threshold
 unidad unit
@@ -445,6 +486,7 @@ vehiculo vehicle
 velocidad speed
 vencer expire due
 vencimiento expiry due
+vendedor seller
 venta sale
 ventana window dialog
 verificar verify check

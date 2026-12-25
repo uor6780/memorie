@@ -26,7 +26,7 @@ fn events(agent: Agent) -> &'static [(&'static str, Option<&'static str>)] {
     match agent {
         Agent::Claude => &[
             ("SessionStart", None),
-            ("SubagentStart", Some("general-purpose|workflow-subagent|memorie-full|claude")),
+            ("SubagentStart", Some("general-purpose|workflow-subagent|memorie-light|memorie-full|claude")),
             ("UserPromptSubmit", None),
             ("PreToolUse", Some("Edit|MultiEdit|Write|NotebookEdit")),
             ("PostToolUse", Some("Bash|Edit|MultiEdit|Write|NotebookEdit|mcp__memorie__memory_note")),

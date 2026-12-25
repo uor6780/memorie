@@ -261,3 +261,34 @@ fn a_glance_is_short_and_only_for_large_projects() {
     assert!(!text.contains("checkout.ts"), "{text}");
     assert!(text.chars().count() <= 750, "{text}");
 }
+
+#[test]
+fn the_map_has_no_dead_reference_and_no_empty_section() {
+    let (_dir, store) = shop();
+    let long = "Never hold a seat without a lock ".repeat(30);
+    atlas::apply(&store, "claude", &batch()).unwrap();
+    atlas::apply(&store, "claude", &json!({"notes": [
+        {"kind": "failed_attempt", "text": long, "why": long},
+        {"kind": "todo", "text": "Refund by email"}
+    ]})).unwrap();
+    for (mark, path) in [("elsewhere", "other/project.rs"), ("this one", "src/index.ts")] {
+        store
+            .record_error(&NewError {
+                fingerprint: mark.into(),
+                message: format!("broken {mark}"),
+                path: Some(path.into()),
+                command: "cd /Users/someone/shop && npm test".into(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    fs::remove_file(store.root.join("src/jobs/ticket.ts")).unwrap();
+    index::sync(&store, Duration::from_secs(20)).unwrap();
+    let map = atlas::overview(&store, atlas::MAX_CHARS).unwrap();
+    assert!(map.contains("broken this one") && !map.contains("elsewhere") && !map.contains("someone"), "{map}");
+    assert!(map.contains("Refund by email"), "{map}");
+    assert!(map.contains("KNOWN DEAD ENDS\nnote:") && !map.contains("KNOWN DEAD ENDS\n+"), "{map}");
+    for line in map.lines().filter(|line| line.contains("-> src/jobs/ticket.ts")) {
+        assert!(line.contains("src/jobs/ticket.ts [no longer exists]"), "{line}");
+    }
+}

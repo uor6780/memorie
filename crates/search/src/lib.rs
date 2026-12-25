@@ -37,10 +37,38 @@ pub struct Similar {
 
 /// Everything that matches `q`, best first, however weak. `packet` is the one that holds back.
 pub fn search(store: &Store, q: &str, limit: usize) -> Result<Vec<Hit>> {
-    let query = rank::Query::new(q);
-    Ok(rank::rank(store, &query, None)?
+    let mut query = rank::Query::asked(q);
+    let mut found = rank::rank_asked(store, &query, limit)?;
+    if found.is_empty() && query.drop_literal(q) {
+        found = rank::rank_asked(store, &query, limit)?;
+    }
+    found
         .into_iter()
-        .take(limit)
-        .map(|ranked| ranked.with_snippet(&query))
-        .collect())
+        .map(|ranked| with_state(store, ranked.with_snippet(&query)))
+        .collect()
+}
+
+/// Says what a description or an error is, and whether it still holds: their text alone reads as a fact.
+fn with_state(store: &Store, mut hit: Hit) -> Result<Hit> {
+    match hit.kind.as_str() {
+        // The only part of a file without a line is what an agent wrote about it.
+        "file" if hit.line.is_none() => {
+            let file = store.purpose(&format!("file:{}", hit.reference))?;
+            hit.title = match file {
+                Some(purpose) if purpose.may_be_old => "description, may be old: the file changed since",
+                Some(_) => "description",
+                None => "folder",
+            }
+            .into();
+        }
+        "note" if store.note(hit.reference.parse()?)?.is_some_and(|note| note.status == "stale") => {
+            hit.title += ", may be old: its files changed since";
+        }
+        "error" => {
+            let is_open = store.open_errors()?.iter().any(|error| error.id.to_string() == hit.reference);
+            hit.title += if is_open { " (open)" } else { " (closed)" };
+        }
+        _ => {}
+    }
+    Ok(hit)
 }

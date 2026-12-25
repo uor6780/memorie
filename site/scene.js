@@ -85,8 +85,8 @@ const near = n => links.filter(e => e.kind && (e.a === n || e.b === n)), tie = (
 /* the second frame: the whole memory as one piece, the agents plugged into it, and what one of them carries when it starts */
 const AGENT = 5, HUB = nodes.find(n => n.kind === CORE), MID = [0,1].map(i => { const v = nodes.map(n => i ? n.y : n.x); return (Math.min(...v)+Math.max(...v))/2; });
 const agents = [['claude','Claude Code'],['agents','Codex'],['cursor','Cursor'],['gemini','Gemini']].map(([icon,name],i) => ({kind:AGENT, i:icon, icon, name, w:54, h:54, l:1, big:0, hot:0, say:1, grow:0, v:0, p:[0,0,0], phase:i}));
-/* a sheet is a thousand tokens: the first call of a long subagent, measured without Memorie and with it (docs/evaluation.md) */
-const SHEETS = [94635,15616].map(n => Math.round(n/1000));
+/* long output and its condensed version, in sheets: an illustration, not a measurement */
+const SHEETS = [95,16];
 /* in the last frame every folder, note and open error stays, with the files that say most: those with errors, notes or more links */
 const parent = new Map(MAP.links.filter(l => l[2] < 3).map(l => [nodes[l[1]],nodes[l[0]]])), worth = n => (n.err ? 100 : 0)+links.reduce((a,e) => a+(e.a !== n && e.b !== n ? 0 : e.a.card || e.b.card ? 40 : e.kind === 3 ? 1 : 0),0);
 const peers = new Map(); for (const n of nodes) if (n.kind === FILE) { const f = parent.get(n) || HUB; if (!peers.has(f)) peers.set(f,[]); peers.get(f).push(n); } for (const l of peers.values()) l.map(n => [worth(n),n]).sort((a,b) => b[0]-a[0]).forEach(([,n],i) => n.rank = i);
@@ -201,10 +201,10 @@ function grid() { const nx = Math.min(260,Math.ceil(vw/7)), ny = Math.min(200,Ma
 function span() { const all = [-1.36,-1.48,1.36,1.12]; if (whole < 1) return all; const x = [], y = []; for (let i = 0; i < 48; i++) { const a = i/24*Math.PI, c = Math.cos(a), s = Math.sin(a), r = UNIT/Math.cbrt(Math.abs(c)**3+Math.abs(s)**3); for (const h of [-90,90]) { const q = project([MID[0]+RIM[0]*c*r,MID[1]+RIM[1]*s*r,FLOOR+h]); x.push(q[0]/vw*2-1); y.push(1-q[1]/vh*2); } }
   return [Math.max(all[0],Math.min(...x)),Math.max(all[1],Math.min(...y)),Math.min(all[2],Math.max(...x)),Math.min(all[3],Math.max(...y))]; }
 
-/* the two measured numbers beside the pile: the old height keeps its own, the other counts down with the sheets that are left */
-const [WAS,IS] = document.querySelectorAll('.pile > *'), [COUNT,WITH] = IS.children; let tag = null;
+/* the words beside the pile: the old height keeps its own, the others come down with the sheets that are left */
+const [WAS,IS] = document.querySelectorAll('.pile > *'); let tag = null;
 function label(v,shed,ends,level) { const [all,few] = SHEETS, x = Math.max(...ends.map(e => e[0]))+tag.gap, left = Math.round(mix(all,few,shed)), low = Math.max(...ends.map(e => e[1])), top = Math.min(...ends.map(e => e[1]));
-  WAS.style.opacity = v; WAS.style.transform = `translate(${x}px,${top}px)`; const y = Math.min(level((left-1)*end.sheet),low-tag.h); IS.style.opacity = v*step(.3,.5,shed); WITH.style.opacity = left === few ? 1 : 0; IS.style.transform = `translate(${x}px,${Math.max(y,top+tag.was+4)}px)`; const text = left+'k'; if (COUNT.textContent !== text) COUNT.textContent = text; }
+  WAS.style.opacity = v; WAS.style.transform = `translate(${x}px,${top}px)`; const y = Math.min(level((left-1)*end.sheet),low-tag.h); IS.style.opacity = v*step(.3,.5,shed); IS.style.transform = `translate(${x}px,${Math.max(y,top+tag.was+4)}px)`; }
 /* ---- one frame ---- */
 const add = (o,a,p,x,y) => { for (let i = 0; i < 3; i++) ld[o+i] = p[i]+view.X[i]*x+view.Y[i]*y; };
 /* a link leaves from the edge of its card, whichever way the camera is turned */

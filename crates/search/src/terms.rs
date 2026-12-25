@@ -86,13 +86,21 @@ impl Stem {
 pub fn fold(text: &str) -> String {
     text.chars()
         .map(|letter| match letter {
-            'á' | 'à' | 'ä' | 'â' | 'ã' | 'Á' | 'À' => 'a',
-            'é' | 'è' | 'ë' | 'ê' | 'É' | 'È' => 'e',
-            'í' | 'ì' | 'ï' | 'î' | 'Í' => 'i',
-            'ó' | 'ò' | 'ö' | 'ô' | 'õ' | 'Ó' => 'o',
-            'ú' | 'ù' | 'ü' | 'û' | 'Ú' | 'Ü' => 'u',
-            'ñ' | 'Ñ' => 'n',
-            'ç' | 'Ç' => 'c',
+            'á' | 'à' | 'ä' | 'â' | 'ã' | 'å' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            // The case stays, or 'SESIÓN' would be taken apart as if it were camelCase.
+            'Á' | 'À' | 'Ä' | 'Â' | 'Ã' | 'Å' => 'A',
+            'É' | 'È' | 'Ë' | 'Ê' => 'E',
+            'Í' | 'Ì' | 'Ï' | 'Î' => 'I',
+            'Ó' | 'Ò' | 'Ö' | 'Ô' | 'Õ' => 'O',
+            'Ú' | 'Ù' | 'Ü' | 'Û' => 'U',
+            'Ñ' => 'N',
+            'Ç' => 'C',
             other => other,
         })
         // Combining accents, as in text typed on some systems.
@@ -254,6 +262,17 @@ pub fn concepts(text: &str, max: usize) -> Vec<Concept> {
     found
 }
 
+/// Every word as it is, for a search made only of words that `concepts` leaves out, such as 'how to' or '12'.
+pub fn plain_concepts(text: &str, max: usize) -> Vec<Concept> {
+    let mut found: Vec<Concept> = Vec::new();
+    for word in words(text) {
+        if found.len() < max && !found.iter().any(|other| other.word == word) {
+            found.push(Concept { stems: vec![Stem { text: word.clone(), prefix: false }], word, weak: false });
+        }
+    }
+    found
+}
+
 /// Stems of the words that carry the meaning of a text.
 pub fn vocabulary(text: &str) -> HashSet<String> {
     static STOP_SET: OnceLock<HashSet<&str>> = OnceLock::new();
@@ -303,6 +322,7 @@ mod tests {
     #[test]
     fn splits_identifiers() {
         assert_eq!(words("createCharge sesión_id"), ["create", "charge", "sesion", "id"]);
+        assert_eq!(words("SESIÓN CONTRASEÑA Índice"), ["sesion", "contrasena", "indice"]);
     }
 
     #[test]

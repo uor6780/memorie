@@ -65,6 +65,11 @@ struct State {
     status: String,
     keywords: String,
     files: BTreeMap<String, String>,
+    // Runs saved by older versions lack these two, which they never changed.
+    #[serde(default)]
+    why: Option<String>,
+    #[serde(default)]
+    evidence: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -195,7 +200,10 @@ fn ask(store: &Store, claude: &Claude) -> Result<KeeperReport> {
     if refused > 0 {
         report
             .message
-            .push_str(&format!("; {refused} unsafe proposals ignored"));
+            .push_str(&format!(
+                "; {refused} unsafe proposal{} ignored",
+                if refused == 1 { "" } else { "s" }
+            ));
     }
     Ok(report)
 }
@@ -295,6 +303,8 @@ fn apply(
                     for (path, hash) in dropped.files {
                         kept.files.entry(path).or_insert(hash);
                     }
+                    kept.why = join_reasons(kept.why.take(), dropped.why);
+                    kept.evidence = kept.evidence.take().or(dropped.evidence);
                     set_status(&mut now, *drop, "superseded");
                     changes.push(format!("{} merged into {}", note_ref(*drop), note_ref(*keep)));
                 }
@@ -325,7 +335,7 @@ fn apply(
             })
             .collect();
         for change in &log {
-            write_state(store, change.note, &change.after)?;
+            write_change(store, change.note, &change.before, &change.after)?;
         }
         let mut message = match changes.len() {
             0 => "nothing to change".to_owned(),
@@ -354,7 +364,19 @@ fn set_status(states: &mut BTreeMap<i64, State>, id: i64, status: &str) {
     }
 }
 
-/// Puts back every note a run changed. Refuses when one of them changed again afterwards.
+/// The reasons of two merged notes, without saying the same twice.
+fn join_reasons(kept: Option<String>, dropped: Option<String>) -> Option<String> {
+    match (kept, dropped) {
+        (Some(kept), Some(dropped))
+            if !kept.contains(&dropped) && !Meaning::of(&kept).same_as(&Meaning::of(&dropped)) =>
+        {
+            Some(format!("{}; {dropped}", kept.trim_end_matches('.')))
+        }
+        (kept, dropped) => kept.or(dropped),
+    }
+}
+
+/// Puts back everything a run changed. Refuses when any of it changed again afterwards.
 pub fn undo(store: &Store, run_id: i64) -> Result<()> {
     store.atomic(|| {
         let (status, log): (String, String) = store
@@ -366,18 +388,41 @@ pub fn undo(store: &Store, run_id: i64) -> Result<()> {
             )
             .optional()?
             .with_context(|| format!("there is no Keeper run {run_id}"))?;
-        ensure!(status == "applied", "run {run_id} is {status}, so it cannot be undone");
+        ensure!(status != "undone", "run {run_id} was already undone");
+        ensure!(status == "applied", "run {run_id} failed and changed nothing, so there is nothing to undo");
         let log: Vec<Change> = serde_json::from_str(&log).context("the undo log is damaged")?;
         for change in &log {
-            let note = store
-                .note(change.note)?
+            let (before, after) = (&change.before, &change.after);
+            if let Some(later) = later_run(store, run_id, change.note)? {
+                bail!("{} changed again in run {later}; undo that one first", note_ref(change.note));
+            }
+            let now = saved_state(store, change.note)?
                 .with_context(|| format!("{} no longer exists", note_ref(change.note)))?;
+            // Files come and go by themselves, so only what the run wrote has to be as it left it,
+            // or back already as it was.
+            let kept = (before.status == after.status || [&before.status, &after.status].contains(&&now.status))
+                && (before.keywords == after.keywords || [&before.keywords, &after.keywords].contains(&&now.keywords))
+                && (before.why == after.why || [&before.why, &after.why].contains(&&now.why))
+                && (before.evidence == after.evidence || [&before.evidence, &after.evidence].contains(&&now.evidence));
             ensure!(
-                State::of(&note) == change.after,
-                "{} changed after run {run_id}; undo the later runs first",
+                kept,
+                "{} was changed by someone after run {run_id}, and undoing it would lose that; nothing was undone",
                 note_ref(change.note)
             );
-            write_state(store, change.note, &change.before)?;
+            let mut after = after.clone();
+            // A file that moved since then took its link with it, under the new name.
+            for (path, hash) in &change.after.files {
+                if before.files.contains_key(path) || now.files.contains_key(path) || hash.is_empty() {
+                    continue;
+                }
+                let moved = now.files.iter().find(|(other, same)| {
+                    *same == hash && !after.files.contains_key(*other) && !before.files.contains_key(*other)
+                });
+                if let Some((other, _)) = moved {
+                    after.files.insert(other.clone(), hash.clone());
+                }
+            }
+            write_change(store, change.note, &after, before)?;
         }
         store
             .conn
@@ -396,6 +441,8 @@ impl State {
                 .iter()
                 .map(|NoteFile { path, hash }| (path.clone(), hash.clone()))
                 .collect(),
+            why: note.why.clone(),
+            evidence: note.evidence.clone(),
         }
     }
 
@@ -404,34 +451,89 @@ impl State {
     }
 }
 
-fn write_state(store: &Store, id: i64, state: &State) -> Result<()> {
-    store.conn.execute(
-        "UPDATE notes SET status = ?2, keywords = ?3 WHERE id = ?1",
-        params![id, state.status, state.keywords],
-    )?;
-    store
+/// A note as it is saved, also when it or some of its files are hidden because they left the project.
+fn saved_state(store: &Store, id: i64) -> Result<Option<State>> {
+    let state = store
         .conn
-        .execute("DELETE FROM note_files WHERE note_id = ?1", [id])?;
-    for (path, hash) in &state.files {
+        .query_row(
+            "SELECT status, keywords, why, evidence FROM notes WHERE id = ?1",
+            [id],
+            |row| {
+                Ok(State {
+                    status: row.get(0)?,
+                    keywords: row.get(1)?,
+                    why: row.get(2)?,
+                    evidence: row.get(3)?,
+                    files: BTreeMap::new(),
+                })
+            },
+        )
+        .optional()?;
+    let Some(mut state) = state else { return Ok(None) };
+    state.files = store
+        .conn
+        .prepare_cached("SELECT path, hash FROM note_files WHERE note_id = ?1")?
+        .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Some(state))
+}
+
+/// The last run after `run_id` that changed the note and has not been undone.
+fn later_run(store: &Store, run_id: i64, note: i64) -> Result<Option<i64>> {
+    let mut query = store.conn.prepare_cached(
+        "SELECT id, undo FROM keeper_runs WHERE id > ?1 AND status = 'applied' ORDER BY id DESC",
+    )?;
+    let runs = query
+        .query_map([run_id], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+    Ok(runs.into_iter().find_map(|(id, log)| {
+        let log: Vec<Change> = serde_json::from_str(&log).ok()?;
+        log.iter().any(|change| change.note == note).then_some(id)
+    }))
+}
+
+/// Writes only what differs, so that links to files that are away for now stay saved.
+fn write_change(store: &Store, id: i64, from: &State, to: &State) -> Result<()> {
+    for (column, old, new) in [
+        ("status", Some(&from.status), Some(&to.status)),
+        ("keywords", Some(&from.keywords), Some(&to.keywords)),
+        ("why", from.why.as_ref(), to.why.as_ref()),
+        ("evidence", from.evidence.as_ref(), to.evidence.as_ref()),
+    ] {
+        if old != new {
+            store
+                .conn
+                .execute(&format!("UPDATE notes SET {column} = ?2 WHERE id = ?1"), params![id, new])?;
+        }
+    }
+    for path in from.files.keys().filter(|path| !to.files.contains_key(*path)) {
         store.conn.execute(
-            "INSERT INTO note_files (note_id, path, hash) VALUES (?1, ?2, ?3)",
+            "DELETE FROM note_files WHERE note_id = ?1 AND path = ?2",
+            params![id, path],
+        )?;
+    }
+    for (path, hash) in to.files.iter().filter(|(path, _)| !from.files.contains_key(*path)) {
+        store.conn.execute(
+            "INSERT OR IGNORE INTO note_files (note_id, path, hash) VALUES (?1, ?2, ?3)",
             params![id, path, hash],
         )?;
     }
-    let note = store.note(id)?.context("the note no longer exists")?;
+    let reference = id.to_string();
+    store.drop_chunks("note", &reference)?;
+    // A note whose files all left is out of the search until they return.
+    let Some(note) = store.note(id)? else { return Ok(()) };
+    let keywords = note.keywords.join(", ");
     let body = [
         Some(note.text.as_str()),
         note.why.as_deref(),
-        Some(state.keywords.as_str()),
+        Some(keywords.as_str()),
     ]
     .into_iter()
     .flatten()
     .filter(|part| !part.is_empty())
     .collect::<Vec<_>>()
     .join("\n");
-    let reference = id.to_string();
     let path = note.files.first().map(|file| file.path.as_str());
-    store.drop_chunks("note", &reference)?;
     store.index_chunk("note", &reference, path, &note.kind, None, &body)?;
     Ok(())
 }

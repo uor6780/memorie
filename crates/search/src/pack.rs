@@ -1,6 +1,6 @@
 //! Compact text for agents: prompt packets, chat briefs and what is known about one file.
 
-use crate::rank::{Query, Ranked, clip, is_test, rank, snippet};
+use crate::rank::{Query, Ranked, clip, is_here, is_test, rank, snippet};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
@@ -118,6 +118,17 @@ fn note_entry(note: &Note) -> (String, String) {
     (format!("note:{}", note.id), text)
 }
 
+/// Open errors about this project, latest first.
+fn open_errors(store: &Store) -> Result<Vec<ErrorRow>> {
+    let mut errors = Vec::new();
+    for error in store.open_errors()? {
+        if error.path.as_deref().map_or(Ok(true), |path| is_here(store, path))? {
+            errors.push(error);
+        }
+    }
+    Ok(errors)
+}
+
 fn error_entry(error: &ErrorRow) -> (String, String) {
     let place = match (&error.path, error.line) {
         (Some(path), Some(line)) => format!("{path}:{line} "),
@@ -142,7 +153,9 @@ fn file_entry(store: &Store, found: &Ranked, query: &Query, lines: usize) -> Res
     let path = &found.hit.reference;
     let start = found.hit.line.unwrap_or(1);
     let end = start + found.body.lines().count().max(1) as i64 - 1;
-    let mut text = format!("- {path}:{start}-{end}");
+    // What an agent wrote about the file has no lines.
+    let has_lines = found.hit.line.is_some();
+    let mut text = if has_lines { format!("- {path}:{start}-{end}") } else { format!("- {path}") };
     if !found.hit.title.is_empty() && !path.ends_with(&found.hit.title) {
         text.push_str(&format!(" {}", clip(&found.hit.title, 80)));
     }
@@ -161,7 +174,7 @@ fn file_entry(store: &Store, found: &Ranked, query: &Query, lines: usize) -> Res
         }
     }
     for (offset, line) in snippet(&found.body, &query.concepts, lines, 140) {
-        text.push_str(&format!("\n    {}: {line}", start + offset as i64));
+        text += &if has_lines { format!("\n    {}: {line}", start + offset as i64) } else { format!("\n    {line}") };
     }
     Ok((format!("file:{path}"), text))
 }
@@ -177,7 +190,7 @@ pub fn reminders(store: &Store, session: &str, prompt: &str, max_chars: usize) -
         .collect();
     let top = clear.first().map_or(0.0, |found| found.hit.score);
     let (mut failed, mut decided, mut broken, mut learned) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let open = store.open_errors()?;
+    let open = open_errors(store)?;
     for found in clear.into_iter().filter(|found| found.hit.score >= top * 0.6) {
         let Ok(id) = found.hit.reference.parse::<i64>() else { continue };
         if store.was_sent(session, &found.key())? {
@@ -293,8 +306,7 @@ pub fn packet(store: &Store, session: &str, prompt: &str, max_chars: usize) -> R
         }
     }
     let error_ids = ids("error");
-    let mut errors: Vec<ErrorRow> = store
-        .open_errors()?
+    let mut errors: Vec<ErrorRow> = open_errors(store)?
         .into_iter()
         .filter(|error| {
             error_ids.contains(&error.id) || error.path.as_deref().is_some_and(|path| paths.contains(path))
@@ -381,7 +393,7 @@ pub fn brief(store: &Store, session: &str, source: &str) -> Result<Option<String
     }
 
     let mut page = Page::new(BRIEF_CHARS);
-    let errors = store.open_errors()?;
+    let errors = open_errors(store)?;
     page.section("Open errors:", errors.iter().take(3).map(brief_error).collect());
     let notes = store.notes(Some("current"))?;
     for (heading, kind, max) in [

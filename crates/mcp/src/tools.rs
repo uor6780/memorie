@@ -17,6 +17,8 @@ const MAX_HITS: usize = 8;
 const MAX_ERRORS: usize = 20;
 const SNIPPET: usize = 240;
 const PAGE: usize = 6000;
+/// Reasons often repeat what was sent, and that has no limit.
+const MAX_REASON: usize = 4000;
 /// How many of the last events are read for words in their output.
 const MAX_OUTPUTS: i64 = 20_000;
 const GUIDES: &str = "start, read-map, build-map, learn, cli or files";
@@ -144,7 +146,7 @@ fn every_tool() -> Value {
         },
         {
             "name": "memory_open",
-            "description": "Full text of an id such as note:12.",
+            "description": "Full text of a note:12, event:5 or error:3 id.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": { "type": "string" }, "page": { "type": "integer" } },
@@ -171,7 +173,7 @@ fn every_tool() -> Value {
                     "glob": words,
                     "symbol": described("name or Owner::name; whole definition"),
                     "memory": words,
-                    "max_tokens": { "type": "integer", "description": "8000 to 20000" },
+                    "max_tokens": { "type": "integer", "description": "default 8000, up to 20000" },
                 },
             },
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
@@ -262,7 +264,7 @@ fn learn(store: &Store, author: &str, arguments: &Value) -> Result<String> {
         batch => batch,
     };
     ensure!(
-        batch.as_object().is_some_and(|items| !items.is_empty()),
+        batch.as_object().is_some_and(|items| items.values().any(|item| !is_empty(item))),
         "the batch is empty; send at least one of project, folders, files, links, flows or notes"
     );
     refresh(store, |store| {
@@ -272,8 +274,25 @@ fn learn(store: &Store, author: &str, arguments: &Value) -> Result<String> {
             report.problems.is_empty() || report.saved + report.unchanged > 0,
             "{report}"
         );
-        Ok(report.to_string())
+        Ok(brief(&report.to_string()))
     })
+}
+
+fn is_empty(item: &Value) -> bool {
+    match item {
+        Value::Null => true,
+        Value::Array(items) => items.is_empty(),
+        Value::String(text) => text.trim().is_empty(),
+        _ => false,
+    }
+}
+
+/// A reason that never costs more than it helps.
+pub fn brief(text: &str) -> String {
+    match text.char_indices().nth(MAX_REASON) {
+        Some((end, _)) => format!("{}... (cut)", &text[..end]),
+        None => text.to_owned(),
+    }
 }
 
 /// The only tool that needs no project.
@@ -375,6 +394,7 @@ fn open(store: &Store, arguments: &Value) -> Result<String> {
         Value::Null => 1,
         page => page
             .as_u64()
+            .or_else(|| page.as_str()?.trim().parse().ok())
             .filter(|page| *page > 0)
             .context("'page' starts at 1")? as usize,
     };
@@ -384,8 +404,9 @@ fn open(store: &Store, arguments: &Value) -> Result<String> {
     let number: i64 = number
         .trim_start_matches([':', ' ', '#'])
         .parse()
-        .with_context(|| format!("'{id}' is not an id; use one like note:12"))?;
-    let missing = || format!("there is no {id}");
+        .ok()
+        .with_context(|| format!("'{id}' is not an id; use one like note:12, and memory_map for a file or folder"))?;
+    let missing = || format!("there is no {id}; memory_search gives the ids that exist");
     let text = match kind.to_lowercase().as_str() {
         "note" => describe(&store.note(number)?.with_context(missing)?),
         "event" | "chat" => {
@@ -459,12 +480,11 @@ fn note(store: &Store, author: &str, arguments: &Value) -> Result<String> {
         let twin = known
             .iter()
             .find(|other| other.kind == kind && Meaning::of(&other.text).same_as(&meaning));
-        let before = twin.map(|twin| twin.id);
         let id = store.add_note(&NewNote {
             kind: kind.clone(),
             // The same text makes the store reuse the note and add the new files to it.
             text: twin.map_or_else(|| text.clone(), |twin| twin.text.clone()),
-            why,
+            why: why.clone(),
             keywords,
             evidence: evidence.clone(),
             author: author.to_owned(),
@@ -477,7 +497,12 @@ fn note(store: &Store, author: &str, arguments: &Value) -> Result<String> {
                 .execute("UPDATE notes SET evidence = ?2 WHERE id = ?1", (id, &evidence))?;
             store.note_set_verified(id, true)?;
         }
-        if before == Some(id) {
+        if let Some(before) = known.iter().find(|other| other.id == id) {
+            // The store keeps the note as it was, and the reason would be lost.
+            if before.why.is_none() && why.is_some() {
+                store.conn.execute("UPDATE notes SET why = ?2 WHERE id = ?1", (id, &why))?;
+                return Ok(format!("Already known as note:{id}; the reason was added."));
+            }
             return Ok(format!("Already known as note:{id}."));
         }
         let mut answer = format!(
@@ -640,7 +665,9 @@ fn strings(arguments: &Value, name: &str, max: usize) -> Result<Vec<String>> {
     let items = match &arguments[name] {
         Value::Null => return Ok(Vec::new()),
         Value::Array(items) => items,
-        _ => bail!("'{name}' must be a list"),
+        // Agents often send a single item without its list.
+        item @ Value::String(_) => std::slice::from_ref(item),
+        _ => bail!("'{name}' must be a list of texts"),
     };
     ensure!(items.len() <= max, "'{name}' takes up to {max} items");
     items

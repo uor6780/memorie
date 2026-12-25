@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 const FILLER: &[&str] = &[
     "a", "an", "and", "are", "as", "at", "be", "been", "by", "do", "does", "for", "has", "have",
-    "in", "is", "it", "its", "must", "of", "or", "our", "should", "so", "that", "the", "then",
+    "in", "is", "it", "its", "must", "of", "on", "or", "our", "should", "so", "that", "the", "then",
     "this", "to", "use", "was", "we", "were", "will", "with",
 ];
 const NEGATIONS: &[&str] = &[
@@ -13,11 +13,17 @@ const NEGATIONS: &[&str] = &[
 ];
 const SIDES: &[&str] = &[
     "add", "after", "allow", "always", "before", "deny", "disable", "disabled", "enable",
-    "enabled", "false", "off", "on", "remove", "true",
+    "enabled", "false", "off", "remove", "true",
 ];
+
+/// Words that never change what a sentence says.
+const ARTICLES: &[&str] = &["a", "an", "our", "that", "the"];
 
 /// What a text says: its topic, and the words and numbers that can turn its meaning around.
 pub struct Meaning {
+    /// Every word but the articles, with signs such as those of `C++` or `<`.
+    exact: Vec<String>,
+    /// Topic words and marks, in order.
     sequence: Vec<String>,
     topic: BTreeSet<String>,
     marks: BTreeSet<String>,
@@ -26,26 +32,32 @@ pub struct Meaning {
 impl Meaning {
     pub fn of(text: &str) -> Self {
         let mut sequence = Vec::new();
+        let mut topic = BTreeSet::new();
         let mut marks = BTreeSet::new();
         for word in words(text) {
             if NEGATIONS.contains(&word.as_str()) {
+                sequence.push("not".to_owned());
                 marks.insert("not".to_owned());
             } else if SIDES.contains(&word.as_str()) || word.chars().any(char::is_numeric) {
+                sequence.push(word.clone());
                 marks.insert(word);
             } else if !FILLER.contains(&word.as_str()) {
-                sequence.push(singular(word));
+                let word = singular(word);
+                sequence.push(word.clone());
+                topic.insert(word);
             }
         }
         Self {
-            topic: sequence.iter().cloned().collect(),
+            exact: exact(text),
+            topic,
             sequence,
             marks,
         }
     }
 
-    /// Only case, punctuation, plurals or filler words differ.
+    /// Only case, punctuation, plurals or articles differ, so either can stand for both.
     pub fn same_as(&self, other: &Self) -> bool {
-        !self.sequence.is_empty() && self.sequence == other.sequence && self.marks == other.marks
+        !self.exact.is_empty() && self.exact == other.exact
     }
 
     /// Share of topic words in common, from 0 to 1.
@@ -64,6 +76,29 @@ impl Meaning {
         self.marks != other.marks
             || (self.topic == other.topic && self.sequence != other.sequence)
     }
+}
+
+fn exact(text: &str) -> Vec<String> {
+    const CLOSING: &[char] = &[
+        '.', ',', ';', ':', '!', '?', '(', ')', '[', ']', '"', '`', '\u{201c}', '\u{201d}',
+        '\u{2026}',
+    ];
+    const OPENING: &[char] =
+        &['(', '[', '"', '`', '\u{201c}', '\u{201d}', '\u{a1}', '\u{bf}'];
+    text.replace(['\'', '\u{2018}', '\u{2019}'], "")
+        .split_whitespace()
+        .map(|word| word.trim_start_matches(OPENING).trim_end_matches(CLOSING))
+        .filter(|word| !matches!(*word, "" | "-" | "\u{2013}" | "\u{2014}"))
+        .map(|word| {
+            // Case and a final s matter in paths, options and names such as `-V` or `/api/users`.
+            if word.chars().all(char::is_alphabetic) {
+                singular(word.to_lowercase())
+            } else {
+                word.to_owned()
+            }
+        })
+        .filter(|word| !ARTICLES.contains(&word.as_str()))
+        .collect()
 }
 
 pub(crate) fn words(text: &str) -> impl Iterator<Item = String> {

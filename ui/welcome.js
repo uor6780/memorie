@@ -87,7 +87,7 @@ function mount(host, {title = 'Welcome to Memorie', panel} = {}) {
   /* nobody covers anybody, nobody enters the words, nobody leaves the window */
   function room(X,Y,go,max) { const N = live.length; for (let t = 0; t < max; t++) { let bad = 0;
       for (let i = 1; i < N; i++) for (let j = 0; j < i; j++) { const a = live[i], b = live[j], dx = a[X]-b[X], ox = a.hw+b.hw+8-Math.abs(dx); if (ox <= .02) continue; const dy = a[Y]-b[Y], oy = a.hh+b.hh+8-Math.abs(dy); if (oy <= .02) continue; bad = 1; if (ox < oy) { const m = ox*.52*(dx < 0 ? -1 : 1); a[X] += m; b[X] -= m; } else { const m = oy*.52*(dy < 0 ? -1 : 1); a[Y] += m; b[Y] -= m; } }
-      for (const n of live) { let x = n[X], y = n[Y]; if (!go) { const dx = x-W/2, dy = y-H/2, ox = BX+n.hw-Math.abs(dx), oy = BY+n.hh-Math.abs(dy); if (ox > .05 && oy > .05) { if (ox < oy || H/2-BY < n.hh*2+12) x += ox*(dx < 0 ? -1 : 1); else y += oy*(dy < 0 ? -1 : 1); } }
+      for (const n of live) { let x = n[X], y = n[Y]; if (!go) { const dx = x-W/2, dy = y-H/2, ox = BX+n.hw-Math.abs(dx), oy = BY+n.hh-Math.abs(dy); if (ox > .05 && oy > .05) { if (W/2-BX >= n.hw*2+10 && ox < oy || H/2-BY < n.hh*2+12) x += ox*(dx < 0 ? -1 : 1); else y += oy*(dy < 0 ? -1 : 1); } }
         x = clamp(x,n.hw+10,W-n.hw-10); y = clamp(y,n.hh+12,H-n.hh-12); if (Math.abs(x-n[X])+Math.abs(y-n[Y]) > .05) bad = 1; n[X] = x; n[Y] = y; }
       if (!bad) return; } }
   function draw(dt) {

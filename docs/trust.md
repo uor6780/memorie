@@ -4,11 +4,11 @@ What the program writes, reads and runs, with the file that shows each point. Li
 [getmemorie.pages.dev/source](https://getmemorie.pages.dev/source).
 
 Memorie is a memory for coding agents: a command, an MCP server that talks over standard input and output, a set of hooks and a
-macOS window. It keeps one SQLite database per project on your computer. It has no server and no accounts. A project's map leaves
+macOS window. It keeps one SQLite database per project on your computer. It has no server, no accounts and no telemetry: we keep nobody's data. A project's map leaves
 your computer only if you share it through its repository, or [load one that is shared there](#sharing-the-map).
 
 **It changes how an agent works.** After `memorie install claude`, hooks run in every Git project, prompts and command output are
-stored, the agent is told to use the memory in every task, and Claude Code's `general-purpose` subagent is replaced by one with the same tools. The rest of this page is the detail.
+stored, the agent is told to use the memory in every task, and Claude Code's `general-purpose` subagent is replaced by one with the same tools, with a light one beside it that Claude may choose. The rest of this page is the detail.
 
 ## What each command writes
 
@@ -19,8 +19,8 @@ stored, the agent is told to use the memory in every task, and Claude Code's `ge
 | --- | --- |
 | [`install.sh`](../scripts/install.sh) | `Memorie.app` in `/Applications`, or in `~/Applications` when that is not writable. No agent settings, unless you add `--connect claude`. No `sudo` |
 | Open the app | The launcher `~/.memorie/bin/memorie`; a `memorie` link in the first suitable folder of your `PATH` among `~/.local/bin`, `/opt/homebrew/bin`, `~/bin` and `~/.cargo/bin`; its own data |
-| `memorie install claude` | The same launcher. The user-level server `memorie`, added by running `claude mcp add`. In `~/.claude/settings.json`: the hooks below and, depending on how large your chats start, `autoCompactWindow`. It takes out the `skillListingBudgetFraction` and `skillOverrides` that versions up to 0.1.2 wrote, and only those. The skills `memorie`, `memorie-map` and `memorie-share` in `~/.claude/skills`. The subagent `~/.claude/agents/general-purpose.md`. A record of these changes in the data folder |
-| `… --no-savings` | The same without the compaction and the subagent |
+| `memorie install claude` | The same launcher. The user-level server `memorie`, added by running `claude mcp add`. In `~/.claude/settings.json`: the hooks below and, depending on how large your chats start, `autoCompactWindow`. It takes out the `skillListingBudgetFraction` and `skillOverrides` that versions up to 0.1.2 wrote, and only those. The skills `memorie`, `memorie-map` and `memorie-share` in `~/.claude/skills`. The subagents `general-purpose.md` and `memorie-light.md` in `~/.claude/agents`. A record of these changes in the data folder |
+| `… --no-savings` | The same without the compaction and the subagents |
 | `… --lean-main` | Also the agents `memorie-lean` and `memorie-full`, and the `agent` setting, when it finds connectors you do not use |
 | `memorie install codex` | The server in `~/.codex/config.toml`, hooks in `~/.codex/hooks.json`, the three skills in `~/.agents/skills` |
 | `memorie install <other>` | The server in that agent's own file and, for most, the three skills. [The files](agents.md) |
@@ -48,7 +48,7 @@ and after the agent runs `git push`, `pull`, `fetch`, `merge` or `gh pr merge`. 
 | `SubagentStart` | Refreshes the index and gives some subagents project facts |
 | `UserPromptSubmit` | Stores your prompt. Can add matching files and notes |
 | `PreToolUse` on edits | Reads the proposed change. Can add notes on the file, or say that a file like the new one already exists |
-| `PostToolUse` on edits and `Bash` | Stores the change, or the command and its output. Can replace long output with a shorter text; the original stays in the database after redaction |
+| `PostToolUse` on edits, `Bash` and `memory_note` | Stores the change, or the command and its output. Can replace long output with a shorter text; the original stays in the database after redaction |
 | `PostToolUseFailure` on `Bash` | Stores the command and its error |
 | `PreCompact` | Reads the transcript and stores a summary of the chat's state. Can add instructions for the compaction |
 | `Stop` | Stores the last reply |
@@ -82,8 +82,8 @@ It works project by project. `memorie share` puts the map in the project's own r
 branch `memorie-map`.
 
 - **It holds** what files and folders are for, links, flows and notes, each with its author label (such as the agent's name) and date.
-  **It leaves out** prompts, replies, command output and errors, and entries whose text has a path in your home folder. Its commits
-  carry the name "Memorie", not with your name.
+  **It leaves out** prompts, replies, command output and errors, entries whose text has a path in your home folder, and files that Git ignores. Its commits
+  carry the name "Memorie", not yours.
 - **Whoever can read the repository can read it.** In a public repository your notes are public. Read them first with
   `memorie notes`: redaction does not remove names or other personal data.
 - **After that it updates both ways**, without asking each time, until `memorie share --off`. The branch stays in the
@@ -92,7 +92,7 @@ branch `memorie-map`.
   `MEMORIE.md`, and to tell you. **From then on your own purposes, links, flows and notes for that project are sent too**, if you
   can push there. `memorie share --off` stops it.
 - **A map from others is untrusted data.** Memorie takes at most 5 MB and 20,000 entries, shortens texts, drops paths outside the
-  project and applies the redaction. It can still change or remove purposes, links, flows and notes in your memory, and its
+  project and applies the redaction. When you join, what your memory already says about the same thing stays. Later updates can still change or remove purposes, links, flows and notes in your memory, and its
   text reaches your agent, so prompt injection is still possible. Share only with people you trust.
 
 ## Network
@@ -103,7 +103,7 @@ such branch, `--get` reads the map from the address in `MEMORIE.md`, which must 
 your computer, and sends nothing there.
 
 The window loads its page from inside the program, blocks
-other addresses and has a content policy that starts with `default-src 'none'`. There is no telemetry and no update check.
+other addresses and has a content policy that starts with `default-src 'none'`. There is no telemetry and no update check: a new version arrives only when you [install it](usage.md#update).
 
 Three more things around it use the network:
 
@@ -187,7 +187,7 @@ See what an install changes: copy `~/.claude/settings.json` before, and compare 
 | Claim | File |
 | --- | --- |
 | Files written by `install`, and what `uninstall` removes | [install.rs](../crates/agent/src/install.rs), [savings.rs](../crates/agent/src/savings.rs), [helpers.rs](../crates/agent/src/helpers.rs) |
-| The subagent's full text | [general-purpose.md](../agents/general-purpose.md) |
+| The subagents' full text | [general-purpose.md](../agents/general-purpose.md), [memorie-light.md](../agents/memorie-light.md) |
 | Launcher and `PATH` link | [join.rs](../crates/agent/src/join.rs), [path.rs](../crates/agent/src/path.rs) |
 | Hook events, and the project's own settings | [connect.rs](../crates/agent/src/connect.rs) |
 | What hooks store and answer | [hook.rs](../crates/agent/src/hook.rs), [handoff.rs](../crates/agent/src/handoff.rs) |

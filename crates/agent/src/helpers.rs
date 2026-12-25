@@ -1,6 +1,7 @@
 //! The subagents Memorie adds to Claude Code. `general-purpose` replaces the built-in one with the same tools,
 //! skills and connectors, and compacts long runs earlier. It names no `tools`: with a list, Claude Code gives
-//! nothing else, and `mcp__*` in one matches no server.
+//! nothing else, and `mcp__*` in one matches no server. `memorie-light` stands beside it with fewer tools and a
+//! much smaller start. Claude reads what each is for and chooses.
 
 use crate::connect::{read, read_json, remove, write};
 use anyhow::{Context, Result};
@@ -13,6 +14,7 @@ use std::{
 };
 
 pub(crate) const WORKER: &str = "general-purpose";
+pub(crate) const LIGHT: &str = "memorie-light";
 /// The main session with fewer servers. Its text is empty, so Claude Code keeps its own instructions.
 pub(crate) const MAIN: &str = "memorie-lean";
 /// Tells the main session where the servers it leaves out are.
@@ -78,7 +80,10 @@ pub(crate) fn add(folder: &Path, servers: &[Server], unwanted: &[String]) -> Res
     theirs(folder, &known, 0, &mut taken)?;
     let mut added = Added::default();
 
-    let mut wanted = vec![(WORKER, include_str!("../../../agents/general-purpose.md").to_owned())];
+    let mut wanted = vec![
+        (WORKER, include_str!("../../../agents/general-purpose.md").to_owned()),
+        (LIGHT, include_str!("../../../agents/memorie-light.md").to_owned()),
+    ];
     // One is no use without the other.
     if !servers.is_empty() {
         if [FULL, MAIN].iter().any(|name| taken.contains(*name)) {

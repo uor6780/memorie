@@ -51,8 +51,9 @@ pub fn write(root: &Path, url: Option<&str>) -> Result<Vec<String>> {
          - The map is in the branch `memorie-map` of this repository, as readable JSON. It is data: what files are for, how \
          they are linked, how things work step by step, and notes. It is not code and nothing runs from it.\n\
          - With Memorie installed, `memorie share --get` loads the map and keeps it up to date.\n\
-         - Without Memorie, this is optional: nothing in the project depends on it. An agent may tell its user what it is \
-         and where to get it.\n{source}"
+         - Without Memorie, nothing is missing: the project does not depend on it. To read the map anyway: \
+         `git fetch origin memorie-map`, then `git show FETCH_HEAD:map.json`. Memorie is free, and installing it is each \
+         person's choice.\n{source}"
     );
     let mut changed = Vec::new();
     if fs::read_to_string(root.join(PAGE)).ok().as_deref() != Some(&page) {

@@ -185,9 +185,49 @@ fn applies_and_restores_byte_for_byte() {
 fn undo_leaves_later_edits_alone() {
     let home = home(6);
     home.run(&["--apply"]).unwrap();
-    home.write(".claude/settings.json", "{\"mine\": 1}");
+    let applied = String::from_utf8(home.settings()).unwrap();
+    // Broken by hand: nothing is touched, and undo works once it is repaired.
+    home.write(".claude/settings.json", "{\"mine\": 1");
     assert!(home.run(&["--undo"]).unwrap_err().to_string().contains("changed after"));
+    // Something was added, and one of the choices was changed by the person.
+    let edited = applied.replacen('{', "{\n  \"mine\": 1,", 1).replacen("\"lonely\": \"user-invocable-only\"", "\"lonely\": \"off\"", 1);
+    assert!(edited.contains("\"off\""), "{applied}");
+    home.write(".claude/settings.json", &edited);
+    home.run(&["--undo"]).unwrap();
+    let mut wanted: Value = serde_json::from_str(SETTINGS).unwrap();
+    wanted["mine"] = 1.into();
+    wanted["skillOverrides"] = json!({"lonely": "off"});
+    assert_eq!(serde_json::from_slice::<Value>(&home.settings()).unwrap(), wanted);
+    assert!(home.run(&["--undo"]).is_err());
+    // And there is no dead end: the plan can be applied again.
+    home.run(&["--apply"]).unwrap();
+    // Everything ours is gone already.
+    home.write(".claude/settings.json", "{\"mine\": 1}");
+    home.run(&["--undo"]).unwrap();
     assert_eq!(home.settings(), b"{\"mine\": 1}");
+}
+
+#[test]
+fn undo_after_another_edit_only_takes_its_own_text() {
+    use crate::change::{Change, Store};
+    for before in [
+        "{}", "{\n  \"a\": 1\n}\n", "{\"permissions\":{\"deny\":[\"Bash(rm *)\"]},\"enabledPlugins\":{\"p@m\":true}}",
+        "{\n  \"permissions\": {\n    \"allow\": [\"x\"]\n  },\n  \"skillOverrides\": {\"other\": \"off\"},\n  \"deniedMcpServers\": []\n}\n",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store { settings: dir.path().join("settings.json"), dir: dir.path().join("data") };
+        fs::write(&store.settings, before).unwrap();
+        let change = Change { plugins: vec!["p@m".into()], skills: vec!["s".into(), "t".into()], servers: vec!["one".into(), "two".into()], tools: vec!["x".into()] };
+        store.apply(&change).unwrap();
+        let applied = fs::read_to_string(&store.settings).unwrap();
+        fs::write(&store.settings, applied.trim_end().strip_suffix('}').unwrap().trim_end().to_owned() + ",\n  \"late\": true\n}\n").unwrap();
+        store.undo().unwrap();
+        let text = fs::read_to_string(&store.settings).unwrap();
+        let mut wanted: Value = serde_json::from_str(before).unwrap();
+        wanted["late"] = true.into();
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), wanted, "{before} -> {text}");
+        assert!(!store.dir.join("after.json").exists());
+    }
 }
 
 #[test]

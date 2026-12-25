@@ -6,7 +6,9 @@
 #
 # It downloads the app, checks it, and puts it in /Applications (or ~/Applications when
 # that folder is not writable). It never asks for sudo and never changes security settings.
-# Without --connect it does not touch the settings of any agent.
+# Without --connect it does not connect any agent.
+# Run it again to update: the command that agents run (~/.memorie/bin/memorie) is pointed to the new app, and what
+# Memorie wrote for the agents you connected before is brought up to date, with the choices you made then.
 # MEMORIE_BASE (https:// or file://) and MEMORIE_DEST (a folder) change the source and the destination.
 set -eu
 
@@ -19,16 +21,47 @@ fail() {
 cleanup() {
   if [ -n "$old" ] && [ -d "$old" ] && [ ! -e "$app" ]; then mv "$old" "$app"; fi
   if [ -n "$stage" ]; then rm -rf "$stage"; fi
+  if [ -n "$draft" ]; then rm -f "$draft"; fi
   rm -rf "$work"
 }
 
-bundle_id() {
-  plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist" 2>/dev/null || true
+info() {
+  plutil -extract "$2" raw -o - "$1/Contents/Info.plist" 2>/dev/null || true
 }
 
 download() {
-  curl --proto "$proto" --proto-redir "$proto" --tlsv1.2 -fsSL "$base/$1" -o "$work/$1" ||
-    fail "could not download $base/$1"
+  curl --proto "$proto" --proto-redir "$proto" --tlsv1.2 --connect-timeout 20 --speed-limit 1 --speed-time 60 \
+    --retry 3 -fsSL "$base/$1" -o "$work/$1" ||
+    fail "could not download $base/$1; nothing was changed"
+}
+
+# Points a command that agents already run to the new app, in one step, as opening the app does.
+refresh() {
+  if [ ! -L "$1" ] && [ ! -f "$1" ]; then return 0; fi
+  updated=yes
+  draft="$1.$$.tmp"
+  if ln -s "$program" "$draft" && mv -f "$draft" "$1"; then
+    rm -f "$1.origin"
+  else
+    echo "Could not update $1. Open Memorie once, so agents use the new version."
+  fi
+  draft=""
+}
+
+# Brings the settings and skills of the agents that are already connected up to date. No other agent is touched.
+renew() {
+  # From an empty folder, because a project may have its own connections.
+  (cd "$work" && "$program" agents </dev/null) > "$work/agents" 2>/dev/null || return 0
+  for id in $(sed -n 's/^\([a-z0-9-]*\)  .*  ready in every project$/\1/p' "$work/agents"); do
+    if [ "$id" = "$connect" ]; then continue; fi
+    renewed=yes
+    if "$program" install "$id" </dev/null > "$work/renewed" 2>&1; then
+      grep -v '^Open a new chat' "$work/renewed" || true
+    else
+      cat "$work/renewed"
+      echo "To try again: \"$program\" install $id"
+    fi
+  done
 }
 
 main() {
@@ -54,15 +87,28 @@ main() {
     *) fail "MEMORIE_BASE must start with https:// or file://" ;;
   esac
 
+  other=""
   dest="${MEMORIE_DEST:-/Applications}"
-  if [ -z "${MEMORIE_DEST:-}" ] && [ ! -w "$dest" ]; then dest="$HOME/Applications"; fi
-  mkdir -p "$dest"
+  if [ -z "${MEMORIE_DEST:-}" ]; then
+    # An app already in the home folder is updated there, instead of adding a second one.
+    if [ ! -w "$dest" ] || { [ ! -e "$dest/Memorie.app" ] && [ -e "$HOME/Applications/Memorie.app" ]; }; then
+      if [ -e "$dest/Memorie.app" ]; then other="$dest/Memorie.app"; fi
+      dest="$HOME/Applications"
+    fi
+  fi
+  mkdir -p "$dest" || fail "cannot create $dest"
+  # Agents get this path, so it must not depend on the current folder.
+  dest="$(CDPATH="" cd "$dest" && pwd -P)" || fail "cannot open $dest"
+  [ -w "$dest" ] || fail "cannot write to $dest; nothing was changed"
   app="$dest/Memorie.app"
-  if [ -e "$app" ] && [ "$(bundle_id "$app")" != app.memorie.desktop ]; then
-    fail "$app is a different app; nothing was changed"
+  before=""
+  if [ -e "$app" ]; then
+    [ "$(info "$app" CFBundleIdentifier)" = app.memorie.desktop ] ||
+      fail "$app is a different app; nothing was changed"
+    before="$(info "$app" CFBundleShortVersionString)"
   fi
 
-  old="" stage=""
+  old="" stage="" draft="" updated="" renewed=""
   work="$(mktemp -d)"
   trap cleanup EXIT
   trap 'exit 1' HUP INT TERM
@@ -77,7 +123,7 @@ main() {
   mkdir "$work/new"
   tar -xzf "$work/Memorie.tar.gz" -C "$work/new" || fail "could not open the download"
   new="$work/new/Memorie.app"
-  [ "$(bundle_id "$new")" = app.memorie.desktop ] || fail "the download is not Memorie; nothing was installed"
+  [ "$(info "$new" CFBundleIdentifier)" = app.memorie.desktop ] || fail "the download is not Memorie; nothing was installed"
   codesign --verify --deep --strict "$new" || fail "the app's signature is not valid; nothing was installed"
 
   # Copy next to the destination first, so the swap is only two renames.
@@ -89,13 +135,31 @@ main() {
   fi
   mv "$stage/new.app" "$app" || fail "could not install $app"
 
-  echo "Installed: $app"
+  version="$(info "$app" CFBundleShortVersionString)"
+  if [ -n "$before" ] && [ "$before" != "$version" ]; then
+    echo "Updated Memorie from $before to $version: $app"
+  else
+    echo "Installed Memorie $version: $app"
+  fi
+  if [ -n "$other" ]; then echo "An older copy is still at $other; an administrator can delete it."; fi
+
   program="$app/Contents/MacOS/memorie"
+  refresh "${MEMORIE_HOME:-$HOME/.memorie}/bin/memorie"
+  # The settings that version 0.1.0 wrote may name this one.
+  refresh "${MEMORIE_HOME:-$HOME/Library/Application Support/memorie}/bin/memorie"
+  # Read in full first: a quick grep would close the pipe on ps.
+  running="$(ps -axo comm=)"
+  case "$running" in
+    *"$app/Contents/MacOS/memorie-app"*) echo "Memorie is open: quit it and open it again to see the new version." ;;
+  esac
+
+  if [ -n "$updated" ]; then renew; fi
   if [ "$connect" = claude ]; then
     "$program" install claude </dev/null
     echo "To undo the connection: \"$program\" uninstall claude"
+  elif [ -n "$renewed" ]; then
+    echo "Your agents use this version from their next chat. There is nothing else to do."
   else
-    echo
     echo "Next, connect Claude Code:"
     echo "  \"$program\" install claude"
     echo "That command changes Claude Code's settings; \"uninstall claude\" undoes it."

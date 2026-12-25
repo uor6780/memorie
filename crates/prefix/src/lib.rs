@@ -18,7 +18,7 @@ const HELP: &str = "memorie prefix [--sessions N] [--days D] [--project DIR] [--
   (nothing)  what fills the start of every session, and what was never used
   --plan     the exact settings change, as a diff; writes nothing
   --apply    makes that change in ~/.claude/settings.json, with a backup
-  --undo     puts the file back byte for byte
+  --undo     puts the file back byte for byte, or takes back only that change if the file has others since
   --sessions how many recent sessions to look at (100)
   --days     only sessions of the last D days";
 
@@ -33,6 +33,8 @@ const ROUGH: f64 = 4.0;
 
 struct Options {
     home: PathBuf,
+    /// Claude Code's own folder.
+    claude: PathBuf,
     project: PathBuf,
     sessions: usize,
     days: Option<u64>,
@@ -92,6 +94,8 @@ fn options(args: &[String]) -> Result<Options> {
         (Some(home), _) => home.join(".memorie"),
         (None, None) => var("HOME").context("HOME is not set")?.join(".memorie"),
     };
+    // A folder asked for by hand is looked at as it is.
+    let moved = var("CLAUDE_CONFIG_DIR").filter(|_| home.is_none());
     let home = match home {
         Some(home) => home,
         None => var("HOME").or_else(|| var("USERPROFILE")).context("HOME is not set")?,
@@ -100,18 +104,23 @@ fn options(args: &[String]) -> Result<Options> {
         Some(dir) => dir,
         None => std::env::current_dir()?,
     };
-    Ok(Options { home, project, sessions, days, mode, data: data.join("prefix") })
+    let claude = moved.unwrap_or_else(|| home.join(".claude"));
+    Ok(Options { home, claude, project, sessions, days, mode, data: data.join("prefix") })
 }
 
 pub fn command(args: &[String]) -> Result<String> {
     let options = options(args)?;
     let store =
-        Store { settings: options.home.join(".claude/settings.json"), dir: options.data.clone() };
+        Store { settings: options.claude.join("settings.json"), dir: options.data.clone() };
     match options.mode {
         Mode::Help => return Ok(HELP.into()),
         Mode::Undo => {
-            store.undo()?;
-            return Ok("Settings restored byte for byte. Start a new session to use them.".into());
+            return Ok(if store.undo()? {
+                "Settings restored byte for byte. Start a new session to use them."
+            } else {
+                "What --apply turned off is back. Your later changes stay. Start a new session to use them."
+            }
+            .into());
         }
         _ => {}
     }
@@ -443,8 +452,8 @@ fn usage(group: &Group, scan: &Scan, setup: &Setup) -> Option<BTreeSet<String>> 
 }
 
 fn analyse(options: &Options) -> Report {
-    let setup = setup::read(&options.home, &options.project);
-    let scan = scan::scan(&options.home, options.sessions, options.days);
+    let setup = setup::read(&options.home, &options.claude, &options.project);
+    let scan = scan::scan(&options.claude, options.sessions, options.days);
     let calibration = calibrate(&scan.runs);
     let ratio = |run: &Run| calibration.as_ref().map_or(ROUGH, |c| c.of(&run.model));
 

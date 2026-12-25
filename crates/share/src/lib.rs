@@ -7,7 +7,7 @@ mod git;
 mod map;
 mod page;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use git::Git;
 use map::Map;
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,7 @@ const PAUSE: Duration = Duration::from_secs(60);
 pub const START_WAIT: Duration = Duration::from_millis(1500);
 const LOCK_WAIT: Duration = Duration::from_secs(60);
 const INDEX: Duration = Duration::from_secs(5);
-const TRIES: u32 = 5;
+const TRIES: u32 = 8;
 /// Tells a sync that nobody waits for its answer.
 const APART: &str = "MEMORIE_SHARE_APART";
 
@@ -47,9 +47,18 @@ struct State {
     /// The remote had the branch, so if it is missing later somebody deleted it on purpose.
     published: bool,
     refused: bool,
+    /// Somebody deleted the branch in the remote.
+    gone: bool,
+    /// Why the last sync did not work. Most of them run where nobody sees their answer.
+    trouble: Option<String>,
     last_sync: i64,
     map: Map,
     held: BTreeSet<String>,
+    /// What this memory already said when it joined and the shared map says in another way. It stays only here.
+    own: Map,
+    /// The first exchange since this computer joined.
+    #[serde(skip)]
+    joining: bool,
 }
 
 fn data(root: &Path) -> Result<PathBuf> {
@@ -91,7 +100,7 @@ pub fn hint(root: &Path) -> Option<String> {
 pub fn reminder(root: &Path) -> Option<String> {
     let sends = starts_with(root, JOINED) && {
         let state = State::read(root);
-        state.source.is_none() && !state.refused
+        state.source.is_none() && !state.refused && !state.gone
     };
     sends.then(|| {
         "This memory is shared with everyone who has the repository. When the user settles something or a file changes \
@@ -188,14 +197,23 @@ pub fn run(root: &Path, action: Action) -> Result<String> {
     let _lock = lock(root)?;
     drop(turn);
     let mut state = State::read(root);
-    match action {
+    state.joining = !state.joined;
+    let done = match action {
         Action::Share => share(&store, &git, &mut state),
         Action::Get => get(&store, &git, &mut state),
         Action::Off => off(root, &git, &mut state),
         // It may have been turned off while this waited.
         _ if !state.joined => Ok(String::new()),
-        _ => Ok(exchange(&store, &git, &mut state, true)?.note),
+        _ => exchange(&store, &git, &mut state, true).map(|done| done.note),
+    };
+    if let Err(error) = &done {
+        let mut saved = State::read(root);
+        if saved.joined {
+            saved.trouble = Some(format!("{error:#}").chars().take(500).collect());
+            saved.save(root)?;
+        }
     }
+    done
 }
 
 fn open_lock(root: &Path, name: &str) -> Result<fs::File> {
@@ -217,12 +235,25 @@ fn lock(root: &Path) -> Result<fs::File> {
 fn share(store: &Store, git: &Git, state: &mut State) -> Result<String> {
     page::check(&store.root)?;
     registry::touch(&store.root)?;
+    let was_joined = state.joined;
     // Asking for it by name also brings back a branch that was deleted.
-    *state = State { joined: true, off: false, published: false, source: None, ..std::mem::take(state) };
+    *state = State { joined: true, off: false, published: false, refused: false, gone: false, source: None, ..std::mem::take(state) };
     let done = exchange(store, git, state, true)?;
-    let url = git.remote()?.and_then(|remote| git.text(&["remote", "get-url", "--", &remote]).ok()).and_then(|url| page::public_url(&url));
+    let remote = git.remote()?;
+    if remote.is_some() && !state.published {
+        return Ok(format!(
+            "{}\nMEMORIE.md was not written, because there is no map there for the others yet. Run `memorie share` again once this \
+             computer can push to the repository.",
+            done.note
+        ));
+    }
+    let url = remote.and_then(|remote| git.text(&["remote", "get-url", "--", &remote]).ok()).and_then(|url| page::public_url(&url));
     let written = page::write(&store.root, url.as_deref())?;
-    let mut text = format!("The shared map has {}.\n", map::count(&state.map));
+    let mut text = format!("The shared map has {}.", map::count(&state.map));
+    if !was_joined {
+        text += &kept(state);
+    }
+    text.push('\n');
     text += "It is in the branch memorie-map, as data: map.json and a README.md.\n";
     if !done.note.is_empty() {
         text += &format!("{}\n", done.note);
@@ -234,17 +265,32 @@ fn share(store: &Store, git: &Git, state: &mut State) -> Result<String> {
     Ok(text)
 }
 
+fn kept(state: &State) -> String {
+    match state.own.len() {
+        0 => String::new(),
+        kept => format!("\nIn {kept} of them this memory already said something else. That stays as it was, only here, until it is changed here."),
+    }
+}
+
 fn get(store: &Store, git: &Git, state: &mut State) -> Result<String> {
     let was_joined = state.joined;
-    if !was_joined {
-        *state = State { map: std::mem::take(&mut state.map), held: std::mem::take(&mut state.held), ..State::default() };
+    let before = state.source.take();
+    // While it is read from another address, asking again looks first for a branch in the repository's own remote.
+    if !was_joined || before.is_some() {
+        *state = State {
+            map: std::mem::take(&mut state.map),
+            held: std::mem::take(&mut state.held),
+            own: std::mem::take(&mut state.own),
+            joining: state.joining,
+            ..State::default()
+        };
         let mine = refs(&store.root, "remote");
         let own = match git.remote()? {
             Some(remote) => git.fetch(&remote, &mine),
             None => Ok(None),
         };
-        if !matches!(own, Ok(Some(_))) && git.commit_at(&refs(&store.root, "map")).is_none() {
-            let source = page::read(&store.root).and_then(|page| page.source).filter(|url| page::is_allowed(url));
+        if !matches!(own, Ok(Some(_))) && (before.is_some() || git.commit_at(&refs(&store.root, "map")).is_none()) {
+            let source = page::read(&store.root).and_then(|page| page.source).or(before).filter(|url| page::is_allowed(url));
             let Some(source) = source else {
                 own?;
                 bail!("this repository has no shared map: its remote has no branch memorie-map and MEMORIE.md names no other place");
@@ -257,14 +303,17 @@ fn get(store: &Store, git: &Git, state: &mut State) -> Result<String> {
     }
     let done = exchange(store, git, state, false)?;
     let mut text = format!("The shared map has {}. {} new or changed here.", map::count(&state.map), done.taken);
+    if !was_joined {
+        text += &kept(state);
+    }
     if !done.note.is_empty() {
         text += &format!("\n{}", done.note);
     }
     text += if state.source.is_some() {
         "\nIt comes from the address in MEMORIE.md, so later changes are read from there and nothing is sent."
     } else {
-        "\nFrom now on it stays up to date both ways: what is learned here about the project (purposes, links, flows and \
-         notes) reaches the others too. Stop with: memorie share --off"
+        "\nFrom now on it stays up to date both ways: what this memory holds and learns about the project (purposes, links, \
+         flows and notes) reaches the others too. Stop with: memorie share --off"
     };
     Ok(text)
 }
@@ -280,6 +329,15 @@ struct Done {
     note: String,
 }
 
+impl Done {
+    fn add(&mut self, note: &str) {
+        if !self.note.is_empty() {
+            self.note.push('\n');
+        }
+        self.note += note;
+    }
+}
+
 /// Fetches, merges, saves here what is newer and sends what the others lack.
 fn exchange(store: &Store, git: &Git, state: &mut State, may_push: bool) -> Result<Done> {
     index::sync(store, INDEX)?;
@@ -289,6 +347,8 @@ fn exchange(store: &Store, git: &Git, state: &mut State, may_push: bool) -> Resu
     let source = state.source.clone().or_else(|| remote.clone());
     let mut done = Done::default();
     let mut refused_at = None;
+    let mut is_refusal = false;
+    let private = map::Private::of(store, git)?;
     for attempt in 0..TRIES {
         let tip = match &source {
             Some(source) => git.fetch(source, &came)?,
@@ -296,21 +356,34 @@ fn exchange(store: &Store, git: &Git, state: &mut State, may_push: bool) -> Resu
         };
         if tip.is_none() && source.is_some() && state.published {
             done.note = "The branch memorie-map is no longer in the remote, so nothing was sent. `memorie share` creates it again.".into();
+            (state.gone, state.trouble) = (true, None);
+            state.save(root)?;
             return Ok(done);
         }
         state.published |= tip.is_some();
+        state.gone = false;
         let parent = tip.clone().or_else(|| git.commit_at(&kept));
         let old = match &parent {
             Some(commit) => git.file(commit, "map.json", map::MAX_BYTES)?,
             None => None,
         };
+        ensure!(
+            parent.is_none() || old.is_some(),
+            "the branch memorie-map has no map.json, so it is not a map of Memorie and was left as it is"
+        );
         let theirs = old.as_deref().map(|bytes| map::parse(bytes, root)).transpose()?.unwrap_or_default();
-        let merged = map::merge(store, &state.map, &state.held, theirs)?;
+        let merged = map::merge(store, &private, map::Before { map: &state.map, held: &state.held, own: &state.own, joining: state.joining }, theirs)?;
         done.taken += merged.taken;
-        (state.map, state.held, state.last_sync) = (merged.map, merged.held, now());
+        (state.map, state.held, state.own) = (merged.map, merged.held, merged.own);
+        (state.last_sync, state.trouble, state.joining) = (now(), None, false);
         state.save(root)?;
 
-        let bytes = map::print(&state.map)?;
+        let (bytes, left) = map::print(&state.map)?;
+        done.note = if left > 0 {
+            format!("The shared map is full, so its {left} oldest records are not in it. They stay in this memory.")
+        } else {
+            String::new()
+        };
         let is_new = old.as_deref() != Some(bytes.as_slice());
         let commit = match (&parent, is_new) {
             (Some(parent), false) => parent.clone(),
@@ -321,7 +394,7 @@ fn exchange(store: &Store, git: &Git, state: &mut State, may_push: bool) -> Resu
             return Ok(done);
         }
         let Some(remote) = &remote else {
-            done.note = "This repository has no remote yet. The map is kept here and is sent with the next sync once there is one.".into();
+            done.add("This repository has no remote yet. The map is kept here and is sent with the next sync once there is one.");
             return Ok(done);
         };
         if git.push(remote, &commit)? {
@@ -332,13 +405,20 @@ fn exchange(store: &Store, git: &Git, state: &mut State, may_push: bool) -> Resu
         }
         // Somebody may have sent theirs at the same time. If nothing changed there, it was a refusal.
         if attempt > 0 && refused_at == Some(tip.clone()) {
+            is_refusal = true;
             break;
         }
         refused_at = Some(tip);
         thread::sleep(Duration::from_millis(u64::from(attempt + 1) * 60 + u64::from(std::process::id() % 97)));
     }
-    if !state.refused {
-        done.note = "The remote does not take changes to memorie-map from this computer, so the map is only read from it.".into();
+    if !is_refusal {
+        done.add("Others are sending changes to the map right now. What is new here is sent with the next sync.");
+    } else if !state.refused {
+        done.add(if state.published {
+            "The remote does not take changes to memorie-map from this computer, so the map is only read from it."
+        } else {
+            "The remote does not take the branch memorie-map from this computer, so the map is not shared yet."
+        });
         state.refused = true;
         state.save(root)?;
     }
@@ -347,7 +427,14 @@ fn exchange(store: &Store, git: &Git, state: &mut State, may_push: bool) -> Resu
 
 fn off(root: &Path, git: &Git, state: &mut State) -> Result<String> {
     let changed = page::remove(root)?;
-    *state = State { off: true, ..State::default() };
+    // What was shared until now is kept, so joining again tells what changed since from what was always different.
+    *state = State {
+        off: true,
+        map: std::mem::take(&mut state.map),
+        held: std::mem::take(&mut state.held),
+        own: std::mem::take(&mut state.own),
+        ..State::default()
+    };
     state.save(root)?;
     for name in ["map", "remote"] {
         let _ = git.text(&["update-ref", "-d", &refs(root, name)]);
@@ -374,12 +461,17 @@ fn status(root: &Path, git: &Git) -> Result<String> {
     }
     let place = match (&state.source, git.remote()?) {
         (Some(source), _) => format!("read from {source}, nothing is sent"),
+        (None, Some(remote)) if state.gone => format!("which is no longer in {remote}; `memorie share` creates it again"),
         (None, Some(remote)) if state.refused => format!("read from {remote}, which does not take changes from here"),
         (None, Some(remote)) => format!("kept in step with {remote}"),
         (None, None) => "kept here until the repository has a remote".into(),
     };
     let ago = (now() - state.last_sync).max(0) / 60_000;
-    Ok(format!("Shared map: {}.\nBranch memorie-map, {place}. Last sync {ago} min ago.", map::count(&state.map)))
+    let mut text = format!("Shared map: {}.\nBranch memorie-map, {place}. Last sync {ago} min ago.", map::count(&state.map));
+    if let Some(trouble) = &state.trouble {
+        text += &format!("\nThe last try did not work: {trouble}");
+    }
+    Ok(text)
 }
 
 /// Reads at most `max` bytes of a file of the project that is not a link.

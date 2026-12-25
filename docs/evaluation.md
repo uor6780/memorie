@@ -1,7 +1,8 @@
 # Does Memorie save tokens, with work as good?
 
-**For the current version, nobody knows yet.** The savings below were measured up to 0.1.2, when Memorie gave subagents
-fewer tools and listed skills by name alone. Both limited Claude, so both are gone, and most of the saving came from the first.
+**For the current version, nobody knows yet.** The savings below were measured up to 0.1.2, when Memorie gave
+every subagent fewer tools and listed skills by name alone. Both limited Claude, so both are gone. Most of the saving came from the first; now a
+light subagent, `memorie-light`, is there for Claude to choose, beside one with everything.
 
 ## What changed, and what was measured again
 
@@ -12,7 +13,9 @@ That makes it start as large as the built-in one. Tokens of the first call, one 
 | --- | --- | --- | --- |
 | Built-in, with every tool | 11,558 | 27,002 | 27,004 |
 | Memorie's up to 0.1.2 | 5,778 | 9,660 | 9,640 |
-| Memorie's now | 11,466 | 26,781 | 26,783 |
+| Memorie's `general-purpose` now | 11,466 | 26,781 | 26,783 |
+
+**`memorie-light`, measured later,** starts at about 6,000 tokens against 11,800 in the small setup, and 9,650 against 26,800 in the large one.
 
 - **Small setup:** 22 skills and one made-up MCP server with 41 tools. The built-in one is `general-purpose`.
 - **Large setup:** one person's own settings, about 180 skills and seven connected servers, with hooks off and skills listed
@@ -25,6 +28,17 @@ That makes it start as large as the built-in one. Tokens of the first call, one 
 | Opens a skill with the Skill tool, when the task does not name it | 3 of 3 |
 | Finds and calls a tool of a made-up MCP server, when the task does not name it | 3 of 3 |
 | Starts another agent and uses its answer | 1 of 1 |
+
+**Which one Claude picks.** The prompt asked to delegate a task and named no subagent, skill or server. Same Claude Code version, small tasks, and Haiku,
+Sonnet and Opus together, most runs with Haiku:
+
+| Task | `memorie-light` | `general-purpose` | Built-in `Explore` |
+| --- | --- | --- | --- |
+| Only files: fix a bug, add type hints, list functions | 27 of 36 | 2 of 36 | 7 of 36 |
+| Needs a skill | 1 of 12 | 11 of 12 | 0 |
+| Needs a connector | 0 | 12 of 12 | 0 |
+
+All 24 skill and connector tasks were answered correctly, and all 12 bug fixes passed their test. This shows the choice, not a saving on whole tasks.
 
 **The skill list.** In the large setup, with only the made-up server connected, the main session was asked something that one skill answers, without naming it. With names alone, Haiku
 used the Skill tool in 0 of 4 runs and searched the disk instead; with descriptions, in 4 of 4. Sonnet used it in its one run
@@ -118,7 +132,7 @@ replay uses the real mix, where half make 13 or fewer, so it is the figure to tr
 
 | Idea | Why |
 | --- | --- |
-| Subagents with fewer tools, and workflow agents changed to that type | The largest saving, but they lacked skills, connectors and other agents. A task that needed one had to be started again |
+| Subagents with fewer tools, for every task, and workflow agents changed to that type | The largest saving, but they lacked skills, connectors and other agents. A task that needed one had to be started again |
 | Skills listed by name alone | Claude chooses a skill by its description. About 7,800 tokens per call with 180 skills, but skills went unused |
 | Hiding unused connectors from the main session (`--lean-main`) | 12% cheaper in the long session but its run failed; 57% dearer in the small job. An option, not the default |
 | Asking the agent to save a note before compaction | No cheaper in trials, and the agent rewrote it needlessly; the note is now optional |

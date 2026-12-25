@@ -566,3 +566,173 @@ fn a_finding_that_went_stale_before_it_was_sent_still_travels() {
     ana.run(&["share", "--sync"]);
     assert_eq!(git(&world.remote(), &["rev-parse", "memorie-map"]), tip);
 }
+
+#[test]
+fn joining_keeps_what_the_memory_already_said() {
+    let (world, ana) = World::new();
+    ana.learn(&json!({ "notes": [{ "kind": "finding", "text": "Mail is slow" }] }));
+    ana.share();
+    let bea = world.clone("bea");
+    bea.learn(&json!({
+        "files": [{ "path": "src/cart.rs", "purpose": "What bea wrote" }],
+        "notes": [{ "kind": "finding", "text": "Mail is slow" }]
+    }));
+    let id = note_id(&bea, "Mail is slow");
+    bea.learn(&json!({ "notes": [{ "kind": "finding", "text": format!("Replaces note:{id}. Mail is fast") }] }));
+    // Ana says it last, so hers is the newest.
+    ana.learn(&json!({ "files": [{ "path": "src/cart.rs", "purpose": "What ana wrote" }] }));
+    ana.run(&["share", "--sync"]);
+    let text = bea.run(&["share", "--get"]);
+    assert!(text.contains("already said something else"), "{text}");
+    for _ in 0..2 {
+        assert!(bea.purpose("src/cart.rs").contains("What bea wrote"));
+        assert!(bea.purpose("src/mail.rs").contains("Sends mail"));
+        let notes = bea.run(&["notes"]);
+        assert!(!notes.contains("Mail is slow") && notes.contains("Mail is fast"), "{notes}");
+        bea.run(&["share", "--sync"]);
+        ana.run(&["share", "--sync"]);
+    }
+    // Nor does it change what the others say, until bea says it again.
+    assert!(ana.purpose("src/cart.rs").contains("What ana wrote"));
+    let notes = ana.run(&["notes"]);
+    assert!(notes.contains("Mail is slow") && notes.contains("Mail is fast"), "{notes}");
+    bea.learn(&json!({ "files": [{ "path": "src/cart.rs", "purpose": "Agreed by all" }] }));
+    bea.run(&["share", "--sync"]);
+    ana.run(&["share", "--sync"]);
+    assert!(ana.purpose("src/cart.rs").contains("Agreed by all"));
+}
+
+fn note_id(person: &Person, text: &str) -> String {
+    let notes = person.run(&["notes"]);
+    notes.lines().find(|line| line.contains(text)).expect(&notes).split(' ').next().unwrap().to_owned()
+}
+
+#[test]
+fn leaving_and_joining_again_takes_the_news() {
+    let (world, ana) = World::new();
+    ana.share();
+    let bea = world.clone("bea");
+    bea.run(&["share", "--get"]);
+    bea.run(&["share", "--off"]);
+    git(&bea.project, &["checkout", "-q", "."]);
+    ana.learn(&json!({ "files": [{ "path": "src/cart.rs", "purpose": "Newer from ana" }] }));
+    ana.run(&["share", "--sync"]);
+    bea.learn(&json!({ "files": [{ "path": "src/mail.rs", "purpose": "Newer from bea" }] }));
+    bea.run(&["share", "--get"]);
+    assert!(bea.purpose("src/cart.rs").contains("Newer from ana"));
+    bea.run(&["share", "--sync"]);
+    ana.run(&["share", "--sync"]);
+    assert!(ana.purpose("src/mail.rs").contains("Newer from bea"));
+}
+
+#[test]
+fn deleting_the_only_note_deletes_it_for_everyone() {
+    let world = World { dir: tempfile::tempdir().unwrap() };
+    let ana = world.person("ana");
+    git(world.dir.path(), &["init", "-q", "--bare", "-b", "main", world.remote().to_str().unwrap()]);
+    git(&ana.project, &["init", "-q", "-b", "main"]);
+    git(&ana.project, &["remote", "add", "origin", world.remote().to_str().unwrap()]);
+    fs::write(ana.project.join("a.txt"), "a").unwrap();
+    ana.commit();
+    ana.learn(&json!({ "notes": [{ "kind": "finding", "text": "Wrong idea" }] }));
+    ana.share();
+    let id = note_id(&ana, "Wrong idea");
+    // The new note keeps a folder of this computer, so it is not part of what is shared.
+    ana.learn(&json!({ "notes": [{ "kind": "finding", "text": format!("Replaces note:{id}. See /home/someone/notes") }] }));
+    for _ in 0..2 {
+        ana.run(&["share", "--sync"]);
+        assert!(!ana.run(&["notes"]).contains("Wrong idea"));
+        assert!(!world.map().contains("Wrong idea"));
+    }
+}
+
+#[test]
+fn what_git_ignores_is_not_shared() {
+    let (world, ana) = World::new();
+    fs::create_dir_all(ana.project.join("clients")).unwrap();
+    fs::write(ana.project.join("clients/debts.md"), "x").unwrap();
+    ana.learn(&json!({
+        "files": [{ "path": "clients/debts.md", "purpose": "Who owes money" }],
+        "folders": [{ "path": "clients", "purpose": "Private papers" }],
+        "links": [{ "from": "src/cart.rs", "to": "clients/debts.md", "kind": "uses", "why": "Reads it" }],
+        "notes": [{ "kind": "finding", "text": "Totals are checked", "files": ["src/cart.rs", "clients/debts.md"] }]
+    }));
+    // Left out of the repository after Memorie learned about it.
+    fs::write(ana.project.join(".gitignore"), "clients/\nsrc/mail.rs\n").unwrap();
+    ana.share();
+    let map = world.map();
+    assert!(!map.contains("clients") && !map.contains("Who owes"), "{map}");
+    // src/mail.rs is in the repository, so the rule in .gitignore says nothing about it.
+    assert!(map.contains("Totals are checked") && map.contains("Sends mail"), "{map}");
+    assert!(ana.run(&["export"]).contains("Who owes money"));
+}
+
+#[test]
+fn trouble_is_told_and_goes_away() {
+    let (world, ana) = World::new();
+    ana.share();
+    let away = world.dir.path().join("away.git");
+    fs::rename(world.remote(), &away).unwrap();
+    assert!(!ana.try_run(&["share", "--sync"], "").status.success());
+    let status = ana.run(&["share", "--status"]);
+    assert!(status.contains("The last try did not work: cannot reach the repository's remote"), "{status}");
+    fs::rename(&away, world.remote()).unwrap();
+    git(&ana.project, &["remote", "rename", "origin", "upstream"]);
+    ana.learn(&json!({ "notes": [{ "kind": "finding", "text": "After the rename" }] }));
+    ana.run(&["share", "--sync"]);
+    assert!(world.map().contains("After the rename"));
+    let status = ana.run(&["share", "--status"]);
+    assert!(status.contains("kept in step with upstream") && !status.contains("did not work"), "{status}");
+    git(&world.remote(), &["branch", "-D", "memorie-map"]);
+    ana.run(&["share", "--sync"]);
+    let status = ana.run(&["share", "--status"]);
+    assert!(status.contains("no longer in upstream"), "{status}");
+}
+
+#[test]
+fn another_branch_with_that_name_is_left_alone() {
+    let (world, ana) = World::new();
+    git(&world.remote(), &["branch", "memorie-map", "main"]);
+    let tip = git(&world.remote(), &["rev-parse", "memorie-map"]);
+    let done = ana.try_run(&["share"], "");
+    assert!(!done.status.success() && String::from_utf8_lossy(&done.stderr).contains("has no map.json"));
+    assert_eq!(git(&world.remote(), &["rev-parse", "memorie-map"]), tip);
+    assert!(!ana.project.join("MEMORIE.md").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_map_nobody_can_get_is_not_announced() {
+    use std::os::unix::fs::PermissionsExt;
+    let (world, ana) = World::new();
+    let hook = world.remote().join("hooks/pre-receive");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    for _ in 0..2 {
+        let text = ana.run(&["share"]);
+        assert!(text.contains("not shared yet") && text.contains("MEMORIE.md was not written"), "{text}");
+    }
+    assert!(!ana.project.join("MEMORIE.md").exists());
+    fs::remove_file(&hook).unwrap();
+    assert!(ana.run(&["share"]).contains("Written in the project: MEMORIE.md"));
+}
+
+/// The program `ssh` stands for a server that asks something, and answers only when told not to ask.
+#[cfg(unix)]
+#[test]
+fn ssh_is_told_not_to_ask() {
+    use std::os::unix::fs::PermissionsExt;
+    let (world, ana) = World::new();
+    let ssh = world.dir.path().join("ssh");
+    fs::write(&ssh, "#!/bin/sh\ncase \"$*\" in *BatchMode=yes*) echo 'Permission denied (publickey).' >&2; exit 255;; esac\nsleep 100\n").unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&ana.project, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
+    git(&ana.project, &["remote", "set-url", "origin", "git@example.invalid:team/shop.git"]);
+    let started = std::time::Instant::now();
+    let done = ana.try_run(&["share"], "");
+    let error = String::from_utf8_lossy(&done.stderr).into_owned();
+    assert!(!done.status.success() && error.contains("Permission denied"), "{error}");
+    assert!(started.elapsed().as_secs() < 30);
+    assert!(ana.run(&["share", "--status"]).contains("not shared"));
+}

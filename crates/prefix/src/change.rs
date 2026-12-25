@@ -61,6 +61,11 @@ fn value_end(text: &[u8], at: usize) -> usize {
 
 /// The value of `key` in the object that opens at `open`.
 fn member(text: &str, open: usize, key: &str) -> Option<Range<usize>> {
+    entry(text, open, key).map(|(_, value)| value)
+}
+
+/// Where the entry of `key` starts, and its value.
+fn entry(text: &str, open: usize, key: &str) -> Option<(usize, Range<usize>)> {
     let bytes = text.as_bytes();
     let skip = |mut i: usize| {
         while matches!(bytes.get(i), Some(b' ' | b'\n' | b'\r' | b'\t' | b',' | b':')) {
@@ -77,7 +82,7 @@ fn member(text: &str, open: usize, key: &str) -> Option<Range<usize>> {
         let name: String = serde_json::from_str(&text[at..name_end]).ok()?;
         // With a repeated key the last one counts.
         if name == key {
-            found = Some(start..end);
+            found = Some((at, start..end));
         }
         at = skip(end);
     }
@@ -173,6 +178,92 @@ pub fn edit(before: &str, change: &Change) -> Result<String> {
     // The text edit must mean exactly the intended change, or it is not used.
     if serde_json::from_str::<Value>(&text)? != expected {
         bail!("the edit of settings.json did not check out; nothing was changed");
+    }
+    Ok(text)
+}
+
+/// `text` without the entry or item in `at`, nor the comma that kept it apart from the next one or the last.
+fn cut(text: &mut String, at: Range<usize>) {
+    let start = text[..at.start].trim_end().len();
+    let rest = &text[at.end..];
+    if rest.trim_start().starts_with(',') {
+        let comma = at.end + rest.len() - rest.trim_start().len();
+        text.replace_range(start..=comma, "");
+    } else {
+        let start = text[..start].strip_suffix(',').map_or(start, str::len);
+        text.replace_range(start..at.end, "");
+    }
+}
+
+/// The item equal to `wanted` in the list that opens at `open`.
+fn item(text: &str, open: usize, wanted: &Value) -> Option<Range<usize>> {
+    let mut at = open + 1;
+    loop {
+        at += text[at..].find(|c: char| !c.is_whitespace() && c != ',')?;
+        if text[at..].starts_with(']') {
+            return None;
+        }
+        let end = value_end(text.as_bytes(), at);
+        if serde_json::from_str::<Value>(&text[at..end]).is_ok_and(|value| value == *wanted) {
+            return Some(at..end);
+        }
+        at = end;
+    }
+}
+
+/// `now` without what turned `before` into `after`. What was changed since then stays.
+fn take_back(now: &str, before: &str, after: &str) -> Result<String> {
+    let parse = |text: &str| serde_json::from_str::<Value>(if text.trim().is_empty() { "{}" } else { text });
+    let (before, after, mut wanted) = (parse(before)?, parse(after)?, parse(now)?);
+    let mut text = now.to_owned();
+    for path in [&["enabledPlugins"][..], &["skillOverrides"], &["deniedMcpServers"], &["permissions", "deny"], &["permissions"]] {
+        let pointer = format!("/{}", path.join("/"));
+        let (old, ours) = (before.pointer(&pointer), after.pointer(&pointer));
+        // The object that holds the list, and the list in it.
+        let place = |text: &str| {
+            let root = text.find('{')?;
+            let holder = path[..path.len() - 1].iter().try_fold(root, |at, key| member(text, at, key).map(|value| value.start))?;
+            Some((holder, member(text, holder, path[path.len() - 1])?.start))
+        };
+        let Some(current) = wanted.pointer_mut(&pointer) else { continue };
+        if let (Some(ours), Some(current)) = (ours.and_then(Value::as_object).filter(|_| pointer != "/permissions"), current.as_object_mut()) {
+            for (name, value) in ours {
+                let was = old.and_then(|old| old.get(name));
+                if was == Some(value) || current.get(name) != Some(value) {
+                    continue;
+                }
+                let (start, found) = place(&text).and_then(|(_, open)| entry(&text, open, name)).context("an entry was not found")?;
+                if let Some(was) = was {
+                    text.replace_range(found, &was.to_string());
+                    current.insert(name.clone(), was.clone());
+                } else {
+                    cut(&mut text, start..found.end);
+                    current.remove(name);
+                }
+            }
+        }
+        if let (Some(ours), Some(current)) = (ours.and_then(Value::as_array), current.as_array_mut()) {
+            for value in ours.iter().filter(|value| !old.and_then(Value::as_array).is_some_and(|old| old.contains(value))) {
+                let Some(at) = current.iter().position(|item| item == value) else { continue };
+                let found = place(&text).and_then(|(_, open)| item(&text, open, value)).context("an item was not found")?;
+                cut(&mut text, found);
+                current.remove(at);
+            }
+        }
+        // A list made for the change goes with its last entry.
+        let is_empty = current.as_object().is_some_and(|all| all.is_empty()) || current.as_array().is_some_and(Vec::is_empty);
+        if is_empty && old.is_none() && ours.is_some() {
+            let (holder, _) = place(&text).context("a list was not found")?;
+            let key = path[path.len() - 1];
+            let (start, found) = entry(&text, holder, key).context("a list was not found")?;
+            cut(&mut text, start..found.end);
+            let holder = if path.len() == 1 { Some(&mut wanted) } else { wanted.get_mut(path[0]) };
+            holder.and_then(Value::as_object_mut).context("a list was not found")?.remove(key);
+        }
+    }
+    // The text edit must mean exactly the intended change, or it is not used.
+    if serde_json::from_str::<Value>(&text)? != wanted {
+        bail!("the edit did not check out");
     }
     Ok(text)
 }
@@ -289,15 +380,22 @@ impl Store {
         Ok(())
     }
 
-    pub fn undo(&self) -> Result<()> {
+    /// Returns whether the file is again as it was, byte for byte. Otherwise it also has later changes, which stay.
+    pub fn undo(&self) -> Result<bool> {
         let marker = self.dir.join("after.json");
         let Ok(after) = std::fs::read(&marker) else { bail!("nothing to undo") };
         let backup = self.dir.join("before.json");
         if std::fs::read(&self.settings).ok().as_deref() != Some(&after[..]) {
-            bail!(
-                "settings.json changed after --apply, so it was left alone; the original is in {}",
-                backup.display()
-            );
+            // Something else was changed since, by the person or by another program: that stays.
+            if let Some(now) = self.read()? {
+                let before = std::fs::read_to_string(&backup).unwrap_or_default();
+                let new = take_back(&now, &before, &String::from_utf8_lossy(&after)).with_context(|| {
+                    format!("settings.json changed after --apply and could not be edited, so it was left alone; the original is in {}", backup.display())
+                })?;
+                write(&self.settings, new.as_bytes())?;
+            }
+            std::fs::remove_file(&marker)?;
+            return Ok(false);
         }
         match std::fs::read(&backup) {
             Ok(bytes) => write(&self.settings, &bytes)?,
@@ -307,6 +405,6 @@ impl Store {
             Err(e) => return Err(e).context("could not read the backup"),
         }
         std::fs::remove_file(&marker)?;
-        Ok(())
+        Ok(true)
     }
 }

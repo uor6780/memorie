@@ -121,8 +121,8 @@ fn instructions(path: &Path, depth: usize, out: &mut BTreeMap<PathBuf, usize>, h
     }
 }
 
-pub fn read(home: &Path, project: &Path) -> Setup {
-    let claude = home.join(".claude");
+/// `claude` is Claude Code's own folder. When it is not the usual one, its state file is inside.
+pub fn read(home: &Path, claude: &Path, project: &Path) -> Setup {
     let mut out = Setup::default();
     // Later files win, as in Claude Code.
     let settings = [
@@ -178,7 +178,7 @@ pub fn read(home: &Path, project: &Path) -> Setup {
         }
     }
 
-    let state = json(&home.join(".claude.json"));
+    let state = json(&if claude == home.join(".claude") { home } else { claude }.join(".claude.json"));
     let own = state["mcpServers"].as_object().into_iter().flat_map(|o| o.keys().cloned());
     let ever = state["claudeAiMcpEverConnected"].as_array().into_iter().flatten();
     let connectors = ever.filter_map(|v| v.as_str().map(str::to_owned));

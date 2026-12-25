@@ -22,10 +22,16 @@ impl Args {
         self.words.len() < before
     }
 
+    /// Takes both `--name value` and `--name=value`.
     pub fn options(&mut self, name: &str) -> Result<Vec<String>> {
         let mut values = Vec::new();
-        while let Some(at) = self.words.iter().position(|word| word == name) {
-            self.words.remove(at);
+        let joined = format!("{name}=");
+        while let Some(at) = self.words.iter().position(|word| word == name || word.starts_with(&joined)) {
+            let word = self.words.remove(at);
+            if let Some(value) = word.strip_prefix(&joined) {
+                values.push(value.to_owned());
+                continue;
+            }
             if at == self.words.len() {
                 bail!("{name} needs a value");
             }
@@ -94,6 +100,13 @@ mod tests {
         let mut args = args("use --file a.rs tables --file b.rs -- --now");
         assert_eq!(args.options("--file").unwrap(), ["a.rs", "b.rs"]);
         assert_eq!(args.text().unwrap(), "use tables --now");
+    }
+
+    #[test]
+    fn a_value_can_be_joined_with_an_equals_sign() {
+        let mut args = args("--file=a=b.rs text --file c.rs --files=d");
+        assert_eq!(args.options("--file").unwrap(), ["a=b.rs", "c.rs"]);
+        assert!(args.text().is_err());
     }
 
     #[test]

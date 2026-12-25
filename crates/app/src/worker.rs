@@ -7,9 +7,11 @@ use notify::{RecursiveMode, Watcher as _};
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{
-        OnceLock,
+        Mutex, OnceLock, PoisonError,
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
     thread,
@@ -27,8 +29,14 @@ const HIDDEN_POLL: Duration = Duration::from_secs(5);
 const FULL_REFRESH: Duration = Duration::from_secs(30);
 /// How often to look for agents that were installed or connected outside the app.
 const AGENTS_POLL: Duration = Duration::from_secs(3);
+/// How often a memory that could not be opened is tried again.
+const RETRY: Duration = Duration::from_secs(10);
 const ANY_AGENT: &str = "other";
 const FIRST_SCAN: Duration = Duration::from_secs(5);
+/// Before starting again after a fault.
+const REST: Duration = Duration::from_secs(2);
+/// Problems the page already shows or showed.
+static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 pub enum Job {
     Ready,
@@ -57,19 +65,68 @@ pub enum Job {
 pub fn start(run: impl Fn(String) + Send + Clone + 'static) -> Sender<Job> {
     let (jobs, inbox) = channel();
     let own = jobs.clone();
-    thread::spawn(move || work(&inbox, &own, &run));
+    thread::spawn(move || {
+        let mut page = Page { ready: false, visible: true, connecting: false };
+        let mut told = false;
+        // Without this one fault would leave the page still, with old data, until the app is opened again.
+        while catch_unwind(AssertUnwindSafe(|| work(&inbox, &own, &run, &mut page))).is_err() {
+            if !std::mem::replace(&mut told, true) {
+                run(message("Something failed while reading your projects. Memorie is trying again"));
+            }
+            thread::sleep(REST);
+            let _ = own.send(Job::Refresh);
+        }
+    });
     jobs
 }
 
-fn work(inbox: &Receiver<Job>, jobs: &Sender<Job>, run: &(impl Fn(String) + Send + Clone + 'static)) {
-    let mut ready = false;
-    let mut visible = true;
+/// What the page last said about itself.
+struct Page {
+    ready: bool,
+    visible: bool,
+    connecting: bool,
+}
+
+/// Does the jobs in the order they were asked for, so that connecting and then disconnecting ends disconnected.
+fn hands(
+    jobs: &Sender<Job>,
+    run: &(impl Fn(String) + Send + Clone + 'static),
+    perform: impl Fn(Job) -> Result<()> + Send + 'static,
+) -> Sender<Job> {
+    let (asked, todo) = channel();
+    let (jobs, run) = (jobs.clone(), run.clone());
+    thread::spawn(move || {
+        for job in todo {
+            match catch_unwind(AssertUnwindSafe(|| perform(job))) {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => run(message(&format!("{error:#}"))),
+                Err(_) => run(message("That failed. Try it again")),
+            }
+            let _ = jobs.send(Job::Refresh);
+        }
+    });
+    asked
+}
+
+fn work(
+    inbox: &Receiver<Job>,
+    jobs: &Sender<Job>,
+    run: &(impl Fn(String) + Send + Clone + 'static),
+    page: &mut Page,
+) {
+    // Copying never waits for a slower job.
+    let [copies, changes] = [(); 2].map(|()| {
+        let page = run.clone();
+        hands(jobs, run, move |job| perform(job, &page))
+    });
+    let started_as = command_line().ok().and_then(|exe| stamp(&exe));
+    let mut told = false;
     let mut missed = false;
     let mut watch = Watch::default();
     let mut live = Live::default();
     let mut refreshed = Instant::now();
     let mut listed: Option<HashSet<String>> = None;
-    let mut card = Card::default();
+    let mut card = Card { on: page.connecting, ..Card::default() };
     match launcher() {
         // Asking the shell for its folders can take a moment.
         Ok(launcher) => {
@@ -87,7 +144,7 @@ fn work(inbox: &Receiver<Job>, jobs: &Sender<Job>, run: &(impl Fn(String) + Send
         .and_then(|dir| watch_registry(&dir, jobs.clone()))
         .inspect_err(|error| eprintln!("cannot watch the project list: {error:#}"));
     loop {
-        let poll = match (ready, visible) {
+        let poll = match (page.ready, page.visible) {
             (true, true) => Some(POLL),
             (true, false) if watch.uses_files() => Some(HIDDEN_POLL),
             _ => None,
@@ -106,20 +163,37 @@ fn work(inbox: &Receiver<Job>, jobs: &Sender<Job>, run: &(impl Fn(String) + Send
         };
         let mut force = false;
         match job {
-            None => force = refreshed.elapsed() >= FULL_REFRESH,
+            None => {
+                force = refreshed.elapsed() >= FULL_REFRESH;
+                if force && page.visible && !told && is_replaced(started_as.as_ref()) {
+                    told = true;
+                    run(message(UPDATED));
+                }
+            }
             Some(Job::Refresh) => force = true,
             Some(Job::Ready) => {
-                ready = true;
+                page.ready = true;
+                TOLD.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                if let Some(text) = old_copy() {
+                    run(message(&text));
+                }
                 live.shown.clear();
                 watch.changed();
                 listed = None;
                 live.follow(&watch.projects, jobs);
             }
             Some(Job::Visible(now)) => {
-                force = now && !visible;
-                visible = now;
+                force = now && !page.visible;
+                page.visible = now;
+                if force && is_replaced(started_as.as_ref()) {
+                    told = true;
+                    run(message(UPDATED));
+                }
             }
-            Some(Job::Connecting(on)) => card = Card { on, ..Card::default() },
+            Some(Job::Connecting(on)) => {
+                page.connecting = on;
+                card = Card { on, ..Card::default() };
+            }
             Some(Job::Linked) => card.installed = None,
             Some(Job::Files) => {}
             Some(Job::Watching(id, watcher)) => {
@@ -137,21 +211,16 @@ fn work(inbox: &Receiver<Job>, jobs: &Sender<Job>, run: &(impl Fn(String) + Send
                 force = true;
             }
             Some(other) => {
-                let (jobs, run) = (jobs.clone(), run.clone());
-                thread::spawn(move || {
-                    if let Err(error) = perform(other, &run) {
-                        run(message(&format!("{error:#}")));
-                    }
-                    let _ = jobs.send(Job::Refresh);
-                });
+                let is_copy = matches!(other, Job::Copy(..) | Job::CopyConnect(..) | Job::CopyBuild(_));
+                let _ = if is_copy { &copies } else { &changes }.send(other);
                 continue;
             }
         }
-        if !ready {
+        if !page.ready {
             continue;
         }
         force |= watch.read_inboxes();
-        if !visible {
+        if !page.visible {
             missed |= force;
             if watch.changed() {
                 missed = true;
@@ -159,7 +228,7 @@ fn work(inbox: &Receiver<Job>, jobs: &Sender<Job>, run: &(impl Fn(String) + Send
             }
             continue;
         }
-        if ready && card.changed() {
+        if card.changed() {
             run(connect());
         }
         force |= std::mem::take(&mut missed);
@@ -393,8 +462,54 @@ fn launcher() -> Result<PathBuf> {
     if let Some(ready) = READY.get().filter(|ready| agent::is_copy(ready)) {
         return Ok(ready.clone());
     }
-    let launcher = agent::install_launcher(&command_line()?)?;
+    let exe = command_line()?;
+    // An older copy of the app must not take the agents back to an older command.
+    let launcher = if newer().is_some() { agent::launcher()? } else { agent::install_launcher(&exe)? };
     Ok(READY.get_or_init(|| launcher).clone())
+}
+
+/// The version agents already use, when it is newer than this app. Looked up once: it runs the command.
+fn newer() -> Option<&'static str> {
+    static NEWER: OnceLock<Option<String>> = OnceLock::new();
+    let look = || {
+        let mut run = Command::new(agent::launcher().ok().filter(|launcher| launcher.is_file())?);
+        run.arg("--version").stdin(Stdio::null()).stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            std::os::windows::process::CommandExt::creation_flags(&mut run, CREATE_NO_WINDOW);
+        }
+        let said = String::from_utf8(run.output().ok()?.stdout).ok()?;
+        let theirs = said.trim().strip_prefix("memorie ")?;
+        (numbers(theirs)? > numbers(OWN)?).then(|| theirs.to_owned())
+    };
+    NEWER.get_or_init(look).as_deref()
+}
+
+const UPDATED: &str = "Memorie was updated. Quit it and open it again to use the new version";
+const OWN: &str = env!("CARGO_PKG_VERSION");
+
+/// `1.2.3` as numbers. Nothing for anything else, which cannot be compared.
+fn numbers(version: &str) -> Option<[u64; 3]> {
+    let parts: Vec<_> = version.split('.').map(|part| part.parse().ok()).collect::<Option<_>>()?;
+    parts.try_into().ok()
+}
+
+fn old_copy() -> Option<String> {
+    let theirs = newer()?;
+    Some(format!("This is an older copy, Memorie {OWN}. Your agents use {theirs}. Open the newer one"))
+}
+
+/// Tells one build of a file from another that took its place.
+fn stamp(exe: &Path) -> Option<(u64, SystemTime)> {
+    let found = fs::metadata(exe).ok()?;
+    Some((found.len(), found.modified().ok()?))
+}
+
+/// Whether the app on disk is no longer the one that is running.
+fn is_replaced(started_as: Option<&(u64, SystemTime)>) -> bool {
+    let now = command_line().ok().and_then(|exe| stamp(&exe));
+    matches!((started_as, now), (Some(before), Some(now)) if *before != now)
 }
 
 /// Asks for a look as soon as any process changes the list of projects.
@@ -421,9 +536,20 @@ fn command_line() -> Result<PathBuf> {
 
 pub fn update() -> String {
     match registry::list() {
-        Ok(projects) => format!("window.memorieUpdate?.({});", app::export(&projects)),
-        Err(error) => message(&format!("{error:#}")),
+        Ok(projects) => {
+            let (projects, problems) = app::read(&projects);
+            format!("window.memorieUpdate?.({projects});{}", unsaid(problems))
+        }
+        Err(error) => unsaid(vec![format!("{error:#}")]),
     }
+}
+
+/// Shows the problems that are new since the last look, each once. One that is solved can be told again.
+fn unsaid(problems: Vec<String>) -> String {
+    let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+    let new: Vec<_> = problems.iter().filter(|problem| !told.contains(problem)).cloned().collect();
+    *told = problems;
+    if new.is_empty() { String::new() } else { message(&new.join(". ")) }
 }
 
 fn connect() -> String {
@@ -450,6 +576,8 @@ struct Watch {
     projects: Vec<Project>,
     there: Vec<bool>,
     stores: HashMap<String, (Store, i64)>,
+    /// When the memories that could not be opened were last tried.
+    tried: Option<Instant>,
 }
 
 impl Watch {
@@ -460,19 +588,27 @@ impl Watch {
         let mut changed = modified != self.registry;
         if changed {
             self.registry = modified;
-            self.projects = registry::list().unwrap_or_default();
+            // A list that cannot be read now says nothing about the projects, so they stay.
+            match registry::list() {
+                Ok(projects) => self.projects = projects,
+                Err(error) => eprintln!("cannot read the project list: {error:#}"),
+            }
             self.stores.retain(|id, _| self.projects.iter().any(|project| project.id == *id));
         }
         let there: Vec<_> = self.projects.iter().map(|project| project.root.is_dir()).collect();
-        if changed || there != self.there {
-            changed = true;
+        changed |= there != self.there;
+        // Another process may only keep a memory busy for a while.
+        if changed || self.tried.is_some_and(|tried| tried.elapsed() >= RETRY) {
             self.there = there;
+            self.tried = None;
             for (project, there) in self.projects.iter().zip(&self.there) {
-                if *there
-                    && !self.stores.contains_key(&project.id)
-                    && let Ok(store) = Store::open(&project.root)
-                {
-                    self.stores.insert(project.id.clone(), (store, 0));
+                if *there && !self.stores.contains_key(&project.id) {
+                    match Store::open(&project.root) {
+                        Ok(store) => {
+                            self.stores.insert(project.id.clone(), (store, 0));
+                        }
+                        Err(_) => self.tried = Some(Instant::now()),
+                    }
                 }
             }
         }
@@ -542,6 +678,58 @@ mod tests {
         live.starting.extend(["a", "b", "c"].map(String::from));
         let looks: Vec<_> = ["a", "b", "c"].map(|id| live.started(id.into(), None)).into();
         assert_eq!(looks, [false, false, true]);
+    }
+
+    #[test]
+    fn versions_are_compared_as_numbers() {
+        assert!(numbers("0.1.10") > numbers("0.1.9") && numbers("1.0.0") > numbers("0.9.9"));
+        assert_eq!(numbers(OWN).map(|own| own.map(|n| n.to_string()).join(".")).as_deref(), Some(OWN));
+        for odd in ["", "1.2", "1.2.3.4", "1.2.x", "0.1.2-beta"] {
+            assert_eq!(numbers(odd), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_replaced_program_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("memorie");
+        fs::write(&exe, "one").unwrap();
+        let before = stamp(&exe);
+        assert!(before.is_some() && before == stamp(&exe));
+        fs::write(dir.path().join("new"), "three").unwrap();
+        fs::rename(dir.path().join("new"), &exe).unwrap();
+        assert!(stamp(&exe).is_some() && stamp(&exe) != before);
+    }
+
+    #[test]
+    fn a_problem_is_told_once_until_it_is_solved() {
+        let busy = || vec!["Cannot read the memory of shop: busy".to_owned()];
+        assert!(unsaid(busy()).contains("shop") && unsaid(busy()).is_empty());
+        assert!(unsaid(Vec::new()).is_empty());
+        assert!(unsaid(busy()).contains("shop"));
+    }
+
+    #[test]
+    fn jobs_are_done_in_order_and_a_failed_one_does_not_stop_the_rest() {
+        let ((jobs, inbox), (say, said)) = (channel(), channel());
+        let (did, done) = channel();
+        let asked = hands(&jobs, &move |script| say.send(script).unwrap(), move |job| {
+            let Job::Forget(id) = job else { unreachable!() };
+            did.send(id.clone()).unwrap();
+            ensure!(id != "wrong", "it went wrong");
+            assert!(id != "broken", "broken (expected)");
+            Ok(())
+        });
+        let ids = ["one", "wrong", "broken", "two"];
+        for id in ids {
+            asked.send(Job::Forget(id.into())).unwrap();
+        }
+        for id in ids {
+            assert!(matches!(inbox.recv_timeout(Duration::from_secs(10)), Ok(Job::Refresh)));
+            assert_eq!(done.recv().unwrap(), id);
+        }
+        assert!(said.recv().unwrap().contains("it went wrong"));
+        assert!(said.recv().unwrap().contains("That failed") && said.try_recv().is_err());
     }
 
     #[test]

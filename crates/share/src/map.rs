@@ -1,9 +1,11 @@
 //! The records of the shared map: how they are read, cleaned, merged and saved.
 
 use anyhow::{Context, Result, ensure};
+use crate::git::Git;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     env,
     path::Path,
@@ -125,13 +127,14 @@ impl Record {
             "purpose" => {
                 self.text = line(&self.text, atlas::MAX_PURPOSE);
                 let path = self.id.strip_prefix("file:").or_else(|| self.id.strip_prefix("folder:"));
-                if self.id != "project" && !path.is_some_and(is_inside) {
+                if self.id != "project" && !path.is_some_and(|path| is_inside(path) && !private.is_ignored(path)) {
                     return None;
                 }
                 !self.text.is_empty()
             }
             "relation" => {
-                let fits = is_inside(&self.from) && is_inside(&self.to) && self.from != self.to;
+                let is_open = |path: &str| is_inside(path) && !private.is_ignored(path);
+                let fits = is_open(&self.from) && is_open(&self.to) && self.from != self.to;
                 if !fits || !RELATION_KINDS.contains(&self.kind.as_str()) {
                     return None;
                 }
@@ -148,7 +151,7 @@ impl Record {
                 !self.steps.is_empty()
             }
             "note" => {
-                self.files.retain(|path| is_inside(path));
+                self.files.retain(|path| is_inside(path) && !private.is_ignored(path));
                 self.files.sort();
                 self.files.dedup();
                 self.files.truncate(MAX_FILES);
@@ -189,8 +192,11 @@ fn is_inside(path: &str) -> bool {
         && path.split('/').all(|part| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git"))
 }
 
-/// The folders of the person, which never leave this computer.
-pub struct Private(Vec<String>);
+/// What never leaves this computer: the folders of the person and the files the repository leaves out.
+pub struct Private {
+    places: Vec<String>,
+    ignored: BTreeSet<String>,
+}
 
 impl Private {
     pub fn new(root: &Path) -> Self {
@@ -200,7 +206,22 @@ impl Private {
             places.extend(home.iter().filter_map(|home| home.canonicalize().ok()));
             places.extend(home);
         }
-        Self(places.iter().map(|place| place.to_string_lossy().trim_end_matches('/').to_owned()).collect())
+        let places = places.iter().map(|place| place.to_string_lossy().trim_end_matches('/').to_owned()).collect();
+        Self { places, ignored: BTreeSet::new() }
+    }
+
+    /// The same, and which files of this memory Git is told to leave out.
+    pub fn of(store: &Store, git: &Git) -> Result<Self> {
+        let mut paths = BTreeSet::new();
+        paths.extend(store.all_purposes()?.into_iter().filter_map(|(new, _)| new.subject.split_once(':').map(|(_, path)| path.to_owned())));
+        paths.extend(store.all_relations()?.into_iter().flat_map(|(new, _)| [new.src, new.dst]));
+        paths.extend(store.all_notes()?.into_iter().flat_map(|(_, _, new, _)| new.files));
+        paths.retain(|path| is_inside(path));
+        Ok(Self { ignored: git.ignored(&paths)?, ..Self::new(&store.root) })
+    }
+
+    fn is_ignored(&self, path: &str) -> bool {
+        self.ignored.contains(path)
     }
 
     fn is_in(&self, text: &str) -> bool {
@@ -210,7 +231,7 @@ impl Private {
                 before.ends_with("://") || !before.ends_with(|letter: char| letter.is_alphanumeric() || "._-/".contains(letter))
             })
         };
-        self.0.iter().any(|place| text.contains(place))
+        self.places.iter().any(|place| text.contains(place))
             || text.contains(":\\Users\\")
             || starts_there("/Users/")
             || starts_there("/home/")
@@ -222,12 +243,14 @@ struct Local {
     records: Map,
     /// Notes whose file changed here. They are sent once, and that says nothing about the other copies.
     stale: Map,
+    /// Notes that were deleted or replaced here.
+    gone: Map,
     present: BTreeSet<String>,
     notes: BTreeMap<String, i64>,
 }
 
 fn local(store: &Store, private: &Private) -> Result<Local> {
-    let mut found = Local { records: Map::new(), stale: Map::new(), present: BTreeSet::new(), notes: BTreeMap::new() };
+    let mut found = Local { records: Map::new(), stale: Map::new(), gone: Map::new(), present: BTreeSet::new(), notes: BTreeMap::new() };
     let mut add = |record: Record| {
         found.present.insert(record.key());
         if let Some(record) = record.checked(private) {
@@ -261,6 +284,7 @@ fn local(store: &Store, private: &Private) -> Result<Local> {
         let Some(record) = record.checked(private) else { continue };
         let key = record.key();
         if status == "superseded" {
+            found.gone.insert(key, record.tombstone(updated));
             continue;
         }
         if status == "current" || !found.notes.contains_key(&key) {
@@ -273,23 +297,50 @@ fn local(store: &Store, private: &Private) -> Result<Local> {
             found.stale.insert(key, record);
         }
     }
+    let present = &found.present;
+    found.gone.retain(|key, _| !present.contains(key));
     Ok(found)
+}
+
+/// What was known after the last time.
+pub struct Before<'a> {
+    pub map: &'a Map,
+    pub held: &'a BTreeSet<String>,
+    pub own: &'a Map,
+    /// This computer has just joined, and what its memory says is not to be replaced.
+    pub joining: bool,
 }
 
 pub struct Merged {
     pub map: Map,
     /// The records this memory holds now. One of them that is missing later was deleted here.
     pub held: BTreeSet<String>,
+    /// What this memory says in its own way, as it was when it joined.
+    pub own: Map,
     pub taken: usize,
 }
 
 /// Joins this memory, the map of the last time and the one that has come, and saves here what is newer.
-pub fn merge(store: &Store, base: &Map, held: &BTreeSet<String>, remote: Map) -> Result<Merged> {
-    let private = Private::new(&store.root);
+pub fn merge(store: &Store, private: &Private, before: Before, remote: Map) -> Result<Merged> {
+    let Before { map: base, held, joining, .. } = before;
     store.atomic(|| {
-        let mine = local(store, &private)?;
+        let mine = local(store, private)?;
+        let said = |key: &str| [&mine.records, &mine.stale, &mine.gone].into_iter().find_map(|found| found.get(key));
+        let mut own = before.own.clone();
+        // One that was said again here is like any other from then on. Of a deleted note, that it was deleted remains.
+        own.retain(|key, old| match said(key) {
+            Some(record) if record.deleted => {
+                *old = record.clone();
+                true
+            }
+            Some(record) => record.says_the_same(old),
+            None => false,
+        });
         let mut map = base.clone();
         for (key, mut record) in mine.records.clone() {
+            if own.contains_key(&key) {
+                continue;
+            }
             if let Some(old) = base.get(&key) {
                 if old.says_the_same(&record) && !old.stale {
                     continue;
@@ -303,13 +354,21 @@ pub fn merge(store: &Store, base: &Map, held: &BTreeSet<String>, remote: Map) ->
                 map.insert(key.clone(), record.clone());
             }
         }
+        let is_new = mine.present.is_empty() && mine.gone.is_empty();
         // A memory that holds nothing was made again: its owner did not delete every record one by one.
-        for key in held.difference(&mine.present).filter(|_| !mine.present.is_empty()) {
+        for key in held.difference(&mine.present).filter(|_| !is_new) {
             if let Some(old) = base.get(key).filter(|old| !old.deleted) {
                 map.insert(key.clone(), old.tombstone(now().max(old.updated + 1)));
             }
         }
         for (key, record) in remote {
+            if !base.contains_key(&key)
+                && let Some(ours) = said(&key).filter(|ours| (joining || ours.deleted) && !ours.says_the_same(&record))
+            {
+                own.insert(key.clone(), ours.clone());
+                map.insert(key, record);
+                continue;
+            }
             let is_old = base.get(&key).is_some_and(|old| old.says_the_same(&record));
             match map.get_mut(&key) {
                 // Taking theirs, date included, keeps two clocks from answering each other for ever.
@@ -326,7 +385,11 @@ pub fn merge(store: &Store, base: &Map, held: &BTreeSet<String>, remote: Map) ->
         }
         let mut now_held = mine.present.clone();
         let mut taken = 0;
+        now_held.retain(|key| !own.contains_key(key));
         for (key, record) in &map {
+            if own.contains_key(key) {
+                continue;
+            }
             let same = match mine.records.get(key) {
                 Some(mine) => mine.says_the_same(record),
                 None => record.deleted && !mine.present.contains(key),
@@ -343,7 +406,7 @@ pub fn merge(store: &Store, base: &Map, held: &BTreeSet<String>, remote: Map) ->
                 now_held.insert(key.clone());
             }
         }
-        Ok(Merged { map, held: now_held, taken })
+        Ok(Merged { map, held: now_held, own, taken })
     })
 }
 
@@ -413,13 +476,31 @@ pub fn parse(bytes: &[u8], root: &Path) -> Result<Map> {
     Ok(map)
 }
 
-/// One record per line and always in the same order, so a change reads well in Git.
-pub fn print(map: &Map) -> Result<Vec<u8>> {
-    ensure!(map.len() <= MAX_RECORDS, "the map has more than {MAX_RECORDS} records, too many to share");
-    let lines = map.values().map(serde_json::to_string).collect::<Result<Vec<_>, _>>()?;
-    let text = format!("{{\n\"format\": {FORMAT},\n\"records\": [\n{}\n]\n}}\n", lines.join(",\n"));
-    ensure!(text.len() <= MAX_BYTES, "the map is larger than 5 MB, too large to share");
-    Ok(text.into_bytes())
+/// One record per line and always in the same order, so a change reads well in Git. Also says how many did not fit:
+/// the newest ones go first and deletions last, so every computer leaves out the same.
+pub fn print(map: &Map) -> Result<(Vec<u8>, usize)> {
+    const ENDS: usize = 100;
+    let mut lines = Vec::with_capacity(map.len());
+    for (at, record) in map.values().enumerate() {
+        lines.push((record.deleted, Reverse(record.updated), at, serde_json::to_string(record)?));
+    }
+    let total: usize = lines.iter().map(|line| line.3.len() + 2).sum();
+    let all = lines.len();
+    if all > MAX_RECORDS || total + ENDS > MAX_BYTES {
+        lines.sort();
+        lines.truncate(MAX_RECORDS);
+        let mut size = ENDS;
+        let fits = lines.iter().take_while(|line| {
+            size += line.3.len() + 2;
+            size <= MAX_BYTES
+        });
+        let count = fits.count();
+        lines.truncate(count);
+        lines.sort_by_key(|line| line.2);
+    }
+    let left = all - lines.len();
+    let lines: Vec<String> = lines.into_iter().map(|line| line.3).collect();
+    Ok((format!("{{\n\"format\": {FORMAT},\n\"records\": [\n{}\n]\n}}\n", lines.join(",\n")).into_bytes(), left))
 }
 
 /// Such as '4 purposes, 1 link, 2 notes'.
@@ -432,4 +513,41 @@ pub fn count(map: &Map) -> String {
         })
         .collect();
     if parts.is_empty() { "nothing yet".into() } else { parts.join(", ") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(at: usize, text: &str, deleted: bool) -> Record {
+        let updated = 1_700_000_000_000 + i64::try_from(at).unwrap();
+        let id = blake3::hash(format!("finding\n{text}").as_bytes()).to_hex()[..32].to_owned();
+        let note = Record { sort: "note".into(), id, kind: "finding".into(), text: text.into(), updated, ..Record::default() };
+        if deleted { note.tombstone(updated) } else { note }
+    }
+
+    fn map(records: impl Iterator<Item = Record>) -> Map {
+        records.map(|record| (record.key(), record)).collect()
+    }
+
+    #[test]
+    fn a_map_over_the_limit_keeps_the_newest_and_reads_back_the_same() {
+        let full = map((0..MAX_RECORDS + 10).map(|at| note(at, &format!("Fact {at}"), at % 4000 == 3999)));
+        let (bytes, left) = print(&full).unwrap();
+        assert_eq!(left, 10);
+        let back = parse(&bytes, Path::new("/nowhere/shop")).unwrap();
+        assert_eq!(back.len(), MAX_RECORDS);
+        // The five deletions go before any note does, and then the five oldest notes.
+        assert!(back.values().all(|record| !record.deleted));
+        assert!(!back.contains_key(&note(4, "Fact 4", false).key()) && back.contains_key(&note(5, "Fact 5", false).key()));
+        assert_eq!(print(&back).unwrap(), (bytes, 0));
+    }
+
+    #[test]
+    fn a_map_over_five_megabytes_still_fits() {
+        let long = "long ".repeat(390);
+        let (bytes, left) = print(&map((0..4000).map(|at| note(at, &format!("{at} {long}"), false)))).unwrap();
+        assert!(bytes.len() <= MAX_BYTES && left > 0);
+        assert_eq!(parse(&bytes, Path::new("/nowhere/shop")).unwrap().len(), 4000 - left);
+    }
 }

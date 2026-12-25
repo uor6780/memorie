@@ -128,6 +128,183 @@ fn undo_refuses_to_overwrite_later_changes() {
     assert_eq!(store.note(old).unwrap().unwrap().status, "stale");
 }
 
+#[test]
+fn notes_that_only_look_alike_stay_apart() {
+    for (one, two) in [
+        ("Retry 3 times every 5 seconds", "Retry 5 times every 3 seconds"),
+        ("Build the core with C++", "Build the core with C#"),
+        ("The sync reads files, not folders", "The sync does not read files, folders"),
+        ("Dates were stored in UTC", "Dates are stored in UTC"),
+        ("The limit applies when x < 5", "The limit applies when x > 5"),
+        ("Call /api/user first", "Call /api/users first"),
+        ("Accept a token and a cookie", "Accept a token or a cookie"),
+    ] {
+        let (_dir, store) = project();
+        add(&store, "finding", one, &[]);
+        add(&store, "finding", two, &[]);
+        assert!(run(&store, RunOpts::default()).unwrap().changes.is_empty(), "{one}");
+    }
+}
+
+#[test]
+fn a_merge_keeps_the_reason_and_the_evidence() {
+    let (_dir, store) = project();
+    let note = |text: &str, why: Option<&str>, evidence: Option<&str>| {
+        let note = NewNote {
+            kind: "decision".into(),
+            text: text.into(),
+            why: why.map(str::to_owned),
+            evidence: evidence.map(str::to_owned),
+            author: "claude".into(),
+            ..NewNote::default()
+        };
+        store.add_note(&note).unwrap()
+    };
+    note("Orders use Postgres", Some("Two workers write at once"), Some("db.rs:3"));
+    note("The orders use Postgres", Some("Backups are simple"), None);
+    let new = note("The orders use Postgres.", None, None);
+    let before = store.notes(None).unwrap();
+    let report = run(&store, RunOpts::default()).unwrap();
+    let kept = store.note(new).unwrap().unwrap();
+    assert_eq!(kept.why.as_deref(), Some("Backups are simple; Two workers write at once"));
+    assert_eq!(kept.evidence.as_deref(), Some("db.rs:3"));
+    undo(&store, report.run_id).unwrap();
+    assert_eq!(store.notes(None).unwrap(), before);
+}
+
+#[test]
+fn links_to_files_that_are_away_survive_a_run_and_its_undo() {
+    let (_dir, store) = project();
+    file(&store, "a.rs", "1", "x");
+    file(&store, "b.rs", "2", "y");
+    file(&store, "c.rs", "3", "z");
+    let old = add(&store, "decision", "Dates are stored in UTC", &["c.rs"]);
+    let new = add(&store, "decision", "The dates are stored in UTC.", &["a.rs", "b.rs"]);
+    let before = store.notes(None).unwrap();
+    let away = |path: &str| {
+        fs::remove_file(store.root.join(path)).unwrap();
+        store.file_gone(path).unwrap();
+    };
+    let back = |path: &str, hash: &str| {
+        file(&store, path, hash, "x");
+        store.file_back(path, hash).unwrap();
+    };
+    away("a.rs");
+    let report = run(&store, RunOpts::default()).unwrap();
+    assert_eq!(report.changes.len(), 1);
+    back("a.rs", "1");
+    let paths = |id: i64| -> Vec<String> {
+        store.note(id).unwrap().unwrap().files.into_iter().map(|file| file.path).collect()
+    };
+    assert_eq!(paths(new), ["a.rs", "b.rs", "c.rs"]);
+
+    for path in ["a.rs", "b.rs", "c.rs"] {
+        away(path);
+    }
+    undo(&store, report.run_id).unwrap();
+    for (path, hash) in [("a.rs", "1"), ("b.rs", "2"), ("c.rs", "3")] {
+        back(path, hash);
+    }
+    assert_eq!(store.notes(None).unwrap(), before);
+    assert_eq!(paths(old), ["c.rs"]);
+}
+
+#[test]
+fn undo_follows_a_file_that_moved() {
+    let (_dir, store) = project();
+    file(&store, "a.rs", "1", "x");
+    add(&store, "finding", "Dates are stored in UTC", &["a.rs"]);
+    let new = add(&store, "finding", "The dates are stored in UTC.", &[]);
+    let report = run(&store, RunOpts::default()).unwrap();
+    fs::remove_file(store.root.join("a.rs")).unwrap();
+    file(&store, "b.rs", "1", "x");
+    store.file_moved("a.rs", "b.rs").unwrap();
+    assert_eq!(store.note(new).unwrap().unwrap().files[0].path, "b.rs");
+    undo(&store, report.run_id).unwrap();
+    assert!(store.note(new).unwrap().unwrap().files.is_empty());
+}
+
+#[test]
+fn undo_names_the_later_run_to_undo_first() {
+    let (_dir, store) = project();
+    add(&store, "finding", "Dates are stored in UTC", &[]);
+    let kept = add(&store, "finding", "The dates are stored in UTC.", &[]);
+    store.conn.execute("UPDATE notes SET keywords = 'time' WHERE id != ?1", [kept]).unwrap();
+    let first = run(&store, RunOpts::default()).unwrap();
+    let last = add(&store, "finding", "The dates are stored in UTC!", &[]);
+    let second = run(&store, RunOpts::default()).unwrap();
+    assert_eq!(store.note(last).unwrap().unwrap().keywords, ["time"]);
+    undo(&store, second.run_id).unwrap();
+    undo(&store, first.run_id).unwrap();
+    assert!(undo(&store, first.run_id).unwrap_err().to_string().contains("already undone"));
+
+    let first = run(&store, RunOpts::default()).unwrap();
+    store.note_set_status(kept, "current").unwrap();
+    add(&store, "finding", "Our dates are stored in UTC.", &[]);
+    let second = run(&store, RunOpts::default()).unwrap();
+    let error = undo(&store, first.run_id).unwrap_err().to_string();
+    assert!(error.contains(&format!("run {}", second.run_id)), "{error}");
+    undo(&store, second.run_id).unwrap();
+    undo(&store, first.run_id).unwrap();
+}
+
+#[test]
+fn an_unmounted_project_makes_no_note_old() {
+    let (_dir, store) = project();
+    add(&store, "decision", "Colours come from the theme table", &["theme.rs"]);
+    fs::remove_dir_all(&store.root).unwrap();
+    assert!(findings(&store).unwrap().is_empty());
+    assert!(run(&store, RunOpts::default()).unwrap().changes.is_empty());
+    fs::create_dir(&store.root).unwrap();
+    assert!(run(&store, RunOpts::default()).unwrap().changes.is_empty());
+}
+
+#[test]
+fn tidying_leaves_nothing_that_cannot_be_finished() {
+    let (_dir, store) = project();
+    fs::write(store.root.join("other.rs"), "x").unwrap();
+    let id = add(&store, "decision", "Colours come from the theme table", &["gone.rs"]);
+    let found = findings(&store).unwrap();
+    assert!(found[0].title.contains(&format!("note:{id}")), "{found:?}");
+    assert!(found[0].detail.contains(&format!("\"Replaces note:{id}:\"")), "{found:?}");
+    run(&store, RunOpts::default()).unwrap();
+    assert!(findings(&store).unwrap().is_empty());
+}
+
+#[test]
+fn copies_are_told_once_each() {
+    let (_dir, store) = project();
+    let text: String = (0..60).map(|n| format!("step{n} explains deploy part{n} ")).collect();
+    for name in ["a.md", "b.md", "c.md", "d.md"] {
+        file(&store, name, "same", &text);
+    }
+    for end in ["", "!", "?", "."] {
+        add(&store, "finding", &format!("Dates are stored as UTC milliseconds{end}"), &[]);
+    }
+    let kinds = kinds(&store);
+    assert_eq!(kinds.iter().filter(|kind| *kind == "duplicate_document").count(), 3);
+    assert_eq!(kinds.iter().filter(|kind| *kind == "duplicate_notes").count(), 3);
+}
+
+#[test]
+fn errors_of_files_that_are_not_here_and_failed_attempts_are_no_findings() {
+    let (_dir, store) = project();
+    file(&store, "a.rs", "1", "x");
+    for name in ["one", "two"] {
+        let error = NewError {
+            fingerprint: name.into(),
+            message: format!("cannot find {name}"),
+            path: Some("elsewhere/b.rs".into()),
+            line: Some(1),
+            command: "cargo test".into(),
+        };
+        store.record_error(&error).unwrap();
+    }
+    add(&store, "failed_attempt", "Lowering the cache time does not fix stale prices", &["a.rs"]);
+    add(&store, "finding", "Lowering the CDN cache time fixes stale prices", &["a.rs"]);
+    assert!(findings(&store).unwrap().is_empty(), "{:?}", findings(&store));
+}
+
 #[cfg(unix)]
 fn fake(dir: &Path, script: &str) -> Claude {
     use std::os::unix::fs::PermissionsExt;

@@ -275,7 +275,7 @@
     var keys = Object.keys(window.MEMORIE_ICONS || {}), nodes = [], edges = [], names = [];
     hubs.forEach(function (h, i) {
       h.q = [h.x, h.y, i ? (i % 2 ? .75 : -.75) * (.6 + r() * .6) : .4]; h.kind = i ? 1 : 2; h.bad = 0; h.cell = 0;
-      h.s = i ? 25 * small / unit : 26 / unit; h.w = i ? h.s * .6 : h.s * ((project.name || '').length * .15 + .4); h.top = h.low = h.s / 2;
+      h.s = i ? 25 * small / unit : 26 / unit; h.w = i ? h.s * .6 : h.s * sign(project.name).width / 256; h.top = h.low = h.s / 2;
       if (i && named) {
         h.label = h.name.length > 20 ? h.name.slice(0, 19) + '\u2026' : h.name;
         h.w = Math.max(h.w, h.label.length * 3.3 / unit); h.low += LABEL / unit;
@@ -297,7 +297,7 @@
         f.cell = Math.max(0, keys.indexOf(window.memorieIcon ? window.memorieIcon(f.path) : '')); nodes.push(f);
       });
     });
-    /* nothing may cover a logo or a name, nor leave the card: push apart whatever overlaps */
+    /* nothing may cover a logo or a name, nor leave the card: push apart whatever overlaps. */
     function settle(turns) {
       for (n = 0; n < turns; n++) {
         for (i = 0; i < nodes.length; i++) for (j = 0; j < i; j++) {
@@ -319,6 +319,20 @@
       a.q[0] *= Math.min(pull, a.q[0] < 0 ? W / side4[0] : W / side4[1]); a.q[1] *= Math.min(pull, a.q[1] < 0 ? H / side4[2] : H / side4[3]);
     });
     settle(120);
+    /* a node with no room left where it is moves to the nearest free place, on the other side of the name if need be.
+       A file that fits nowhere is left out, unless it has errors: the whole project is one click away */
+    function clash(a, x, y) {
+      return nodes.some(function (b) { return b !== a && a.w + b.w + 6 / unit > Math.abs(x - b.q[0]) && (a.top + a.low + b.top + b.low) / 2 + 5 / unit > Math.abs(y - b.q[1] + (a.top - a.low - b.top + b.low) / 2); });
+    }
+    nodes.slice(1).reverse().forEach(function (a) {
+      if (!clash(a, a.q[0], a.q[1])) return;
+      var best = null, far = 1e9, sx = (W - a.w) / 20, sy = (2 * H - a.top - a.low) / 24;
+      for (i = 0; i <= 40; i++) for (j = 0; j <= 24; j++) {
+        var x = a.w - W + i * sx, y = a.low - H + j * sy, d = Math.hypot(x - a.q[0], y - a.q[1]);
+        if (d < far && !clash(a, x, y)) { far = d; best = [x, y]; }
+      }
+      if (best) { a.q[0] = best[0]; a.q[1] = best[1]; } else if (a.hub && !a.bad) { nodes.splice(nodes.indexOf(a), 1); a.q = null; }
+    });
     /* depth must not carry anything over the edge either */
     nodes.forEach(function (a) { a.q[2] -= a.q[1] * .08; var k = (dist - a.q[2]) / dist; a.q[0] *= k; a.q[1] = (a.q[1] + lift) * k; });
     hubs.forEach(function (h) { if (h.up) edges.push([h.up, h, 2.2 / unit, 0, .1]); });
@@ -370,12 +384,12 @@
 
   function ago(m) {
     if (m < 1) return 'just now';
-    if (m < 60) return Math.round(m) + ' min ago';
-    if (m < 1440) return Math.round(m / 60) + ' h ago';
-    var d = Math.round(m / 1440);
+    if (Math.round(m) < 60) return Math.round(m) + ' min ago';
+    if (Math.round(m / 60) < 24) return Math.round(m / 60) + ' h ago';
+    var d = Math.round(m / 1440), n = Math.round(d / 30), y = Math.round(d / 365);
     if (d < 30) return d === 1 ? 'yesterday' : d + ' days ago';
-    d = Math.round(d / 30);
-    return d === 1 ? 'a month ago' : d + ' months ago';
+    if (n < 12) return n === 1 ? 'a month ago' : n + ' months ago';
+    return y < 2 ? 'a year ago' : y + ' years ago';
   }
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -425,11 +439,35 @@
       im.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="104" height="104" viewBox="' + set[k].box + '">' + (dark ? set[k].dark || set[k].light : set[k].light) + '</svg>');
     });
   }
+  /* the project's name as its root shows it: a long one is cut, so the sign fits in the card. The caption has the rest */
+  var SIGN = '600 66px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif', pen = null;
+  function sign(name) {
+    if (!pen) { pen = document.createElement('canvas').getContext('2d'); pen.font = SIGN; }
+    var text = String(name || ''), wide = pen.measureText(text).width, all = Array.from(text), n = all.length;
+    if (wide > 570) n = Math.min(n, 80);
+    while (wide > 570 && n > 1) { text = all.slice(0, --n).join('').trimEnd() + '\u2026'; wide = pen.measureText(text).width; }
+    return { text: text, width: Math.ceil(wide) + 72 };
+  }
   function title(name) {
-    var c = document.createElement('canvas'), g = c.getContext('2d'), font = '600 66px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
-    g.font = font; c.width = Math.min(1100, Math.ceil(g.measureText(name).width) + 72); c.height = 128;
-    g.font = font; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(name, c.width / 2, 67, c.width - 60);
+    var c = document.createElement('canvas'), g = c.getContext('2d'), s = sign(name);
+    c.width = s.width; c.height = 128;
+    g.font = SIGN; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(s.text, c.width / 2, 67);
     return c;
+  }
+  /* what search compares: no capitals and no accents, whichever way the name on disk spells them */
+  function plain(s) { return String(s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(); }
+  /* projects of the same name are told apart by the folder they are in, with as much of it as that takes */
+  function places(projects) {
+    var up = {}, out = {};
+    (window.MEMORIE || []).forEach(function (p) { up[p.id] = String(p.root || '').split(/[\\/]/).filter(Boolean).slice(0, -1); });
+    projects.forEach(function (p) {
+      var mine = up[p.id] || [], twins = projects.filter(function (o) { return o !== p && o.name === p.name; }), n = 1;
+      function end(l) { return l.slice(-n).join('/'); }
+      if (!twins.length || !mine.length) return;
+      while (n < mine.length && twins.some(function (o) { return end(up[o.id] || []) === end(mine); })) n++;
+      out[p.id] = end(mine);
+    });
+    return out;
   }
 
   /* contexts that are done wait here with their programs: news, and coming back to a page, take one up again */
@@ -451,7 +489,7 @@
   }
 
   var resting = 40; /* the light goes on from where the last view left it */
-  var greeted = false, left = { time: -1e9 }, counted = null, savings = {};
+  var broken = false, greeted = false, left = { time: -1e9 }, counted = null, savings = {};
   /* tokens saved in every project, not only in those listed now; an estimate that already has its cost taken off */
   function total(projects) {
     projects.forEach(function (p) { savings[p.id] = p.saved; });
@@ -473,25 +511,36 @@
     return { box: box, go: function () { if (!turn) return; box.offsetWidth; wheels.forEach(function (w) { w[0].style.transform = 'translateY(' + -w[1] * 10 + '%)'; }); } };
   }
 
+  /* a graphics driver that cannot run the drawings must not take Home with it: it is shown without them */
   function mount(host, projects, opts) {
-    var root = el('div', 'home-cards'), col = el('div', 'hc-col'), grid = el('ul', 'hc-grid'), had = take('home'), canvas = had ? had.canvas : el('canvas', 'hc-canvas'), pane = host.parentElement || host;
+    try { return open(host, projects, opts); } catch (e) {
+      if (broken) throw e;
+      console.warn('Home is shown without its drawings:', e); broken = true; host.textContent = '';
+      return open(host, projects, opts);
+    }
+  }
+  function open(host, projects, opts) {
+    var root = el('div', 'home-cards'), col = el('div', 'hc-col'), grid = el('ul', 'hc-grid'), had = broken ? null : take('home'), canvas = had ? had.canvas : el('canvas', 'hc-canvas'), pane = host.parentElement || host;
     var calm = matchMedia('(prefers-reduced-motion: reduce)'), first = !greeted && !calm.matches; greeted = true;
     canvas.setAttribute('aria-hidden', 'true'); opts = opts || {};
     var user = typeof window.MEMORIE_USER === 'string' ? window.MEMORIE_USER.trim() : '', hello = el('h1', 'hc-hello', user ? 'Welcome ' + user : 'Welcome');
-    var field = el('label', 'hc-find'), input = el('input'), none = el('p', 'hc-none', 'No projects found'), stat = tally(total(projects), first);
+    var field = el('label', 'hc-find'), input = el('input'), none = el('p', 'hc-none', 'No projects found'), stat = tally(total(projects), first), count = el('p', 'hc-read'), where = places(projects);
     field.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="m10.6 10.6 3.4 3.4"/></svg>';
     input.type = 'text'; input.placeholder = 'Search projects'; input.spellcheck = false; input.autocomplete = 'off'; input.setAttribute('aria-label', 'Search projects by name');
-    field.append(input); none.hidden = true; none.setAttribute('role', 'status');
+    field.append(input); none.hidden = true; none.setAttribute('aria-hidden', 'true'); count.setAttribute('role', 'status');
     var cards = projects.map(function (p) {
-      var li = el('li'), a = el('a', 'hc-card'), view = el('div', 'hc-view'), foot = el('div', 'hc-foot'), side = el('span', 'hc-side'), when = p.used ? p.used.minutes : p.when;
+      var li = el('li'), a = el('a', 'hc-card'), view = el('div', 'hc-view'), foot = el('div', 'hc-foot'), side = el('span', 'hc-side'), name = el('span', 'hc-name', p.name), src = (window.MEMORIE || []).find(function (s) { return s.id === p.id; }), when = p.used ? p.used.minutes : p.when;
       a.href = p.href || '#';
-      foot.append(el('span', 'hc-name', p.name), side, el('span', 'hc-when', isFinite(when) && when !== null ? ago(when) : ''));
-      if (p.errors > 0) side.append(el('span', 'hc-err', p.errors + (p.errors === 1 ? ' error' : ' errors')));
-      if (p.size) side.append(el('span', 'hc-size', p.size));
+      foot.append(name); if (where[p.id]) foot.append(el('span', 'hc-place', where[p.id]));
+      foot.append(side, el('span', 'hc-when', isFinite(when) && when !== null ? ago(when) : ''));
+      if (src && src.missing) side.append(el('span', 'hc-gone', 'Folder not found'));
+      else if (p.errors > 0) side.append(el('span', 'hc-err', p.errors + (p.errors === 1 ? ' error' : ' errors')));
+      if (p.size && !(src && src.missing)) side.append(el('span', 'hc-size', p.size));
+      a.addEventListener('pointerenter', function () { a.title = name.scrollWidth > name.clientWidth ? p.name : ''; });
       a.append(view, foot); li.append(a); grid.append(li);
       return { p: p, li: li, a: a, view: view, kind: family(p.id), mx: 0, my: 0, yaw: 0, pitch: 0, near: 0, dx: 0, dy: 0, vy: 0, vp: 0, vn: 0, ty: 0, tp: 0, tn: 0 };
     });
-    col.append(hello, field, stat.box, none, grid); root.append(canvas, col); host.append(root);
+    col.append(hello, field, count, stat.box, none, grid); root.append(canvas, col); host.append(root);
 
     var W = 0, H = 0, long = 0, FOOT = 54;
     /* gives every card its place; true when the area has changed */
@@ -518,14 +567,15 @@
     function shift(c) { c.li.style.transform = c.dx || c.dy ? 'translate(' + c.dx.toFixed(2) + 'px,' + c.dy.toFixed(2) + 'px)' : ''; }
     function found() { return cards.filter(function (c) { return !c.li.hidden; }); }
     function filter() {
-      var t = input.value.trim().toLowerCase();
-      cards.forEach(function (c) { c.li.hidden = !c.p.name.toLowerCase().includes(t); });
-      none.hidden = !!found().length || !cards.length; place(!calm.matches && !!gl);
+      var t = plain(input.value).split(/\s+/), n;
+      cards.forEach(function (c) { var name = plain(c.p.name); c.li.hidden = !t.every(function (w) { return name.includes(w); }); });
+      n = found().length; none.hidden = !!n || !cards.length;
+      count.textContent = !input.value.trim() ? '' : !n ? 'No projects found' : n === 1 ? '1 project found' : n + ' projects found'; place(!calm.matches && !!gl);
     }
     input.addEventListener('input', function () { filter(); if (gl) now(); });
     input.addEventListener('keydown', function (e) {
       if (e.isComposing) return;
-      if (e.key === 'Enter') { var f = found()[0]; if (f) f.a.click(); }
+      if (e.key === 'Enter' && input.value.trim()) { var f = found()[0]; if (f) f.a.click(); }
       if (e.key === 'Escape' && input.value) { input.value = ''; filter(); if (gl) now(); e.stopPropagation(); }
       if (e.key === '/') e.stopPropagation();
     });
@@ -538,7 +588,7 @@
     /* a scroll bar that takes room has just made the area narrower */
     arrange();
 
-    gl = had ? had.gl : canvas.getContext('webgl2', { antialias: false, depth: false, alpha: true, premultipliedAlpha: true, powerPreference: 'low-power' });
+    gl = broken ? null : had ? had.gl : canvas.getContext('webgl2', { antialias: false, depth: false, alpha: true, premultipliedAlpha: true, powerPreference: 'low-power' });
     if (!gl) {
       canvas.remove(); root.classList.add('flat');
       var queue = cards.slice(), turn = setTimeout(function flat() {
@@ -775,8 +825,8 @@
       on(c.a, 'blur', function () { c.tn = 0; });
     });
     on(pane, 'scroll', function () { var t = pane.scrollTop; if (t < from && from > 0 || t + H > from + tall) dirty = true; now(); }, { passive: true });
-    on(canvas, 'webglcontextlost', function (e) { e.preventDefault(); cancelAnimationFrame(raf); raf = 0; });
-    on(canvas, 'webglcontextrestored', function () { atlas = {}; prog = null; build(); theme(); now(); run(); });
+    on(canvas, 'webglcontextlost', function (e) { e.preventDefault(); cancelAnimationFrame(raf); raf = 0; root.classList.add('flat'); });
+    on(canvas, 'webglcontextrestored', function () { root.classList.remove('flat'); atlas = {}; prog = null; build(); theme(); now(); run(); });
     on(document, 'memorierest', function () { if (window.MemorieRest.still && !document.hidden) finish(); run(); }); on(calm, 'change', function () { finish(); run(); });
     on(input, 'focus', function () { if (calm.matches) run(); }); on(input, 'blur', function () { if (calm.matches) run(); });
     on(root, 'pointermove', function (e) { var b = root.getBoundingClientRect(); ptr[0] = e.clientX - b.left; ptr[1] = e.clientY - b.top; want = 1; });
@@ -791,12 +841,13 @@
     var mo = new MutationObserver(function () { theme(); if (!raf) now(); });
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
 
-    build(); theme(); draw(); run(); if (!raf) finish(); stat.go();
+    function stop() { dead = true; cancelAnimationFrame(raf); clearTimeout(late); off.forEach(function (f) { f(); }); ro.disconnect(); io.disconnect(); mo.disconnect(); }
+    try { build(); theme(); draw(); } catch (e) { stop(); release(gl); throw e; }
+    run(); if (!raf) finish(); stat.go();
 
     return function () {
       if (dead) return;
-      keep(); dead = true; resting = clock; cancelAnimationFrame(raf); clearTimeout(late);
-      off.forEach(function (f) { f(); }); ro.disconnect(); io.disconnect(); mo.disconnect();
+      keep(); resting = clock; stop();
       root.remove(); if (gl.isContextLost()) return;
       cards.forEach(function (c) { unload(c); if (c.title) gl.deleteTexture(c.title); c.title = null; }); if (letters) gl.deleteTexture(letters.t);
       /* logos still on their way are asked for again by the next one */
@@ -832,7 +883,8 @@
     on(canvas, 'webglcontextlost', function (e) { e.preventDefault(); }); on(canvas, 'webglcontextrestored', function () { P = null; build(); run(); });
     var mo = new MutationObserver(theme), ro = new ResizeObserver(size), io = new IntersectionObserver(function (e) { shown = e[e.length - 1].isIntersecting; run(); });
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
-    build(); dark = isDark(host); ro.observe(host); io.observe(canvas);
+    try { build(); } catch (e) { console.warn('The light is not shown:', e); off.forEach(function (f) { f(); }); canvas.remove(); release(gl); return { setNodes: function () {}, destroy: function () {} }; }
+    dark = isDark(host); ro.observe(host); io.observe(canvas);
     return {
       setNodes: function (list) { nodes = list.slice().sort(function (a, b) { return (b.r || 0) - (a.r || 0); }).slice(0, 12); if (!raf) run(); },
       destroy: function () { if (dead) return; dead = true; cancelAnimationFrame(raf); off.forEach(function (f) { f(); }); ro.disconnect(); io.disconnect(); mo.disconnect(); canvas.remove(); park('air', { canvas: canvas, gl: gl, P: P }); }

@@ -1,6 +1,7 @@
 //! What an agent may ask for in one call.
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de::{DeserializeOwned, Error}};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -26,7 +27,7 @@ pub struct Request {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(from = "SearchForm")]
+#[serde(try_from = "Value")]
 pub struct Search {
     pub pattern: String,
     /// A file, a folder or a glob.
@@ -34,13 +35,6 @@ pub struct Search {
     pub context: usize,
     pub literal: bool,
     pub max: Option<usize>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum SearchForm {
-    Pattern(String),
-    Full(FullSearch),
 }
 
 #[derive(Deserialize)]
@@ -55,31 +49,26 @@ struct FullSearch {
     max: Option<usize>,
 }
 
-impl From<SearchForm> for Search {
-    fn from(form: SearchForm) -> Self {
-        match form {
-            SearchForm::Pattern(pattern) => {
-                Self { pattern, path: None, context: 0, literal: false, max: None }
-            }
-            SearchForm::Full(FullSearch { pattern, path, context, literal, max }) => {
-                Self { pattern, path, context, literal, max }
-            }
+impl TryFrom<Value> for Search {
+    type Error = String;
+
+    // Tried one by one, because an untagged enum does not say what is wrong.
+    fn try_from(form: Value) -> Result<Self, String> {
+        if let Value::String(pattern) = form {
+            return Ok(Self { pattern, path: None, context: 0, literal: false, max: None });
         }
+        let FullSearch { pattern, path, context, literal, max } =
+            FullSearch::deserialize(form).map_err(|error| format!("a search takes a pattern or {{pattern, path, context}}: {error}"))?;
+        Ok(Self { pattern, path, context, literal, max })
     }
 }
 
 /// Agents often send a single item without its list.
-fn one_or_many<'de, D: Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<Vec<T>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Form<T> {
-        Many(Vec<T>),
-        One(T),
-        Nothing(()),
-    }
-    Ok(match Form::deserialize(from)? {
-        Form::Many(items) => items,
-        Form::One(item) => vec![item],
-        Form::Nothing(()) => Vec::new(),
-    })
+fn one_or_many<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<Vec<T>, D::Error> {
+    let items = match Value::deserialize(from)? {
+        Value::Null => Vec::new(),
+        Value::Array(items) => items,
+        item => vec![item],
+    };
+    items.into_iter().map(|item| T::deserialize(item).map_err(D::Error::custom)).collect()
 }

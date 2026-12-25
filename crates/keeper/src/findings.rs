@@ -3,7 +3,9 @@ use anyhow::Result;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    fs,
     hash::{DefaultHasher, Hash, Hasher},
+    path::Path,
 };
 use store::{Note, Store};
 
@@ -38,19 +40,31 @@ pub fn findings(store: &Store) -> Result<Vec<Finding>> {
     let mut found = duplicate_documents(store)?;
     let (conflicts, duplicates): (Vec<_>, Vec<_>) =
         note_pairs(&notes).into_iter().partition(|pair| pair.conflict);
+    let mut told = Groups::default();
     for pair in conflicts.into_iter().chain(duplicates) {
-        let (kind, title) = if pair.conflict {
-            ("conflicting_notes", "Two notes may contradict each other")
+        let (newer, older) = (by_id[&pair.newer], by_id[&pair.older]);
+        if !pair.conflict && !told.join(pair.newer, pair.older) {
+            continue;
+        }
+        let (kind, says) = if pair.conflict {
+            ("conflicting_notes", "may contradict each other")
         } else {
-            ("duplicate_notes", "Two notes say nearly the same")
+            ("duplicate_notes", "say nearly the same")
+        };
+        let sure = newer.kind == older.kind
+            && Meaning::of(&newer.text).same_as(&Meaning::of(&older.text));
+        let next = if sure {
+            "`memorie keeper --run` merges them."
+        } else {
+            "Mark the one that is wrong or repeated as old in Memorie, or run `memorie keeper --run --agent claude`."
         };
         found.push(Finding {
             kind: kind.into(),
-            title: title.into(),
+            title: format!("{} and {} {says}", note_ref(pair.newer), note_ref(pair.older)),
             detail: format!(
-                "{} / {}",
-                shorten(&by_id[&pair.newer].text, 160),
-                shorten(&by_id[&pair.older].text, 160)
+                "{} / {} {next}",
+                closed(&shorten(&newer.text, 160)),
+                closed(&shorten(&older.text, 160))
             ),
             refs: vec![note_ref(pair.newer), note_ref(pair.older)],
         });
@@ -58,6 +72,41 @@ pub fn findings(store: &Store) -> Result<Vec<Finding>> {
     found.extend(related_errors(store)?);
     found.extend(stale_notes(store, &notes)?);
     Ok(found)
+}
+
+/// Things already reported as alike, so that five copies make four findings and not ten.
+struct Groups<T>(HashMap<T, T>);
+
+impl<T> Default for Groups<T> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<T: Copy + Eq + Hash> Groups<T> {
+    fn first(&self, mut item: T) -> T {
+        while let Some(next) = self.0.get(&item) {
+            item = *next;
+        }
+        item
+    }
+
+    /// Returns false when both were in the same group already.
+    fn join(&mut self, left: T, right: T) -> bool {
+        let (left, right) = (self.first(left), self.first(right));
+        if left != right {
+            self.0.insert(right, left);
+        }
+        left != right
+    }
+}
+
+fn closed(text: &str) -> String {
+    if text.ends_with(['.', '!', '?', '\u{2026}']) {
+        text.to_owned()
+    } else {
+        format!("{text}.")
+    }
 }
 
 pub(crate) fn note_ref(id: i64) -> String {
@@ -83,8 +132,11 @@ pub(crate) fn note_pairs(notes: &[Note]) -> Vec<Pair> {
                 .iter()
                 .any(|file| older.files.iter().any(|other| other.path == file.path));
             let opposed = left.may_oppose(right);
-            let todo = newer.kind == "todo" || older.kind == "todo";
-            if (opposed && same_file && !todo) || (!opposed && alike >= SAME_NOTE) {
+            // A task, or a failed attempt next to what worked, contradicts nothing.
+            let apart = newer.kind == "todo"
+                || older.kind == "todo"
+                || (newer.kind == "failed_attempt") != (older.kind == "failed_attempt");
+            if (opposed && same_file && !apart) || (!opposed && alike >= SAME_NOTE) {
                 pairs.push(Pair {
                     newer: newer.id,
                     older: older.id,
@@ -100,7 +152,7 @@ pub(crate) fn note_pairs(notes: &[Note]) -> Vec<Pair> {
 pub(crate) fn outdated_files(store: &Store, note: &Note) -> Result<(Vec<String>, Vec<String>)> {
     let (mut gone, mut changed) = (Vec::new(), Vec::new());
     for file in &note.files {
-        if !store.root.join(&file.path).exists() {
+        if is_missing(&store.root, &file.path) {
             gone.push(file.path.clone());
         } else if note.kind == "finding"
             && let Some(row) = store.file(&file.path)?
@@ -114,23 +166,32 @@ pub(crate) fn outdated_files(store: &Store, note: &Note) -> Result<(Vec<String>,
     Ok((gone, changed))
 }
 
+/// A folder that is absent or empty may be a disk that is not mounted, so it says nothing of its files.
+fn is_missing(root: &Path, path: &str) -> bool {
+    matches!(root.join(path).try_exists(), Ok(false))
+        && fs::read_dir(root).is_ok_and(|mut entries| entries.next().is_some())
+}
+
 fn stale_notes(store: &Store, current: &[Note]) -> Result<Vec<Finding>> {
     let mut found = Vec::new();
     for note in store.notes(Some("stale"))?.iter().chain(current) {
         let (gone, changed) = outdated_files(store, note)?;
-        let title = if !gone.is_empty() {
-            format!("A note points to a missing file: {}", gone.join(", "))
-        } else if !changed.is_empty() {
-            format!("A note is older than the file it describes: {}", changed.join(", "))
-        } else if note.status == "stale" {
-            "A note is marked as out of date".to_owned()
+        let id = note_ref(note.id);
+        let title = if !changed.is_empty() {
+            format!("{id} is older than the file it describes: {}", changed.join(", "))
+        } else if !gone.is_empty() && note.status == "current" {
+            format!("{id} points to a missing file: {}", gone.join(", "))
         } else {
+            // Already marked as old, and there is nothing to check it against.
             continue;
         };
         found.push(Finding {
             kind: "stale_note".into(),
             title,
-            detail: shorten(&note.text, 200),
+            detail: format!(
+                "{} Check it, then save what is true now with `memorie learn`, in a note that starts with \"Replaces {id}:\".",
+                closed(&shorten(&note.text, 200))
+            ),
             refs: std::iter::once(note_ref(note.id))
                 .chain(gone)
                 .chain(changed)
@@ -143,7 +204,8 @@ fn stale_notes(store: &Store, current: &[Note]) -> Result<Vec<Finding>> {
 fn related_errors(store: &Store) -> Result<Vec<Finding>> {
     let mut by_path: BTreeMap<String, Vec<_>> = BTreeMap::new();
     for error in store.open_errors()? {
-        if let Some(path) = error.path.clone() {
+        // An error of another project can end up here, and nobody could fix it from this one.
+        if let Some(path) = error.path.clone().filter(|path| !is_missing(&store.root, path)) {
             by_path.entry(path).or_default().push(error);
         }
     }
@@ -201,31 +263,40 @@ fn duplicate_documents(store: &Store) -> Result<Vec<Finding>> {
             }
         }
     }
-    let mut found: Vec<(f64, Finding)> = candidates
+    let mut found: Vec<(f64, usize, usize)> = candidates
         .into_iter()
         .filter_map(|(left, right)| {
-            let ((a, left), (b, right)) = (&documents[left], &documents[right]);
+            let ((a, one), (b, two)) = (&documents[left], &documents[right]);
             let score = if !a.hash.is_empty() && a.hash == b.hash {
                 1.0
-            } else if left.len() < MIN_SKETCH || right.len() < MIN_SKETCH {
+            } else if one.len() < MIN_SKETCH || two.len() < MIN_SKETCH {
                 return None;
             } else {
-                overlap(left, right)
+                // Only a sample is compared, so different files are never called identical.
+                overlap(one, two).min(0.99)
             };
-            (score >= SAME_DOCUMENT).then(|| {
-                let title = format!("{} and {} overlap", a.path, b.path);
-                let detail = if score == 1.0 {
-                    "They have the same text.".to_owned()
-                } else {
-                    format!("About {:.0}% of their text is the same.", score * 100.0)
-                };
-                let refs = vec![a.path.clone(), b.path.clone()];
-                (score, Finding { kind: "duplicate_document".into(), title, detail, refs })
-            })
+            (score >= SAME_DOCUMENT).then_some((score, left, right))
         })
         .collect();
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
-    Ok(found.into_iter().map(|(_, finding)| finding).collect())
+    let mut told = Groups::default();
+    found.retain(|(_, left, right)| told.join(*left, *right));
+    Ok(found
+        .into_iter()
+        .map(|(score, left, right)| {
+            let (a, b) = (&documents[left].0.path, &documents[right].0.path);
+            Finding {
+                kind: "duplicate_document".into(),
+                title: format!("{a} and {b} overlap"),
+                detail: if score == 1.0 {
+                    "They have the same text.".to_owned()
+                } else {
+                    format!("About {:.0}% of their text is the same.", score * 100.0)
+                },
+                refs: vec![a.clone(), b.clone()],
+            }
+        })
+        .collect())
 }
 
 /// The smallest hashes of every run of four words: a fixed-size sample that two texts can compare.

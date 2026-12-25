@@ -159,8 +159,10 @@ fn existing(path: &Path) -> PathBuf {
 pub fn holds_secrets(path: &str) -> bool {
     const EXTENSIONS: &[&str] = &[
         "pem", "key", "p12", "pfx", "jks", "keystore", "ppk", "env", "asc", "gpg", "kdbx", "tfvars",
+        "tfstate",
     ];
-    const NAMES: &[&str] = &[".npmrc", ".pypirc", ".netrc", ".pgpass", ".htpasswd", ".git-credentials"];
+    const NAMES: &[&str] = &[".npmrc", ".pypirc", ".netrc", ".pgpass", ".htpasswd", ".git-credentials", ".envrc", ".dockercfg", "kubeconfig"];
+    const SETTINGS: &[&str] = &["yaml", "yml", "json", "toml", "ini", "properties", "txt"];
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_lowercase();
     let (stem, extension) = name.rsplit_once('.').unwrap_or((&name, ""));
     let example = ["example", "sample", "template"].contains(&extension);
@@ -172,6 +174,8 @@ pub fn holds_secrets(path: &str) -> bool {
             || name.starts_with("service-account")
             || name.starts_with("service_account")
             || stem == "secrets"
+            || name.starts_with("secrets.") && SETTINGS.contains(&extension)
+            || name.contains(".tfstate.")
             || name == "secrets"
             || name.starts_with("id_") && matches!(extension, "" | "txt" | "bak" | "old"))
 }

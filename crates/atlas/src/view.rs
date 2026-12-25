@@ -3,6 +3,7 @@
 use crate::{
     Gap, SMALL_PROJECT,
     batch::{one_line, restore_search},
+    brief::{is_chain, is_personal, same_command},
     project::{Project, parents},
 };
 use anyhow::{Result, bail};
@@ -24,6 +25,8 @@ const SETTINGS_WEIGHT: i64 = 10;
 const PLAIN_FILES: usize = 24;
 /// Room kept for the line that says how much was left out.
 const REST: usize = 28;
+/// A line cut shorter than this says nothing.
+const MIN_LINE: usize = 60;
 
 struct Section {
     title: String,
@@ -81,7 +84,7 @@ pub fn overview(store: &Store, max_chars: usize) -> Result<String> {
     let files = key_files(&project);
     let flows = store.flows()?;
     let gaps = gaps(&project);
-    let old = gaps.iter().filter(|gap| gap.may_be_old).map(|gap| gap.subject.clone()).collect();
+    let old = gaps.iter().filter(|gap| gap.may_be_old).map(|gap| gap.subject.trim_start_matches("file:").to_owned()).collect();
     let mut per_folder: HashMap<&str, usize> = HashMap::new();
     let missing = gaps
         .iter()
@@ -100,10 +103,11 @@ pub fn overview(store: &Store, max_chars: usize) -> Result<String> {
         Section::new("RUN AND CHECK", 8, commands(store)?),
         Section::new("FOLDERS", 20, folders),
         Section::new("KEY FILES (~ first words of the file, not a description)", 30, files),
-        Section::new("FLOWS", 14, flows.iter().map(flow_text).collect()),
+        Section::new("FLOWS", 14, flows.iter().map(|flow| flow_text(&project, flow)).collect()),
         Section::new("DECISIONS", 16, notes_of(store, "decision")?),
-        Section::new("OPEN ERRORS", 8, errors(store, |_| true)?),
+        Section::new("OPEN ERRORS", 8, errors(store, &project, |_| true)?),
         Section::new("KNOWN DEAD ENDS", 5, notes_of(store, "failed_attempt")?),
+        Section::new("TO DO", 4, notes_of(store, "todo")?),
         Section::new("MISSING (not described yet)", 9, missing),
         Section::new("MAY BE OLD (changed since described)", 5, old),
     ];
@@ -238,8 +242,7 @@ fn zoom_flow(project: &Project, flow: &Flow, max: usize) -> String {
         .iter()
         .enumerate()
         .map(|(index, step)| {
-            let gone = !project.files.contains_key(&step.path) && !project.folders.contains_key(&step.path);
-            format!("{}. {}: {}{}", index + 1, step.path, clean(&step.does), if gone { " [no longer exists]" } else { "" })
+            format!("{}. {}: {}", index + 1, place(project, &step.path), clean(&step.does))
         })
         .collect();
     let mut seen: Vec<&str> = Vec::new();
@@ -298,17 +301,19 @@ fn zoom_file(store: &Store, project: &Project, flows: &[Flow], path: &str, max: 
         )?
         .query_map([path], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // A part with no name of its own is called like the file.
+    let name = path.rsplit('/').next().unwrap_or(path);
     let outline = outline
         .into_iter()
-        .filter(|(_, title)| !title.trim().is_empty() && title != path)
+        .filter(|(_, title)| !title.trim().is_empty() && title != path && title != name)
         .map(|(line, title)| format!("{line}: {}", clean(&title)))
         .collect();
     let sections = vec![
         Section::new("USES", 20, linked(true)),
         Section::new("USED BY", 20, linked(false)),
-        Section::new("FLOWS", 10, flows_through(flows, |step| step == path)),
+        Section::new("FLOWS", 10, flows_through(project, flows, |step| step == path)),
         Section::new("NOTES", 20, store.notes_for_path(path)?.iter().filter(|note| note.status != "superseded").map(note_line).collect()),
-        Section::new("OPEN ERRORS", 10, errors(store, |error| error == path)?),
+        Section::new("OPEN ERRORS", 10, errors(store, project, |error| error == path)?),
         Section::new("OUTLINE (line: part)", 20, outline),
     ];
     Ok(fit(&head, sections, "", max))
@@ -363,7 +368,7 @@ fn zoom_folder(store: &Store, project: &Project, flows: &[Flow], path: &str, max
     let mut outside: Vec<_> = outside.into_iter().collect();
     outside.sort_by_key(|((from, other), count)| (Reverse(*count), Reverse(*from), *other));
     links.extend(outside.into_iter().map(|((from, other), count)| {
-        format!("{} {other} ({count} links)", if from { "uses" } else { "used by" })
+        format!("{} {other} ({count} link{})", if from { "uses" } else { "used by" }, if count == 1 { "" } else { "s" })
     }));
     let notes = store
         .notes(Some("current"))?
@@ -375,9 +380,9 @@ fn zoom_folder(store: &Store, project: &Project, flows: &[Flow], path: &str, max
         Section::new("FOLDERS", 15, folders),
         Section::new("FILES (~ first words of the file, not a description)", 45, files),
         Section::new("CONNECTIONS", 15, links),
-        Section::new("FLOWS", 10, flows_through(flows, inside)),
+        Section::new("FLOWS", 10, flows_through(project, flows, inside)),
         Section::new("NOTES", 15, notes),
-        Section::new("OPEN ERRORS", 5, errors(store, inside)?),
+        Section::new("OPEN ERRORS", 5, errors(store, project, inside)?),
     ];
     Ok(fit(&head, sections, "", max))
 }
@@ -465,20 +470,26 @@ fn is_code(summary: &str) -> bool {
         )
 }
 
-fn flow_line(flow: &Flow) -> String {
-    let mut steps: Vec<&str> = flow.steps.iter().map(|step| step.path.as_str()).collect();
+/// A path in a flow, which may have been deleted or moved since somebody wrote it.
+fn place(project: &Project, path: &str) -> String {
+    let exists = project.files.contains_key(path) || project.folders.contains_key(path);
+    format!("{path}{}", if exists { "" } else { " [no longer exists]" })
+}
+
+fn flow_line(project: &Project, flow: &Flow) -> String {
+    let mut steps: Vec<String> = flow.steps.iter().map(|step| place(project, &step.path)).collect();
     steps.dedup();
     format!("{}: {}", clean(&flow.name), steps.join(" -> "))
 }
 
-fn flow_with_steps(flow: &Flow) -> String {
+fn flow_with_steps(project: &Project, flow: &Flow) -> String {
     let steps: Vec<String> =
-        flow.steps.iter().map(|step| format!("{} ({})", step.path, clean(&step.does))).collect();
+        flow.steps.iter().map(|step| format!("{} ({})", place(project, &step.path), clean(&step.does))).collect();
     format!("{}: {}", clean(&flow.name), steps.join(" -> "))
 }
 
-fn flows_through(flows: &[Flow], passes: impl Fn(&str) -> bool) -> Vec<String> {
-    flows.iter().filter(|flow| flow.steps.iter().any(|step| passes(&step.path))).map(flow_line).collect()
+fn flows_through(project: &Project, flows: &[Flow], passes: impl Fn(&str) -> bool) -> Vec<String> {
+    flows.iter().filter(|flow| flow.steps.iter().any(|step| passes(&step.path))).map(|flow| flow_line(project, flow)).collect()
 }
 
 fn notes_of(store: &Store, kind: &str) -> Result<Vec<String>> {
@@ -495,18 +506,25 @@ fn note_line(note: &Note) -> String {
     format!("note:{}{kind}{old}: {}{why}", note.id, clean(&note.text))
 }
 
-fn errors(store: &Store, concerns: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+/// Open errors about files that are here: a command run in another folder leaves some about files that are not.
+fn errors(store: &Store, project: &Project, concerns: impl Fn(&str) -> bool) -> Result<Vec<String>> {
     Ok(store
         .open_errors()?
         .iter()
         .filter(|error| concerns(error.path.as_deref().unwrap_or_default()))
+        .filter(|error| error.path.as_deref().is_none_or(|path| project.files.contains_key(path) || store.root.join(path).exists()))
         .map(|error| {
             let place = match (&error.path, error.line) {
                 (Some(path), Some(line)) => format!("{path}:{line}: "),
                 (Some(path), None) => format!("{path}: "),
                 _ => String::new(),
             };
-            format!("error:{}: {place}{} (from: {})", error.id, clean(&error.message), clean(&error.command))
+            // The map can be written to a file of the project, where nobody's folders should be.
+            let from = match is_personal(&error.command) {
+                true => String::new(),
+                false => format!(" (from: {})", clean(&error.command)),
+            };
+            format!("error:{}: {place}{}{from}", error.id, clean(&error.message))
         })
         .collect())
 }
@@ -522,7 +540,7 @@ fn commands(store: &Store) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<_>>()?;
     let mut lines: Vec<String> = ran
         .iter()
-        .filter(|command| digest::is_check(command) && command.chars().count() <= 120)
+        .filter(|command| digest::is_check(command) && command.chars().count() <= 120 && !is_chain(command) && !is_personal(command))
         .take(3)
         .map(|command| format!("{} (passed before)", clean(&digest::redact(command))))
         .collect();
@@ -567,7 +585,29 @@ fn commands(store: &Store) -> Result<Vec<String>> {
             lines.push(format!("make {}", targets.join(" | ")));
         }
     }
-    Ok(lines)
+    // One line for each command, however it was typed, with what its script does.
+    const PASSED: &str = " (passed before)";
+    let mut known: HashMap<String, usize> = HashMap::new();
+    let mut merged: Vec<String> = Vec::new();
+    for line in lines {
+        let (command, script) = match line.strip_suffix(PASSED) {
+            Some(command) => (command, None),
+            None => line.split_once(": ").map_or((line.as_str(), None), |(command, script)| (command, Some(script))),
+        };
+        let key = same_command(command);
+        match known.get(&key) {
+            Some(&at) => {
+                if let (Some(script), Some(command)) = (script, merged[at].strip_suffix(PASSED)) {
+                    merged[at] = format!("{command}: {script}{PASSED}");
+                }
+            }
+            None => {
+                known.insert(key, merged.len());
+                merged.push(line);
+            }
+        }
+    }
+    Ok(merged)
 }
 
 /// One line that cannot close the wrapper it is given in.
@@ -592,6 +632,15 @@ fn fit(head: &str, sections: Vec<Section>, foot: &str, max: usize) -> String {
         + sections.iter().map(|section| length(&section.title) + 1 + REST).sum::<usize>();
     let space = max.saturating_sub(fixed);
     let shares: usize = sections.iter().map(|section| section.share).sum::<usize>().max(1);
+    let mut sections = sections;
+    // A first line too long for its section is cut, so that no section is only a title and a number.
+    for section in &mut sections {
+        let own = (space * section.share / shares).saturating_sub(1);
+        let first = &mut section.lines[0];
+        if first.chars().count() > own && own >= MIN_LINE {
+            *first = first.chars().take(own - 3).chain("...".chars()).collect();
+        }
+    }
     let mut taken = vec![0; sections.len()];
     let mut left = space;
     for section_limit in [true, false] {

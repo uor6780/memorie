@@ -1,7 +1,7 @@
 /* A headless shell and a small static server, shared by the tools and the checks. CHROME names the shell; no window is opened. */
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {gzipSync} from 'node:zlib';
 import {extname, join, normalize} from 'node:path';
@@ -9,12 +9,14 @@ import {extname, join, normalize} from 'node:path';
 const TYPES = {html:'text/html; charset=utf-8', js:'text/javascript; charset=utf-8', css:'text/css; charset=utf-8', svg:'image/svg+xml', png:'image/png', jpg:'image/jpeg', avif:'image/avif', webp:'image/webp'};
 export const wait = ms => new Promise(r => setTimeout(r, ms));
 
-/* Serves `root` under a subpath, compressed as GitHub Pages does. `extra` replaces files by name. */
+/* Serves `root` under a subpath, compressed as the real server does. `extra` replaces files by name. A published folder gets
+   the headers it asks for everywhere, except the one that would turn this plain local address into https. */
 export async function serve(root, extra = {}) {
+  const asked = existsSync(join(root, '_headers')) ? Object.fromEntries(readFileSync(join(root, '_headers'), 'utf8').split(/\n(?=\/)/)[0].split('\n').slice(1).filter(l => /^  [\w-]+: /.test(l) && !/^  Strict-Transport/.test(l)).map(l => { const i = l.indexOf(':'); return [l.slice(2,i), l.slice(i+2).replace('; upgrade-insecure-requests','')]; })) : {};
   const server = createServer((q, r) => {
     let p = normalize(decodeURIComponent(new URL(q.url, 'http://x').pathname)).replace(/^\/memorie\//, '').replace(/^\//, '') || 'index.html';
     try { const type = extname(p).slice(1), text = /html|js|css|svg/.test(type), body = extra[p] ? Buffer.from(extra[p]()) : readFileSync(join(root, p)), out = text ? gzipSync(body, {level:6}) : body;
-      r.writeHead(200, {'content-type':TYPES[type] || 'application/octet-stream', 'content-length':out.length, 'cache-control':'no-store', ...(text ? {'content-encoding':'gzip'} : {})}).end(out);
+      r.writeHead(200, {'content-type':TYPES[type] || 'application/octet-stream', 'content-length':out.length, 'cache-control':'no-store', ...asked, ...(text ? {'content-encoding':'gzip'} : {})}).end(out);
     } catch { r.writeHead(404).end(); }
   }).listen(0, '127.0.0.1');
   await new Promise(r => server.once('listening', r));

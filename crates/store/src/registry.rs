@@ -1,6 +1,6 @@
 //! The list of projects opened with Memorie, shared by the app and the command line.
 
-use crate::{now, paths};
+use crate::{now, paths, place};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -22,13 +22,13 @@ pub struct Project {
 
 /// Opened projects, most recent first.
 pub fn list() -> Result<Vec<Project>> {
-    let mut projects: Vec<Project> = read(&paths::data_dir()?.join("registry.json"))?;
+    let mut projects: Vec<Project> = read_sound("registry.json")?;
     projects.sort_by_key(|project| std::cmp::Reverse(project.last_opened));
     Ok(projects)
 }
 
 /// The project a folder belongs to: the nearest one, from this folder up, that has `.git` or is
-/// already in the list. Never the home folder or a system one.
+/// already in the list, also under the path it had before it was moved. Never the home folder or a system one.
 pub fn project_above(folder: &Path) -> Option<PathBuf> {
     let root = paths::find_root(folder);
     if root.join(".git").exists() && !paths::is_off_limits(&root) {
@@ -39,12 +39,19 @@ pub fn project_above(folder: &Path) -> Option<PathBuf> {
     folder
         .ancestors()
         .find(|dir| known.iter().any(|project| project.root == **dir) && !paths::is_off_limits(dir))
+        .or_else(|| {
+            let is_one_missing = known.iter().any(|project| !project.root.exists());
+            folder
+                .ancestors()
+                .filter(|_| is_one_missing)
+                .find(|dir| !paths::is_off_limits(dir) && place::has_memory(dir))
+        })
         .map(Path::to_path_buf)
 }
 
 /// Whether the person asked to forget the project at `root`.
 pub fn is_ignored(root: &Path) -> Result<bool> {
-    let ignored: Vec<String> = read(&paths::data_dir()?.join(IGNORED))?;
+    let ignored: Vec<String> = read_sound(IGNORED)?;
     Ok(!ignored.is_empty() && ignored.contains(&paths::project_id(root)))
 }
 
@@ -111,7 +118,19 @@ fn read<T: DeserializeOwned>(file: &Path) -> Result<Vec<T>> {
     }
 }
 
-fn update(change: impl FnOnce(&mut Vec<Project>, &mut Vec<String>)) -> Result<()> {
+/// Reads a list; a damaged one is repaired first, so it cannot keep every project out.
+fn read_sound<T: DeserializeOwned>(name: &str) -> Result<Vec<T>> {
+    let file = paths::data_dir()?.join(name);
+    match read(&file) {
+        Err(error) if error.is::<serde_json::Error>() => {
+            update(|_, _| {})?;
+            read(&file)
+        }
+        list => list,
+    }
+}
+
+pub(crate) fn update(change: impl FnOnce(&mut Vec<Project>, &mut Vec<String>)) -> Result<()> {
     let dir = paths::data_dir()?;
     paths::private_dir(&dir)?;
     let lock = paths::private_file(
@@ -127,12 +146,16 @@ fn update(change: impl FnOnce(&mut Vec<Project>, &mut Vec<String>)) -> Result<()
         Err(error) if error.is::<serde_json::Error>() => {
             fs::rename(&file, dir.join("registry.damaged.json"))
                 .context("cannot set the damaged project list aside")?;
-            Vec::new()
+            place::known(&dir).into_iter().filter_map(|root| project_at(&root).ok()).collect()
         }
         Err(error) => return Err(error),
     };
     let mut ignored: Vec<String> = match read(&dir.join(IGNORED)) {
-        Err(error) if error.is::<serde_json::Error>() => Vec::new(),
+        Err(error) if error.is::<serde_json::Error>() => {
+            fs::rename(dir.join(IGNORED), dir.join("ignored.damaged.json"))
+                .context("cannot set the damaged list of forgotten projects aside")?;
+            Vec::new()
+        }
         ignored => ignored?,
     };
     let before = ignored.clone();
@@ -145,7 +168,6 @@ fn update(change: impl FnOnce(&mut Vec<Project>, &mut Vec<String>)) -> Result<()
 }
 
 fn save(dir: &Path, name: &str, list: &impl Serialize) -> Result<()> {
-
     let draft = dir.join(format!("{name}.tmp"));
     let mut out = paths::private_file(
         fs::OpenOptions::new().create(true).truncate(true).write(true),

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds target/Memorie.app with both binaries inside.
+# Builds target/bundle.noindex/Memorie.app with both binaries inside.
+# Spotlight skips folders that end in .noindex, so a search for Memorie finds only the installed app.
 # Usage: scripts/bundle-macos.sh [debug|release]
 # MEMORIE_SIGN_IDENTITY names a Developer ID certificate to sign with; without it the signature is ad hoc.
 # MEMORIE_TARGETS names the Rust targets to join in one app, such as "aarch64-apple-darwin x86_64-apple-darwin".
@@ -8,7 +9,7 @@ set -eu
 profile="${1:-release}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 target="${CARGO_TARGET_DIR:-$root/target}"
-bundle="$target/Memorie.app"
+bundle="$target/bundle.noindex/Memorie.app"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)"
 targets="${MEMORIE_TARGETS:-}"
 # The page needs the light-dark() colours of the web view in macOS 14.5.
@@ -91,6 +92,10 @@ else
   codesign --force --deep --sign - "$work/Memorie.app"
 fi
 
+mkdir -p "${bundle%/*}"
 rm -rf "$bundle"
 mv "$work/Memorie.app" "$bundle"
+if [ -d "$target/Memorie.app" ]; then
+  echo "An earlier build is still in $target/Memorie.app, where Spotlight finds it; delete it." >&2
+fi
 echo "$bundle"

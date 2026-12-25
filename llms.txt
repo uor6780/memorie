@@ -2,13 +2,13 @@
 
 > Memorie keeps one memory per project, shared by coding agents, on the user's computer. It is a command, an MCP server, hooks and a macOS app, written in Rust, under the Mozilla Public License 2.0.
 
-It stores prompts, replies, edits, command output, errors and notes in a local SQLite database. The program itself opens no network connections. If a project's map is shared (`memorie share`) or a shared one is loaded (`memorie share --get`), it runs the user's `git` to fetch and push the branch `memorie-map`, which holds purposes, links, flows and notes; in a public repository they are public. Text it adds to a chat reaches that agent's provider. It is an early version for macOS 14.5 or later, not signed with an Apple Developer ID and not independently audited.
+It keeps nobody's data: there is no account, server or telemetry, each person runs and controls their own copy, and updates are installed only by the user. It stores prompts, replies, edits, command output, errors and notes in a local SQLite database. The program itself opens no network connections. If a project's map is shared (`memorie share`) or a shared one is loaded (`memorie share --get`), it runs the user's `git` to fetch and push the branch `memorie-map`, which holds purposes, links, flows and notes; in a public repository they are public. Text it adds to a chat reaches that agent's provider. It is an early version for macOS 14.5 or later, without an Apple Developer ID signature.
 
 Install the app, without changing any agent's settings:
 
     curl -fsSL https://getmemorie.pages.dev/install.sh | sh
 
-Connect Claude Code. This changes its user settings, adds hooks and skills, and replaces the `general-purpose` subagent with one that has the same tools, skills and connectors:
+Connect Claude Code. This changes its user settings, adds hooks and skills, replaces the `general-purpose` subagent with one that has the same tools, skills and connectors, and adds a light one, `memorie-light`, that Claude may choose:
 
     /Applications/Memorie.app/Contents/MacOS/memorie install claude
 
@@ -31,5 +31,5 @@ Uninstall. The stored memory stays until its folder is deleted:
 
 ## Optional
 
-- [Results](docs/evaluation.md): token measurements, good and bad, most of them of versions up to 0.1.2, whose subagents had fewer tools
+- [Results](docs/evaluation.md): token measurements, good and bad, most of them of versions up to 0.1.2
 - [Third-party software](docs/THIRD_PARTY.md): dependencies and licences

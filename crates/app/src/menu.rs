@@ -2,6 +2,18 @@
 
 use anyhow::Result;
 use muda::{Menu, PredefinedMenuItem as Item, Submenu};
+use objc2::rc::Retained;
+use objc2_app_kit::NSWindow;
+use objc2_foundation::NSString;
+use tao::{platform::macos::WindowExtMacOS, window::Window};
+
+/// Opens the window where and as large as it was left. macOS keeps it inside a screen that is there now.
+pub fn remember_place(window: &Window) {
+    // SAFETY: tao keeps this window alive for as long as `window`, and this is the main thread.
+    if let Some(window) = unsafe { Retained::retain(window.ns_window().cast::<NSWindow>()) } {
+        window.setFrameAutosaveName(&NSString::from_str("Memorie"));
+    }
+}
 
 pub fn install() -> Result<Menu> {
     let menu = Menu::with_items(&[

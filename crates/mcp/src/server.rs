@@ -44,6 +44,8 @@ pub struct Server {
     outgoing: Vec<Value>,
     /// Taken from the client's own name; signs its notes.
     author: String,
+    /// The message that started the conversation, for a program that has to go on with it.
+    hello: Option<Value>,
 }
 
 impl Server {
@@ -70,7 +72,12 @@ impl Server {
             waiting: Vec::new(),
             outgoing: Vec::new(),
             author: "agent".into(),
+            hello: None,
         }
+    }
+
+    pub fn hello(&self) -> Option<&Value> {
+        self.hello.as_ref()
     }
 
     /// How long to wait for more input before calling [`Self::stop_waiting`].
@@ -151,6 +158,11 @@ impl Server {
         }
         // A batch may come without its wrapper, and there 'project' is a description.
         let is_bare_batch = name == "memory_learn" && arguments.get("batch").is_none();
+        // Left out in silence, it would send the call to another project.
+        if !is_bare_batch && !matches!(arguments["project"], Value::Null | Value::String(_)) {
+            return tools::exists(name)
+                .then(|| Err(anyhow::anyhow!("'project' must be text: the absolute path of the project's root folder")));
+        }
         let named = arguments["project"]
             .as_str()
             .map(str::trim)
@@ -225,6 +237,9 @@ impl Server {
             self.notice(method, &message["params"]);
             return None;
         };
+        if method == "initialize" {
+            self.hello = Some(message.clone());
+        }
         Some(match self.call(method, &message["params"]) {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
             Err((code, reason)) => failure(id, code, &reason),
@@ -276,10 +291,18 @@ impl Server {
                     Err(error) => {
                         let text = format!("{error:#}");
                         // The rest are mistakes in the request, and the agent is told about them.
-                        if error.chain().any(|cause| cause.is::<rusqlite::Error>()) {
-                            agent::faults::notice(name, &text);
+                        let cause = error.chain().find_map(|cause| cause.downcast_ref::<rusqlite::Error>());
+                        match cause.and_then(rusqlite::Error::sqlite_error_code) {
+                            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                                ("another program is writing to this memory; nothing was changed, so repeat the call".into(), true)
+                            }
+                            _ => {
+                                if cause.is_some() {
+                                    agent::faults::notice(name, &text);
+                                }
+                                (tools::brief(&text), true)
+                            }
                         }
-                        (text, true)
                     }
                 };
                 Ok(json!({
@@ -308,5 +331,5 @@ impl Server {
 }
 
 fn failure(id: Value, code: i64, message: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": tools::brief(message) } })
 }

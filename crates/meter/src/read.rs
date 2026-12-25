@@ -15,10 +15,12 @@ use serde_json::Value;
 /// Characters counted for one image, about 1,500 tokens.
 const IMAGE_CHARS: usize = 6_000;
 
-/// The first sentence of the agent Memorie installs, as Claude Code notes it in the
-/// transcript. Until 0.1.2 that agent was light: it had few tools. The name says nothing: it takes that of a built-in.
+/// The first sentence of the light agent Memorie installs, as Claude Code notes it in the
+/// transcript. The name is not enough: until 0.1.2 it was that of a built-in.
 pub const LIGHT_MARK: &str = "You work on one delegated task for the agent that called you.";
-/// How a light agent asked to be started again with every tool.
+/// The first sentence of Memorie's own `general-purpose`, which has every tool.
+pub const WHOLE_MARK: &str = "You do one delegated task, with every tool of the session.";
+/// How a light agent asks for one with every tool.
 pub const HANDED_BACK: &str = "NEEDS_FULL_AGENT:";
 /// Beginnings of the texts Memorie's hooks add to a chat.
 const OWN_TEXTS: [&str; 3] = ["<memorie>", "Memorie: ", "Each turn resends the whole conversation"];
@@ -77,6 +79,8 @@ pub struct Session {
     pub summaries: Vec<usize>,
     /// It began with the instructions of Memorie's light agent.
     pub light: bool,
+    /// It began with those of Memorie's agent that has every tool, like the built-in one it replaces.
+    pub whole: bool,
     /// It stopped for lack of a tool, so an agent with all of them did it again.
     pub handed_back: bool,
     /// Ids of the calls that started other agents.
@@ -302,6 +306,7 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
                 // One that began with the usual start and was resumed as light did not start smaller.
                 let begins = !out.calls.iter().any(|call| call.context() > 0.0);
                 out.light |= begins && holds(&line.attachment["systemPrompt"], LIGHT_MARK);
+                out.whole |= begins && holds(&line.attachment["systemPrompt"], WHOLE_MARK);
             }
         }
         if line.kind == "api-request-shape" {

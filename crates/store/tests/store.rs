@@ -37,6 +37,10 @@ fn notes_are_saved_once_and_searchable() {
     };
     let id = store.add_note(&note).unwrap();
     assert_eq!(store.add_note(&note).unwrap(), id);
+    for why in ["they are small", "another reason"] {
+        assert_eq!(store.add_note(&NewNote { why: Some(why.into()), ..note.clone() }).unwrap(), id);
+        assert_eq!(store.note(id).unwrap().unwrap().why.as_deref(), Some("they are small"));
+    }
     let notes = store.notes_for_path("src/invoiceTable.ts").unwrap();
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].keywords, ["billing"]);
@@ -196,10 +200,11 @@ fn files_made_for_secrets_leave_no_content() {
             .unwrap();
         store.event(id).unwrap().unwrap().body
     };
-    for path in [".env", "api/.env.local", "prod.tfvars", "certs/server.PEM", "id_rsa", "secrets.yaml"] {
+    for path in [".env", "api/.env.local", "prod.tfvars", "certs/server.PEM", "id_rsa", "secrets.yaml", "secrets.prod.yaml", ".envrc",
+        "terraform.tfstate.backup"] {
         assert!(!save(path).contains("plainvalue"), "{path}");
     }
-    for path in [".env.example", "src/environment.ts", "id_generator.rs", "src/key.rs"] {
+    for path in [".env.example", "src/environment.ts", "id_generator.rs", "src/key.rs", "secrets.test.ts"] {
         assert!(save(path).contains("plainvalue"), "{path}");
     }
 }

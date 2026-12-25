@@ -38,10 +38,21 @@ curl -fsSL https://getmemorie.pages.dev/install.sh | sh
 
 The [script](../scripts/install.sh) checks the download's checksum and puts `Memorie.app` in `/Applications`, or in `~/Applications` when
 that is not writable. It changes no agent settings. With `sh -s -- --connect claude` at the end it also runs `memorie install claude`.
-Run it again to update, then open the app once.
 
 You can use [Memorie.dmg](https://getmemorie.pages.dev/Memorie.dmg) instead: drag the app to Applications, open it, and allow it in System
 Settings, Privacy & Security, Open Anyway. [What gets written and how to check it](trust.md).
+
+## Update
+
+Memorie never updates itself or looks for new versions; you choose when. [The releases](https://getmemorie.pages.dev/releases)
+list what is new. To update:
+
+1. Quit Memorie and run the install line again, or replace the app with the one in the new `Memorie.dmg`.
+2. Open the app once.
+3. Run `memorie install claude`, or the agent you use, to bring its settings, skills and subagents up to date. Then start a new chat.
+
+Your memory and your own settings stay as they are. **Coming from 0.1.2 or earlier,** step 3 also takes out the `skillListingBudgetFraction` and
+`skillOverrides` entries that Memorie wrote, so Claude sees again what each skill is for. It keeps yours.
 
 ## Install from source
 
@@ -111,7 +122,8 @@ If the command is not found, copy the line from the window: it uses the full pat
 | `memorie notes`, `memorie errors` | List current notes or open errors; add `--all` for the rest |
 | `memorie show <id>` | Print the stored text of an event |
 | `memorie export` | Print the project's stored state as JSON |
-| `memorie help` | List every command and option |
+| `memorie help [command]` | List every command and option, or those of one |
+| `memorie version` | Print the version |
 
 Every command that works on a project accepts `--project <dir>`.
 
@@ -158,8 +170,8 @@ tracks one of these files, Memorie writes just `memorie` there, so the command m
 the app, open it once from its new place; the settings use the launcher
 `~/.memorie/bin/memorie`, or `bin/memorie` inside `MEMORIE_HOME` when that is set.
 
-With a downloaded app that launcher is a copy of the command. After you update the app, open it once: until then
-agents keep the version they had, and `memorie status` says so. If you delete the app, the copy still works;
+With an app downloaded in a browser that launcher is a copy of the command: after an update, agents keep the version they had
+until you open the app, and `memorie status` says so. If you delete the app, the copy still works;
 run `memorie uninstall <agent>` for each agent first if you want Memorie gone.
 
 `uninstall` leaves the launcher, the `memorie` link in a folder of your `PATH` and your data. To remove them, quit Memorie,
@@ -210,11 +222,13 @@ The index respects `.gitignore` and skips hidden files, dependencies, build fold
 and common names for secret files. Known kinds of secrets are removed before text is saved, but no filter catches
 every secret.
 
+A project folder that you rename or move on the same disk keeps its memory: it is found again with the next chat there, or with `memorie open`. If a database is damaged, Memorie sets it aside in the same folder and
+starts a new one; it deletes nothing.
+
 Nothing expires by itself. To erase a project's memory, disconnect its agents and use the bin button in the desktop
 window, or close Memorie and delete its folder in `projects`. `memorie export` shows the project's id.
 
-Memorie sends your data nowhere, but the context it gives an agent becomes part of that chat and reaches the
-agent's provider like the rest of it.
+[When text leaves your computer](PRIVACY.md#when-text-leaves-your-computer).
 
 ## Keeper
 
@@ -233,24 +247,27 @@ rewrite the text of notes. The desktop window uses only the plain-code run.
 
 ## Is it worth it?
 
-**For the memory, yes. How many tokens this version saves has not been measured.** Up to 0.1.2 a large test with six long subagents
-cost 48% less, mostly because subagents had fewer tools. They could not use every skill or connector, so now they have them
-all and start as large as Claude Code's own. [All results and limits](evaluation.md).
+**For the memory, yes. What this version saves on whole tasks has not been measured.** Up to 0.1.2 a large test with six long subagents
+cost 48% less, because every subagent was light. That also kept skills and connectors from them, so now Claude has both kinds to
+choose from. [All results and limits](evaluation.md).
 
-`memorie install claude` makes one kind of change to save: **earlier compaction** of long subagents, near 200,000 tokens, and of
-chats that start under 85,000 tokens. Larger chats are left as they are. For it, the `general-purpose` subagent is replaced by one with
-the same tools, skills, connectors and MCP servers. `--no-savings` leaves both out, and `memorie uninstall claude` takes them back.
+`memorie install claude` makes two changes to spend less:
 
-Memorie does not change how skills are listed. **Coming from 0.1.2 or earlier,** run `memorie install claude` once and open a new chat.
-It takes out the `skillListingBudgetFraction` and `skillOverrides` entries that Memorie wrote, and keeps yours.
+- **A light subagent, `memorie-light`,** with files, the shell, the web and project memory. Its first call takes about 9,650 tokens against
+  26,800 for one with everything, in a large setup. `general-purpose` keeps every tool, skill, connector and MCP server. Claude chooses between them;
+  if a light one lacks something, it says so and the step can go to the other.
+- **Earlier compaction** of long subagents of both types, near 200,000 tokens, and of chats that start at up to 85,000 tokens. Larger chats are left as
+  they are.
+
+`--no-savings` leaves both out, and `memorie uninstall claude` takes them back.
 
 ### Your own numbers
 
 `memorie usage --savings` reads the usage that Claude Code wrote in your own transcripts. The app shows the same net number.
 Both sides count from the moment the savings were installed; what Memorie added before is shown apart.
 
-- **Light subagent** there means Memorie's own. Those of 0.1.2 and earlier did start smaller; the current ones start about as large as
-  ordinary ones, so they add close to nothing to this figure, or take a little off.
+- **Light subagent** there means `memorie-light`, and Memorie's `general-purpose` up to 0.1.2. The current `general-purpose` counts as an
+  ordinary one and claims no saving.
 - **What counts:** for each call of a light subagent, the start an ordinary one would have had, minus its own. The ordinary
   start comes from your own runs, and is lowered when the chat that launched the subagent was itself small.
 - **What is taken off:** agents with every tool that a light one had to start, light runs that had to be done again, and all
@@ -267,5 +284,5 @@ says "not enough data", and if Memorie added more than it saved, the number is n
 ## Not built yet
 
 - File versions, compare and restore.
-- Automatic updates, and downloads for Linux and Windows.
+- Downloads for Linux and Windows.
 - A fully native map. The window currently uses the system web view.

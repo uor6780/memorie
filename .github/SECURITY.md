@@ -5,7 +5,7 @@ Please do not open a public issue for a security problem. Report it in private w
 
 ## Supported versions
 
-Only the latest version gets fixes.
+Only the latest version gets fixes. Memorie does not update itself: [install the new version](../docs/usage.md#update) when you choose.
 
 ## What to expect
 
@@ -16,6 +16,11 @@ fix, and no reward program. Please agree on a date there before you publish the 
 
 In scope: the `memorie` command, its hooks and MCP server, the macOS app, `install.sh`, the release files and the website. Problems in
 an agent, its provider or a dependency belong to their own projects, unless Memorie makes them worse.
+
+## What protects your memory
+
+It stays on your computer, in a folder that only your user account can open. Known kinds of secrets are removed before saving, the program has no
+code to open network connections, and the installer checks each download. Nobody else, the makers of Memorie included, has a copy.
 
 ## Threat model
 

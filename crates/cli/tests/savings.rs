@@ -52,6 +52,12 @@ impl Home {
         text
     }
 
+    /// Adds a project of the person's.
+    fn open(&self) {
+        assert!(Command::new("git").args(["init", "-q"]).arg(self.path("work")).status().unwrap().success());
+        self.run("open work");
+    }
+
     fn write(&self, name: &str, text: &str) {
         let path = self.path(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -101,7 +107,7 @@ fn it_is_the_default_and_comes_back_byte_for_byte() {
             home.write(".claude/settings.json", text);
         }
         let said = home.run("install claude");
-        assert!(said.contains("To spend less: subagents compacted near 200,000 tokens. '--no-savings'"), "{said}");
+        assert!(said.contains("To spend less: a light subagent that Claude can choose ('memorie-light'); subagents compacted near 200,000 tokens. '--no-savings'"), "{said}");
         let once = home.text();
         let now = home.settings();
         // How skills are listed is not Memorie's to change.
@@ -146,8 +152,8 @@ fn only_the_memory_when_asked() {
     // An update keeps that choice, and only an explicit yes changes it.
     assert!(home.run("install claude").contains("Only the memory, as you chose"));
     assert_eq!(home.text(), memory);
-    home.run("open .");
-    assert!(home.run("status").contains("savings: off, as you chose"));
+    home.open();
+    assert!(home.run("status --project work").contains("savings: off, as you chose"));
     // The costs of the memory count from the first install, whatever is turned on or off later.
     let since = || {
         let notes: Value = serde_json::from_str(&fs::read_to_string(home.path("data/savings.json")).unwrap()).unwrap();
@@ -181,16 +187,17 @@ fn what_the_person_deleted_does_not_come_back() {
     }
     home.write(".claude/settings.json", &format!("{left:#}\n"));
     fs::remove_file(home.agent("general-purpose.md")).unwrap();
+    fs::remove_file(home.agent("memorie-light.md")).unwrap();
     for _ in 0..3 {
         let said = home.run("install claude");
         assert!(said.contains("What you deleted of these stays out"), "{said}");
         let now = home.settings();
         assert!(["autoCompactWindow", "agent"].iter().all(|key| now.get(key).is_none()), "{now}");
-        assert!(!home.agent("general-purpose.md").exists() && !home.agent("memorie-lean.md").exists());
+        assert!(!home.agent("general-purpose.md").exists() && !home.agent("memorie-light.md").exists() && !home.agent("memorie-lean.md").exists());
     }
     home.run("install claude --savings --lean-main --window 150000");
     assert_eq!(home.settings(), whole);
-    assert!(home.agent("general-purpose.md").exists() && home.agent("memorie-full.md").exists());
+    assert!(home.agent("general-purpose.md").exists() && home.agent("memorie-light.md").exists() && home.agent("memorie-full.md").exists());
     home.run("uninstall claude");
     assert_eq!(home.text().as_deref(), Some(before));
 }
@@ -214,6 +221,18 @@ fn what_the_person_chose_stays() {
         home.run("uninstall claude");
         assert_eq!(home.text().as_deref(), Some(theirs));
     }
+
+    // Chosen elsewhere after the install: Memorie's own goes, also when it would write none now.
+    home.write(".claude/settings.json", "{\n  \"a\": 1\n}\n");
+    home.run("install claude --window 200000");
+    let mut settings = home.settings();
+    settings["env"] = json!({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300k"});
+    home.write(".claude/settings.json", &settings.to_string());
+    let notes = fs::read_to_string(home.path("data/savings.json")).unwrap().replace("\"chosen\": true", "\"chosen\": false");
+    home.write("data/savings.json", &notes);
+    home.run("install claude");
+    assert!(home.settings().get("autoCompactWindow").is_none());
+    home.run("uninstall claude");
 
     // Changed after the install, so it is theirs.
     home.write(".claude/settings.json", "{\n  \"a\": 1\n}\n");
@@ -334,9 +353,9 @@ fn the_main_session_leaves_out_only_what_it_never_used() {
     let full = fs::read_to_string(home.agent("memorie-full.md")).unwrap();
     assert!(full.contains("\nname: memorie-full\n") && !full.contains("\ntools:") && !full.contains("isallowed"));
     assert!(full.contains("Google Drive, files") && !full.contains("mail"), "{full}");
-    home.run("open .");
-    let status = home.run("status");
-    assert!(status.contains("savings: subagents compacted") && status.contains("main session without 2 connectors"), "{status}");
+    home.open();
+    let status = home.run("status --project work");
+    assert!(status.contains("savings: a light subagent that Claude can choose ('memorie-light'); subagents compacted") && status.contains("main session without 2 connectors"), "{status}");
 
     // Needed once through the other agent: the next install gives it back to the main session.
     let call = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "mcp__files__list", "input": {}}]}});
@@ -345,7 +364,27 @@ fn the_main_session_leaves_out_only_what_it_never_used() {
     home.run("install claude");
     assert!(main().contains("\ndisallowedTools: mcp__claude_ai_Google_Drive\n"), "{}", main());
     home.run("uninstall claude");
-    assert!(home.run("status").contains("savings: none"));
+    assert!(home.run("status --project work").contains("savings: none"));
+}
+
+#[test]
+fn what_every_chat_loads_is_read_where_claude_code_keeps_it() {
+    let home = Home::new();
+    let session = |name: &str| json!({"type": "assistant", "sessionId": name, "requestId": name, "timestamp": "2026-01-01T00:00:00.000Z",
+        "message": {"id": name, "model": "claude-opus-5-6", "role": "assistant", "content": [{"type": "text", "text": "x"}],
+                    "usage": {"input_tokens": 0, "cache_creation_input_tokens": 40_000, "cache_read_input_tokens": 0, "output_tokens": 5}}}).to_string();
+    home.write(".claude/projects/-work/one.jsonl", &session("one"));
+    for name in ["a", "b", "c"] {
+        home.write(&format!("other/projects/-work/{name}.jsonl"), &session(name));
+    }
+    let look = |folder: Option<PathBuf>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_memorie"));
+        command.arg("prefix").current_dir(home.path("")).env_clear().env("HOME", home.path("")).env("MEMORIE_HOME", home.path("data"));
+        folder.map(|folder| command.env("CLAUDE_CONFIG_DIR", folder));
+        String::from_utf8(command.output().unwrap().stdout).unwrap()
+    };
+    assert!(look(None).contains("Measured: 1 sessions"), "{}", look(None));
+    assert!(look(Some(home.path("other"))).contains("Measured: 3 sessions"), "{}", look(Some(home.path("other"))));
 }
 
 #[test]
@@ -472,8 +511,8 @@ fn the_window_follows_how_chats_start() {
         assert!(said.contains(&format!("before {window} tokens (yours start at about {start})")), "{said}");
         assert_eq!(home.settings()["autoCompactWindow"], window);
     }
-    home.run("open .");
-    assert!(home.run("status").contains("before 300000 tokens (yours start at about 70000)"));
+    home.open();
+    assert!(home.run("status --project work").contains("before 300000 tokens (yours start at about 70000)"));
     chats(210_000);
     assert!(!home.run("install claude").contains("compacted before"));
     assert!(home.settings().get("autoCompactWindow").is_none());

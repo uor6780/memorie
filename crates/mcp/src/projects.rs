@@ -1,6 +1,6 @@
 //! Which project a request is about, when one server works for all of them.
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -118,8 +118,12 @@ impl Projects {
         if let Some(root) = self.default_root() {
             return Ok(root);
         }
+        self.named.retain(|root| root.is_dir());
         if let [only] = &self.named[..] {
             return Ok(only.clone());
+        }
+        if let Some(gone) = self.cwd.as_deref().filter(|cwd| !cwd.is_dir()) {
+            return Err(is_gone(gone));
         }
         let known: Vec<String> = registry::list()
             .unwrap_or_default()
@@ -146,6 +150,11 @@ impl Projects {
                 root.display()
             );
         }
+        // What is saved for a folder that moved would never be found again.
+        if !root.is_dir() {
+            self.open.remove(root);
+            return Err(is_gone(root));
+        }
         if !self.open.contains_key(root) {
             let store = Store::open(root)?;
             let open = Open { store, _watcher: None, in_use: false };
@@ -171,6 +180,14 @@ impl Projects {
             .ok()
         });
     }
+}
+
+fn is_gone(root: &Path) -> anyhow::Error {
+    anyhow!(
+        "The project folder {} is gone, so nothing is read or saved. If it moved, repeat this call adding the \
+         argument \"project\" with its new absolute path.",
+        root.display()
+    )
 }
 
 fn usable(folder: &Path) -> Option<PathBuf> {

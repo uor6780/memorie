@@ -69,9 +69,9 @@ fn weight(value: &Value) -> usize {
     }
 }
 
-fn sessions(home: &Path) -> Vec<(SystemTime, PathBuf)> {
+fn sessions(claude: &Path) -> Vec<(SystemTime, PathBuf)> {
     let mut found = Vec::new();
-    for project in children(&home.join(".claude/projects")) {
+    for project in children(&claude.join("projects")) {
         for file in children(&project) {
             if file.extension().is_some_and(|e| e == "jsonl")
                 && let Ok(time) = file.metadata().and_then(|m| m.modified())
@@ -102,11 +102,11 @@ pub fn nested(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Looks at the last `limit` sessions, no older than `days`, and their subagents.
-pub fn scan(home: &Path, limit: usize, days: Option<u64>) -> Scan {
+pub fn scan(claude: &Path, limit: usize, days: Option<u64>) -> Scan {
     let mut out = Scan::default();
     let mut seen = HashSet::new();
     let oldest = days.and_then(|d| SystemTime::now().checked_sub(Duration::from_secs(d * 86_400)));
-    for (time, file) in sessions(home).into_iter().take(limit) {
+    for (time, file) in sessions(claude).into_iter().take(limit) {
         if oldest.is_some_and(|o| time < o) {
             break;
         }

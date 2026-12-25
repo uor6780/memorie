@@ -1,10 +1,11 @@
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap},
     env,
     fmt::Write,
     fs,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex, PoisonError},
     thread,
@@ -89,18 +90,43 @@ struct Story {
     author: String,
 }
 
-/// The projects as a JSON array. Projects whose memory cannot be read are left out.
+/// The projects as a JSON array.
 pub fn export(projects: &[Project]) -> String {
-    let cards: Vec<Card> = projects
-        .iter()
-        .filter(|project| project.root.is_dir() || has_memory(project))
-        .filter_map(|project| {
-            card(project)
-                .inspect_err(|error| eprintln!("cannot read a project: {error:#}"))
-                .ok()
-        })
-        .collect();
-    script(&cards)
+    read(projects).0
+}
+
+/// The projects as a JSON array, and why some could not be read now. Those stay as they were last read, or
+/// are left out when they never were.
+pub fn read(projects: &[Project]) -> (String, Vec<String>) {
+    static LAST: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let (cards, problems) = keep_last(&mut last, projects, |project| Ok(script(&card(project)?)));
+    (format!("[{}]", cards.join(",")), problems)
+}
+
+fn keep_last(
+    last: &mut HashMap<String, String>,
+    projects: &[Project],
+    read: impl Fn(&Project) -> Result<String>,
+) -> (Vec<String>, Vec<String>) {
+    last.retain(|id, _| projects.iter().any(|project| project.id == *id));
+    let (mut cards, mut problems) = (Vec::new(), Vec::new());
+    for project in projects.iter().filter(|project| project.root.is_dir() || has_memory(project)) {
+        // One damaged memory must not take the other projects off the screen.
+        let card = catch_unwind(AssertUnwindSafe(|| read(project)))
+            .unwrap_or_else(|_| Err(anyhow!("Memorie failed while reading it")));
+        match card {
+            Ok(card) => {
+                cards.push(card.clone());
+                last.insert(project.id.clone(), card);
+            }
+            Err(error) => {
+                problems.push(format!("Cannot read the memory of {}: {error:#}", project.name));
+                cards.extend(last.get(&project.id).cloned());
+            }
+        }
+    }
+    (cards, problems)
 }
 
 /// The `data.js` the page loads first. `user` is who it greets, or nothing.
@@ -276,7 +302,7 @@ fn last_saved(
         (now.busy, now.asked) = (true, Some(Instant::now()));
         let file = file.to_owned();
         thread::spawn(move || {
-            let totals = std::panic::catch_unwind(std::panic::AssertUnwindSafe(measure));
+            let totals = catch_unwind(AssertUnwindSafe(measure));
             if let Ok(totals) = &totals {
                 // Only for the first page after the app opens again.
                 let _ = write_saved(&file, totals);
@@ -569,6 +595,31 @@ mod tests {
             "src/a b.ts|0.51|2.0 KB|0||5|Reads a %7C b|!odd%7C100%25.ts x%20y.ts|2 "
         ));
         assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn a_project_that_cannot_be_read_stays_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = ["a", "b", "c"].map(|name| Project {
+            id: name.into(),
+            root: dir.path().into(),
+            name: name.into(),
+            last_opened: 0,
+        });
+        let mut last = HashMap::new();
+        let whole = |project: &Project| Ok(format!("{}1", project.id));
+        let broken = |project: &Project| match project.id.as_str() {
+            "a" => Ok("a2".to_owned()),
+            "b" => Err(anyhow!("busy")),
+            _ => panic!("damaged (expected)"),
+        };
+        let (cards, problems) = keep_last(&mut last, &projects, broken);
+        assert_eq!((cards, problems.len()), (vec!["a2".to_owned()], 2));
+        assert_eq!(problems[0], "Cannot read the memory of b: busy");
+        assert_eq!(keep_last(&mut last, &projects, whole).0, ["a1", "b1", "c1"]);
+        assert_eq!(keep_last(&mut last, &projects, broken).0, ["a2", "b1", "c1"]);
+        // A project that is no longer in the list is not kept in memory.
+        assert!(keep_last(&mut last, &projects[..1], broken).1.is_empty() && last.len() == 1);
     }
 
     #[test]

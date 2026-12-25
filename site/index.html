@@ -36,6 +36,8 @@ a{color:inherit}
 .stage img{position:absolute;top:0;left:50%;height:100%;width:auto;max-width:none;transform:translateX(-50%)}
 .stage canvas{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .3s}
 .live .stage canvas{opacity:1}
+/* a screen wider than the picture is filled, not left with bare sides */
+@media (min-aspect-ratio:12/5){#stage img{width:100%;object-fit:cover}}
 section{position:relative;isolation:isolate;height:100vh;height:100svh;min-height:560px;overflow:clip}
 .words{position:relative;z-index:1;padding:clamp(18px,4.4vh,44px) var(--edge) 0}
 h1,h2{font-weight:690;letter-spacing:-.032em;line-height:1.03;text-wrap:balance}
@@ -44,7 +46,7 @@ section::before{content:"";position:absolute;inset:-20% 30% 30% -30%;background:
 header{min-height:40px;display:flex;align-items:center;justify-content:space-between}
 .logo{display:block;width:clamp(138px,12.4vw,186px);height:auto;fill:currentColor}
 nav{display:flex;gap:clamp(14px,1.8vw,28px)}
-.code{font-size:15px;font-weight:550;text-underline-offset:4px;text-decoration-thickness:1px;padding:8px 0}
+.code{white-space:nowrap;font-size:15px;font-weight:550;text-underline-offset:4px;text-decoration-thickness:1px;padding:8px 0}
 h1{font-size:clamp(37px,min(5.1vw,8.6vh),92px);max-width:12.6em;margin-top:clamp(26px,6.2vh,72px)}
 .act{display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px;margin-top:clamp(20px,3.8vh,38px)}
 .run{display:flex;align-items:center;max-width:100%;height:60px;padding:6px 6px 6px 0;border-radius:14px;background:var(--card);box-shadow:var(--high)}
@@ -57,7 +59,7 @@ html:not(.js) #copy{display:none}
 .get{color:var(--ink);text-underline-offset:4px;text-decoration-thickness:1px;padding:8px 0}
 .note{text-wrap:balance;color:var(--soft);font-size:16px}
 #how{position:absolute;margin-top:18px;width:min(432px,calc(100% - 2*var(--edge)));padding:20px 22px 20px;border-radius:16px;background:var(--card);box-shadow:var(--high);font-size:15px}
-#how h3{font-size:16px;line-height:1.3;font-weight:650;letter-spacing:-.01em;padding-right:34px}
+#how h2{font-size:16px;line-height:1.3;font-weight:650;letter-spacing:-.01em;padding-right:34px}
 #how ol{margin:12px 0 0;padding-left:20px;display:grid;gap:5px}
 #how b{font-weight:640}
 #how button{position:absolute;right:11px;top:11px;width:34px;height:34px;border:0;border-radius:9px;background:none;color:var(--soft);display:grid;place-items:center;cursor:pointer}
@@ -71,13 +73,13 @@ h2 span{display:block}
 .two p.more{margin-top:clamp(8px,1.6vh,16px);font-size:clamp(17px,1.5vw,22px);color:var(--soft);letter-spacing:-.008em}
 .two .more a{text-underline-offset:4px;text-decoration-thickness:1px;padding:8px 0}
 .told .two .more a,.flat .two .more a{pointer-events:auto}
-/* the numbers beside the pile: placed over the still picture here (its height, then shares of it), and by the scene when it is live */
+/* the words beside the pile: placed over the still picture here (its height, then shares of it), and by the scene when it is live */
 .pile{--h:100lvh;--u:var(--h);--x:.615;--a:.348;--b:.759}
 .pile>*{position:absolute;left:calc(50% + var(--x)*var(--u));top:calc(var(--h) - (1 - var(--a))*var(--u));white-space:nowrap;font-size:clamp(14px,1.15vw,19px);line-height:1.2;color:var(--soft);letter-spacing:-.008em}
 .pile>* *{display:block}
 .pile b{font-weight:650}
 .pile>:last-child{top:calc(var(--h) - (1 - var(--b))*var(--u));transform:translateY(-100%);color:var(--ink);font-weight:550}
-.pile>:last-child b{font-size:clamp(52px,min(5vw,8.4vh),92px);line-height:.92;font-weight:720;letter-spacing:-.045em}
+.pile>:last-child b{font-size:clamp(15px,min(1.55vw,3.4vh),34px);line-height:1.12;font-weight:690;letter-spacing:-.025em}
 .js:not(.flat) .pile>*{opacity:0;left:0;top:0}
 .js .stage{position:fixed}
 .js .two{margin-top:150vh}
@@ -95,19 +97,20 @@ h2 span{display:block}
   .two::before{inset:-22% -40% 76% -60%}
   .one .words::before{content:"";position:absolute;z-index:-1;inset:0 0 -96px;background:linear-gradient(var(--paper) calc(100% - 104px),var(--clear))}
   h1{font-size:clamp(35px,min(9.8vw,6vh),84px)}
-  h2{font-size:clamp(32px,min(8.6vw,5.4vh),76px)}
-  .pile{--x:.024;--a:.784;--b:.976}.pile>*{font-size:clamp(15px,2vh,21px)}.pile>:last-child b{font-size:clamp(56px,min(19vw,9vh),108px)}
+  h2{font-size:clamp(32px,min(8.6vw,5.4vh),76px)}.two h2 span{display:inline}
+  .pile{--x:.024;--a:.784;--b:.976}.pile>*{font-size:clamp(15px,2vh,21px)}.pile>:last-child b{font-size:clamp(20px,min(6vw,3.4vh),42px)}
 }
 @media (max-height:480px) and (min-aspect-ratio:4/5){.run{height:52px}.act .note{flex-basis:auto;max-width:19em}#copy{height:40px}.two p.more{font-size:15px}.act{flex-direction:column;align-items:flex-start}}
 /* without the live scene, the picture shrinks towards the bottom where the words or the sides need the room */
 .two .stage img{top:auto;bottom:0}
 @media (min-aspect-ratio:4/5) and (max-aspect-ratio:79/50){.pile{--u:calc(100vw/1.58)}.two .stage img{height:calc(100vw/1.58)}}
-@media (max-height:700px) and (max-aspect-ratio:4/5){.pile{--u:calc(100lvh - 40px)}.two .stage img{height:calc(100% - 40px)}}
+@media (max-height:700px) and (max-aspect-ratio:4/5){.two .words{padding-top:16px}.pile{--u:calc(100lvh - 40px)}.two .stage img{height:calc(100% - 40px)}}
 @media (max-height:480px) and (min-aspect-ratio:4/5){.pile{--h:max(100lvh,560px);--u:calc(var(--h) - 64px)}.two .stage{height:max(100lvh,560px)}.two .stage img{height:calc(100% - 64px)}}
+@media (max-width:340px){.logo{width:112px}nav{gap:12px}.code{font-size:13px}h1{font-size:32px}h2{font-size:28px}.pile>*{font-size:13px}.pile>:last-child b{font-size:17px}}
 @media (max-width:380px){.two p.more{font-size:15px;letter-spacing:-.022em}}
 @media (max-width:520px){.code{font-size:14px}.run code{font-size:14px;padding:12px 0;margin:0 12px 0 16px}#copy{width:80px}.act{gap:10px 16px}}
 @media (prefers-reduced-motion:reduce){.js .two{margin-top:0}*{transition:none!important}}
-.early{margin-top:12px;max-width:30em}
+.early{margin-top:8px;padding:4px 0;max-width:30em;background:var(--paper)}
 </style>
 </head>
 <body>
@@ -132,7 +135,7 @@ h2 span{display:block}
   </div>
   <noscript><p class="note early">macOS blocks the first opening of the DMG version. Allow it in System Settings, Privacy &amp; Security, Open Anyway.</p></noscript>
   <div role="status"><div id="how" hidden>
-    <h3>macOS will block the first opening</h3>
+    <h2>macOS will block the first opening</h2>
     <p>Memorie is not signed by Apple yet. You allow it once:</p>
     <ol><li>Drag Memorie to Applications, open it and close the warning.</li><li>Go to <b>System Settings</b>, <b>Privacy &amp; Security</b>.</li><li>Scroll down and press <b>Open Anyway</b>.</li></ol>
     <div class="row" aria-hidden="true"><span>&ldquo;Memorie&rdquo; was blocked to protect your Mac.</span><span>Open Anyway</span></div>
@@ -157,10 +160,10 @@ else{g.href=c.href;c.hidden=true;g.removeAttribute('download');g.textContent='se
     <img src="still/two-wide-light.avif" width="2400" height="1000" loading="lazy" decoding="async" alt="">
   </picture></div></noscript>
   <div class="in">
-    <div class="words"><h2><span>One memory for all your agents,</span> <span>fewer tokens spent</span></h2>
-    <p class="more">Claude Code subagents started lighter and cost 48% less in <a href="results">our largest test</a>.</p></div>
-    <p class="pile" aria-hidden="true"><span><b>95k tokens</b> <span>without Memorie</span></span> <span><b>16k</b> <span>with Memorie</span></span></p>
-    <p class="aside">The picture shows the map of a sample project, with its folders, files, notes and open errors. Claude Code, Codex, Cursor and Gemini are all joined to it, and notes go in and come out. Beside Claude Code, a pile of sheets is drawn to scale: 94,635 tokens in the first call of a subagent without Memorie, 15,616 with it.</p>
+    <div class="words"><h2><span>One shared memory you can see,</span> <span>built to use fewer tokens</span></h2>
+    <p class="more"><span>Everyone runs Memorie on their own computer.</span> <span>We keep nobody&rsquo;s data. <a href="privacy">Privacy</a></span></p></div>
+    <p class="pile" aria-hidden="true"><span><b>Long output</b> <span>kept in memory</span></span> <span><b>Fewer tokens</b> <span>for your agent</span></span></p>
+    <p class="aside">The picture shows the map of a sample project, with its folders, files, notes and open errors. Claude Code, Codex, Cursor and Gemini are all joined to it, and notes go in and come out. Beside Claude Code, a tall pile of sheets shrinks to a short one: long build output is condensed before the agent reads it, and the original stays in the memory. The pile is an illustration, not a measurement.</p>
   </div>
 </section>
 </main>

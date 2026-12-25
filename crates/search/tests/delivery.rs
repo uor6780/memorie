@@ -337,3 +337,55 @@ fn an_earlier_turn_that_did_the_same_is_named_once() {
     fs::remove_file(store.root.join("src/export.rs")).unwrap();
     assert_eq!(ask("n3", same), None, "its file is gone");
 }
+
+#[test]
+fn a_search_reads_inside_words_and_signs() {
+    let (_dir, store) = project();
+    add_file(&store, "web/list.ts", "export function sortRows(a) {\n  return a;\n}\nconst next = (b) => b;\n");
+    add_file(&store, "web/other.ts", "const title = '\u{65e5}\u{672c}\u{8a9e}\u{306e}';\nconst how = 1;\n");
+    let first = |query: &str| search::search(&store, query, 5).unwrap().first().map(|hit| (hit.reference.clone(), hit.line, hit.snippet.clone()));
+    assert_eq!(first("rows").unwrap().0, "web/list.ts");
+    assert_eq!(first("ortRow").unwrap().0, "web/list.ts");
+    let (path, line, snippet) = first("=>").unwrap();
+    assert_eq!((path.as_str(), line, snippet.as_str()), ("web/list.ts", Some(4), "const next = (b) => b;"));
+    assert_eq!(first("\u{672c}\u{8a9e}").unwrap().0, "web/other.ts");
+    assert_eq!(first("how").unwrap().0, "web/other.ts");
+    assert_eq!(first("how* OR if").unwrap().0, "web/other.ts");
+    for nothing in ["", "   ", "???", "zzzz"] {
+        assert_eq!(first(nothing), None, "{nothing:?}");
+    }
+    // A prompt is not a search: the same words there are noise.
+    assert!(search::packet(&store, "a", "how", 3000).unwrap().is_none());
+}
+
+#[test]
+fn capitals_with_accents_and_long_limits_work() {
+    let (_dir, store) = project();
+    for index in 0..60 {
+        add_file(&store, &format!("src/part{index}.rs"), "fn session() {}\n");
+    }
+    assert_eq!(search::search(&store, "SESI\u{d3}N", 100).unwrap().len(), 60);
+    assert_eq!(search::search(&store, "sesi\u{f3}n", 3).unwrap().len(), 3);
+}
+
+#[test]
+fn a_search_says_what_no_longer_holds() {
+    let (_dir, store) = billing();
+    store.note_set_status(2, "stale").unwrap();
+    store
+        .record_error(&NewError {
+            fingerprint: "away".into(),
+            message: "invoice number elsewhere".into(),
+            path: Some("other/project.rs".into()),
+            command: "cargo test".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let hits = search::search(&store, "invoice number", 20).unwrap();
+    let title = |kind: &str, id: &str| hits.iter().find(|hit| hit.kind == kind && hit.reference == id).map(|hit| hit.title.clone());
+    assert!(title("note", "2").unwrap().contains("may be old"));
+    assert!(!title("note", "1").unwrap().contains("may be old"));
+    assert!(title("error", "1").unwrap().contains("(open)"));
+    assert_eq!(title("error", "2"), None);
+    assert!(!search::brief(&store, "n", "startup").unwrap().unwrap().contains("elsewhere"));
+}

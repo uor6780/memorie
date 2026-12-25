@@ -20,10 +20,11 @@ for (const f of ['scene.js', 'map.js', 'still', 'social.jpg', 'icon.svg', 'icon.
 for (const [name, file] of Object.entries(from)) cpSync(join(root, file), join(out, name));
 const page = readFileSync(join(site, 'index.html'), 'utf8').replaceAll('https://getmemorie.pages.dev', address).replace('content="social.jpg"', `content="${address}/social.jpg"`).replace('<meta property="og:type"', `<link rel="canonical" href="${address}/">\n<meta property="og:url" content="${address}/">\n<meta property="og:type"`);
 writeFileSync(join(out, 'index.html'), page);
-writeFileSync(join(out, '404.html'), '<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Page not found, Memorie</title><h1>Page not found</h1><p><a href="/">Go to Memorie</a></p></html>\n');
+const lost = `<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found, Memorie</title><link rel="icon" href="/icon.svg" type="image/svg+xml"><style>:root{color-scheme:light dark}body{margin:0;padding:12vh clamp(20px,4.6vw,88px);background:light-dark(#fff,#101214);color:light-dark(#14171a,#f2f4f5);font:17px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}h1{margin:0 0 12px;font-size:clamp(35px,5vw,72px);line-height:1.05;letter-spacing:-.032em}a{color:inherit;text-underline-offset:4px}</style><main><h1>Page not found</h1><p><a href="/">Go to Memorie</a></p></main></html>\n`;
+writeFileSync(join(out, '404.html'), lost);
 
 /* Only the code and the styles written in the page may run: each one is allowed by its hash. */
-const hashes = tag => [...page.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g'))].map(m => `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'`).join(' ');
+const hashes = tag => [...(page+lost).matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g'))].map(m => `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'`).join(' ');
 const policy = ["default-src 'none'", `script-src 'self' ${hashes('script')}`, `style-src ${hashes('style')}`, "img-src 'self' data: blob:", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", 'upgrade-insecure-requests'].join('; ');
 writeFileSync(join(out, '_headers'), `/*
   Content-Security-Policy: ${policy}
@@ -45,7 +46,7 @@ writeFileSync(join(out, '_headers'), `/*
 /llms.txt
   Content-Type: text/plain; charset=utf-8
 `);
-writeFileSync(join(out, '_redirects'), `/source ${repo} 302\n/results ${repo}/blob/main/docs/evaluation.md 302\n/security ${repo}/security/advisories/new 302\n/trust ${repo}/blob/main/docs/trust.md 302\n/releases ${repo}/releases 302\n`);
+writeFileSync(join(out, '_redirects'), `/source ${repo} 302\n/results ${repo}/blob/main/docs/evaluation.md 302\n/privacy ${repo}/blob/main/docs/PRIVACY.md 302\n/security ${repo}/security/advisories/new 302\n/trust ${repo}/blob/main/docs/trust.md 302\n/releases ${repo}/releases 302\n`);
 writeFileSync(join(out, '.well-known/security.txt'), `Contact: ${address}/security\nExpires: ${new Date(Date.now()+360*864e5).toISOString().slice(0, 19)}Z\nPreferred-Languages: en\nCanonical: ${address}/.well-known/security.txt\n`);
 /* Its links are relative to the repository, and the site does not have those files. */
 writeFileSync(join(out, 'llms.txt'), readFileSync(join(root, 'llms.txt'), 'utf8').replace(/\]\((?!https:)/g, `](${repo}/blob/main/`));

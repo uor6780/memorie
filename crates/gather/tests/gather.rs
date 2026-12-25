@@ -172,3 +172,13 @@ fn definitions_come_whole() {
     let seen: Vec<_> = check(&root, &text).into_iter().map(|(_, line)| line).collect();
     assert_eq!(seen, [3, 17, 18, 19, 21, 22, 1, 2, 6, 9, 10]);
 }
+
+#[test]
+fn many_long_answers_stay_within_the_size_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "word\n\n\n".repeat(400)).unwrap();
+    let searches: Vec<_> = (0..90).map(|at| serde_json::json!({ "pattern": format!("word|{at}"), "context": 1 })).collect();
+    let request: Request = serde_json::from_value(serde_json::json!({ "search": searches, "max_tokens": 2000 })).unwrap();
+    let text = gather(dir.path(), &request).unwrap().text;
+    assert!(text.len() < 7_000 && text.contains("INCOMPLETE:"), "{}", text.len());
+}

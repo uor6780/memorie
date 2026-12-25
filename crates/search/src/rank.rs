@@ -2,10 +2,10 @@
 
 use crate::{
     Hit,
-    terms::{Concept, Stem, concepts, words},
+    terms::{Concept, Stem, concepts, fold, plain_concepts, words},
 };
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use std::{
     cell::LazyCell,
     collections::{HashMap, HashSet},
@@ -20,11 +20,15 @@ const MAX_RESULTS: usize = 24;
 const ALWAYS_SCORED: usize = 2;
 const COMMON_MIN: usize = 300;
 const COMMON_STRENGTH: f64 = 0.3;
+/// Parts of a file looked at for each result asked for.
+const PARTS_PER_RESULT: usize = 4;
 /// Words that come right before a name where it is defined.
 const DEFINES: &[&str] = &[
     "fn", "function", "func", "def", "class", "struct", "enum", "trait", "interface", "type", "const", "let", "var",
     "static", "module", "mod",
 ];
+/// Longer words that hold a word asked for, at most.
+const MAX_INSIDE: usize = 100;
 const DAY_MS: f64 = 86_400_000.0;
 
 #[derive(Debug, Clone)]
@@ -50,9 +54,17 @@ impl Ranked {
 
     /// The hit with the lines that matched.
     pub fn with_snippet(self, query: &Query) -> Hit {
-        let lines: Vec<String> =
-            snippet(&self.body, &query.concepts, 3, 160).into_iter().map(|(_, text)| text).collect();
-        Hit { snippet: lines.join("\n"), ..self.hit }
+        let mut hit = self.hit;
+        let lines: Vec<String> = match &query.literal {
+            Some(literal) => {
+                let has = |line: &&str| line.to_lowercase().contains(literal.as_str());
+                let first = self.body.lines().position(|line| has(&line)).unwrap_or(0);
+                hit.line = hit.line.map(|start| start + first as i64);
+                self.body.lines().filter(has).take(3).map(|line| clip(line, 160)).collect()
+            }
+            None => snippet(&self.body, &query.concepts, 3, 160).into_iter().map(|(_, text)| text).collect(),
+        };
+        Hit { snippet: lines.join("\n"), ..hit }
     }
 
     /// Whether this is worth interrupting an agent for.
@@ -80,9 +92,32 @@ pub struct Query {
     identifiers: Vec<String>,
     pub wants_tests: bool,
     wants_docs: bool,
+    /// Signs with no word to look for, such as '=>', in lowercase.
+    literal: Option<String>,
 }
 
 impl Query {
+    /// For somebody who asked to search: what a prompt would only be noise in still has to be looked for.
+    pub fn asked(text: &str) -> Self {
+        let mut query = Self::new(text);
+        if !query.concepts.is_empty() || !query.paths.is_empty() || !query.identifiers.is_empty() {
+            return query;
+        }
+        let text: String = text.trim().chars().take(MAX_CHARS).collect();
+        if text.chars().all(|letter| letter.is_alphanumeric() || letter.is_whitespace()) {
+            query.concepts = plain_concepts(&text, MAX_CONCEPTS);
+        } else {
+            query.literal = Some(text.to_lowercase());
+        }
+        query
+    }
+
+    /// Looks for the words among the signs instead. False when there were no signs to give up.
+    pub fn drop_literal(&mut self, text: &str) -> bool {
+        self.concepts = plain_concepts(text, MAX_CONCEPTS);
+        self.literal.take().is_some() && !self.concepts.is_empty()
+    }
+
     pub fn new(text: &str) -> Self {
         let text: String = text.chars().take(MAX_CHARS).collect();
         let concepts = concepts(&text, MAX_CONCEPTS);
@@ -116,6 +151,7 @@ impl Query {
             identifiers,
             wants_tests: says(&["test", "tests", "spec", "prueba", "pruebas"]),
             wants_docs: says(&["doc", "docs", "documentation", "documentacion", "readme", "plan", "documento"]),
+            literal: None,
         }
     }
 
@@ -172,6 +208,66 @@ pub fn is_doc(path: &str) -> bool {
 /// Best chunk of each file, note, chat message and error, best first, up to `MAX_RESULTS`. `skip_chat` leaves out one
 /// session's messages, which that chat already has.
 pub fn rank(store: &Store, query: &Query, skip_chat: Option<&str>) -> Result<Vec<Ranked>> {
+    rank_with(store, query, skip_chat, None)
+}
+
+/// The same for a search somebody asked for: up to `wanted` results, and it also reads inside words, which takes longer.
+pub fn rank_asked(store: &Store, query: &Query, wanted: usize) -> Result<Vec<Ranked>> {
+    rank_with(store, query, None, Some(wanted))
+}
+
+/// The chunks with a word somewhere the index does not see: 'charge' in createCharge, or the middle of a longer word.
+fn inside_words(store: &Store, concepts: &[Concept], frequency: &[usize]) -> Result<Vec<(usize, i64)>> {
+    let wanted: Vec<usize> = (0..concepts.len())
+        .filter(|&index| !concepts[index].weak && frequency[index] <= COMMON_MIN)
+        .filter(|&index| concepts[index].word.chars().count() > 2 || !concepts[index].word.is_ascii())
+        .collect();
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The words of the index are far fewer than the text, so this stays quick in a big project.
+    store.conn.execute_batch("CREATE VIRTUAL TABLE IF NOT EXISTS temp.search_words USING fts5vocab(main, chunks_fts, row)")?;
+    let known: Vec<String> = store
+        .conn
+        .prepare_cached("SELECT term FROM temp.search_words")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut find = store.conn.prepare_cached("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?1 LIMIT 400")?;
+    let mut read = store.conn.prepare_cached("SELECT title || ' ' || body FROM chunks WHERE id = ?1")?;
+    let mut found = Vec::new();
+    for index in wanted {
+        let concept = &concepts[index];
+        // Read as one of its own words only when the capital says so, as 'rate' is not in 'generate'.
+        let mut parts: Vec<(&str, bool)> = concept.stems.iter().filter(|stem| stem.prefix).map(|stem| (stem.text.as_str(), true)).collect();
+        if frequency[index] == 0 {
+            parts.push((&concept.word, false));
+        }
+        for (part, by_capital) in parts {
+            let holds = |word: &&String| word.find(part).is_some_and(|at| at > 0);
+            let query = known.iter().filter(holds).take(MAX_INSIDE).map(|word| format!("\"{word}\"")).collect::<Vec<_>>().join(" OR ");
+            if query.is_empty() {
+                continue;
+            }
+            let ids = find.query_map([query], |row| row.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+            for id in ids {
+                let fits = !by_capital || {
+                    let text: String = read.query_row([id], |row| row.get(0))?;
+                    words(&text).iter().any(|word| word.starts_with(part))
+                };
+                if fits {
+                    found.push((index, id));
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn rank_with(store: &Store, query: &Query, skip_chat: Option<&str>, wanted: Option<usize>) -> Result<Vec<Ranked>> {
+    if let Some(literal) = &query.literal {
+        return with_literal(store, literal, wanted.unwrap_or(MAX_RESULTS));
+    }
+    let max = wanted.unwrap_or(MAX_RESULTS);
     let concepts = &query.concepts;
     if concepts.is_empty() && query.paths.is_empty() && query.identifiers.is_empty() {
         return Ok(Vec::new());
@@ -235,6 +331,22 @@ pub fn rank(store: &Store, query: &Query, skip_chat: Option<&str>) -> Result<Vec
         }
     }
 
+    if wanted.is_some() {
+        let mut more = vec![HashSet::new(); concepts.len()];
+        for (index, id) in inside_words(store, concepts, &frequency)? {
+            let candidate = candidates
+                .entry(id)
+                .or_insert_with(|| Candidate { strength: vec![0.0; concepts.len()], ..Default::default() });
+            if candidate.strength[index] == 0.0 {
+                candidate.strength[index] = COMMON_STRENGTH;
+                more[index].insert(id);
+            }
+        }
+        for (count, more) in frequency.iter_mut().zip(more) {
+            *count += more.len();
+        }
+    }
+
     let rarity = |count: usize| {
         let count = count as f64;
         (1.0 + (total - count + 0.5).max(0.5) / (count + 0.5)).ln()
@@ -292,7 +404,7 @@ pub fn rank(store: &Store, query: &Query, skip_chat: Option<&str>) -> Result<Vec
         })
         .collect();
     order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    order.truncate(CANDIDATES);
+    order.truncate(CANDIDATES.max(max.saturating_mul(PARTS_PER_RESULT)));
     for id in &mentioned {
         if !order.iter().any(|(_, known)| known == id) {
             order.push((0.0, *id));
@@ -418,8 +530,43 @@ pub fn rank(store: &Store, query: &Query, skip_chat: Option<&str>) -> Result<Vec
             .total_cmp(&a.hit.score)
             .then_with(|| a.hit.reference.cmp(&b.hit.reference))
     });
-    ranked.truncate(MAX_RESULTS);
+    ranked.truncate(max);
     Ok(ranked)
+}
+
+/// The first part of each file, note or error with these signs in it, as they are.
+fn with_literal(store: &Store, literal: &str, max: usize) -> Result<Vec<Ranked>> {
+    let mut find = store.conn.prepare_cached(
+        "SELECT path, title, line_start, body, kind, ref FROM chunks WHERE kind <> 'chat' AND instr(lower(body), ?1) ORDER BY id",
+    )?;
+    let now = store::now() as f64;
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    let mut rows = find.query([literal])?;
+    while let Some(row) = rows.next()? {
+        let hit = Hit {
+            path: row.get(0)?,
+            title: row.get(1)?,
+            line: row.get(2)?,
+            snippet: String::new(),
+            kind: row.get(4)?,
+            reference: row.get(5)?,
+            score: 1.0,
+        };
+        if !seen.insert((hit.kind.clone(), hit.reference.clone())) || trust(store, &hit.kind, &hit.reference, None, now)?.is_none() {
+            continue;
+        }
+        found.push(Ranked { hit, body: row.get(3)?, matched: 1, coverage: 1.0, named: false, quoted: false, mentioned: false });
+        if found.len() == max {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// Whether a path is in this project. A command run in another folder leaves errors about files that are not here.
+pub fn is_here(store: &Store, path: &str) -> Result<bool> {
+    Ok(store.root.join(path).exists() || store.file(path)?.is_some())
 }
 
 /// How much an item counts for its kind, state and age. `None` hides it.
@@ -442,23 +589,24 @@ fn trust(
             Some(1.0 + fresh(changed))
         }
         "note" => {
-            let mut query = conn.prepare_cached("SELECT status, ts FROM notes WHERE id = ?1")?;
-            let mut rows = query.query([id])?;
-            match rows.next()? {
-                Some(row) => match row.get::<_, String>(0)?.as_str() {
-                    "current" => Some(1.15 + fresh(row.get(1)?)),
-                    "stale" => Some(0.7),
-                    _ => None,
-                },
-                None => None,
-            }
+            // The store leaves out the notes about files that are all gone.
+            store.note(id.parse()?)?.and_then(|note| match note.status.as_str() {
+                "current" => Some(1.15 + fresh(Some(note.ts))),
+                "stale" => Some(0.7),
+                _ => None,
+            })
         }
         "error" => {
-            let open = conn
-                .prepare_cached("SELECT 1 FROM errors WHERE id = ?1 AND status = 'open'")?
-                .exists([id])?;
-            let is_live = store.is_live_error(id.parse()?)?;
-            is_live.then_some(if open { 1.2 } else { 0.6 })
+            let row: Option<(String, Option<String>)> = conn
+                .prepare_cached("SELECT status, path FROM errors WHERE id = ?1")?
+                .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?;
+            match row {
+                Some((status, path)) if store.is_live_error(id.parse()?)? && path.as_deref().map_or(Ok(true), |path| is_here(store, path))? => {
+                    Some(if status == "open" { 1.2 } else { 0.6 })
+                }
+                _ => None,
+            }
         }
         _ => {
             let own = match skip_chat {
@@ -481,12 +629,18 @@ pub fn snippet(body: &str, concepts: &[Concept], max: usize, width: usize) -> Ve
         .filter(|(_, line)| line.chars().filter(|letter| letter.is_alphanumeric()).count() > 2)
         .map(|(index, line)| {
             let line_words = words(line);
+            let lower = LazyCell::new(|| fold(line).to_lowercase());
             let score: f64 = concepts
                 .iter()
-                .filter(|concept| {
-                    concept.stems.iter().any(|stem| line_words.iter().any(|word| stem.matches(word)))
+                .map(|concept| {
+                    if concept.stems.iter().any(|stem| line_words.iter().any(|word| stem.matches(word))) {
+                        if concept.weak { 0.3 } else { 1.0 }
+                    } else if concept.word.len() > 2 && lower.contains(&concept.word) {
+                        0.2
+                    } else {
+                        0.0
+                    }
                 })
-                .map(|concept| if concept.weak { 0.3 } else { 1.0 })
                 .sum();
             (score, index, line)
         })

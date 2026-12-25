@@ -40,6 +40,11 @@ pub fn respond(path: &str, user: &str) -> Response<Cow<'static, [u8]>> {
     }
 }
 
+/// For a page that asked for something that could not be made.
+pub fn failed() -> Response<Cow<'static, [u8]>> {
+    response(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", Cow::Borrowed(b"Failed"))
+}
+
 fn response(status: StatusCode, mime: &str, body: Cow<'static, [u8]>) -> Response<Cow<'static, [u8]>> {
     Response::builder()
         .status(status)

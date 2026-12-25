@@ -1,10 +1,10 @@
 //! What `install claude` changes so that every call reads less and nothing stops being available:
-//! an earlier compaction of chats and subagents. On request, MCP servers that the main session never used
+//! a light subagent that Claude may choose and an earlier compaction of chats and subagents. On request, MCP servers that the main session never used
 //! are left to a subagent.
 
 use crate::{
     connect::{changed, read, read_json, write},
-    helpers::{self, FULL, MAIN, WORKER},
+    helpers::{self, FULL, LIGHT, MAIN, WORKER},
     jsonc, launch,
 };
 use anyhow::{Context, Result, ensure};
@@ -166,7 +166,7 @@ fn unwanted(known: &Value, settings: &Value, folder: &Path) -> Result<Vec<String
     all.extend(keys.filter(|key| settings.get(key).is_none()).cloned());
     all.extend(helpers::deleted(folder)?);
     // Notes of an earlier version also name what Memorie does not write any more.
-    all.retain(|name| [WINDOW, AGENT, WORKER, MAIN, FULL].contains(&name.as_str()));
+    all.retain(|name| [WINDOW, AGENT, WORKER, LIGHT, MAIN, FULL].contains(&name.as_str()));
     all.sort();
     all.dedup();
     Ok(all)
@@ -221,13 +221,14 @@ pub(crate) fn add(file: &Path, folder: &Path, savings: &Savings) -> Result<Vec<S
         let value = wanted.iter().find(|(name, _)| *name == key).map(|(_, value)| value.clone());
         let place = settings.get(key).filter(|_| ours(key).is_none()).map(|_| key.to_owned());
         match (place.or_else(|| elsewhere(&settings, key)), value) {
-            (Some(place), Some(_)) => {
-                notes.push(format!("Your settings already choose when to compact ({place}), so that was not changed."));
+            (Some(place), value) => {
+                if value.is_some() {
+                    notes.push(format!("Your settings already choose when to compact ({place}), so that was not changed."));
+                }
                 if ours(key).is_some() {
                     text = with(&text, key, None)?;
                 }
             }
-            (Some(_), None) => {}
             (None, value) => {
                 text = with(&text, key, value.clone())?;
                 keys.extend(value.map(|value| (key.to_owned(), value)));
@@ -304,6 +305,9 @@ pub(crate) fn active(file: &Path, folder: &Path) -> Result<Vec<String>> {
     let mut all = Vec::new();
     if known["off"] == true {
         return Ok(vec!["off, as you chose".to_owned()]);
+    }
+    if has(LIGHT) {
+        all.push(format!("a light subagent that Claude can choose ('{LIGHT}')"));
     }
     if has(WORKER) {
         all.push("subagents compacted near 200,000 tokens".to_owned());

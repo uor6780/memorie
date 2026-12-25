@@ -22,7 +22,7 @@ A project the person forgets goes to `ignored.json` in the data folder: hooks st
 refused there until `memorie join`. If a project has its own hooks too, each event is handled once.
 
 `memorie join` connects the agent that runs it to one project. The app, `install` and `join` keep a launcher at
-`bin/memorie` in the data folder (a symlink; a copy on Windows), and every setting uses that path, so the app can
+`~/.memorie/bin/memorie`, or `bin/memorie` in `MEMORIE_HOME` when that is set (a symlink; a copy on Windows), and every setting uses that path, so the app can
 move. When macOS marked the app as a download, the launcher is a copy without that mark, written only while the app
 the person allowed is running, and `memorie.origin` next to it says where it came from. The window watches `registry.json`, so a project that joins appears by itself. To check this in the real
 web view, without showing a window, run `memorie-app --check --wait-join <seconds>` with an empty `MEMORIE_HOME` and join from another shell.
@@ -45,11 +45,12 @@ agents are in [`guides/`](../guides/) and are built into the program. [agents.md
 | `gather` | Reads many parts of a project in one call, always as exact text |
 | `meter` | Reads real token usage from local chats and replays them to estimate a change |
 | `prefix` | Finds what every chat loads and never uses; turns it off and back on |
+| `share` | Puts a project's map in its repository and keeps it in step, with the user's `git` |
 | `mcp` | MCP server over standard input and output |
 | `cli` | The `memorie` command |
 | `app` | The `memorie-app` window, which embeds `ui/` |
 
-Dependencies point one way: `store`, `digest`, `index`, `search`, `atlas` and `watch`, then `agent`, `mcp` and
+Dependencies point one way: `store`, `digest`, `index`, `search`, `atlas` and `watch`, then `share`, then `agent`, `mcp` and
 `keeper`, then `cli` and `app`. `mcp` also uses `keeper` to compare notes.
 
 ## Hooks
@@ -60,7 +61,6 @@ Dependencies point one way: `store`, `digest`, `index`, `search`, `atlas` and `w
 | `PreCompact` (Claude Code) | Saves requests, rules, files, commands and open errors of the chat, and gives instructions for the summary |
 | `SessionStart` after a compaction | Gives back that handoff, at most 7,000 characters, with ids to open the originals |
 | `UserPromptSubmit` | Saves the prompt; on a confident match, gives at most 500 characters of files, notes and errors. Notices the agent sends itself are ignored |
-| `PreCompact` (Claude Code) | Saves the state of the chat as an event, without AI. Prints nothing |
 | `PreToolUse` | Before an edit, gives what is known about the file; refuses a near-duplicate new file once |
 | `PostToolUse` | Records edits and command results; condenses long output where the agent allows it; once per chat, after the first edit of a file with no purpose, asks the agent to describe it |
 | `PostToolUseFailure` (Claude Code) | Records the failure and adds known errors |
@@ -95,6 +95,7 @@ Rules that every change must keep:
 | `memory_note` | Save a short note |
 | `memory_errors` | List known errors and failed attempts |
 | `memory_guide` | Read a guide |
+| `memory_fault` | Add a fault of Memorie itself to the list. Offered only when the person turned it on |
 
 The server also sends short instructions when it starts and offers the prompt `build_map`.
 

@@ -29,9 +29,16 @@ if [ -n "$identity" ] && [ -n "${MEMORIE_NOTARY_KEY:-}" ]; then notary=yes; fi
 
 "$root/scripts/bundle-macos.sh" release
 mkdir "$work/image"
-ditto --norsrc --noextattr --noqtn "$CARGO_TARGET_DIR/Memorie.app" "$work/image/Memorie.app"
+ditto --norsrc --noextattr --noqtn "$CARGO_TARGET_DIR/bundle.noindex/Memorie.app" "$work/image/Memorie.app"
 ln -s /Applications "$work/image/Applications"
 codesign --verify --deep --strict "$work/image/Memorie.app"
+for program in memorie memorie-app; do
+  for name in $MEMORIE_TARGETS; do
+    case "$name" in aarch64-*) arch=arm64 ;; *) arch=x86_64 ;; esac
+    lipo "$work/image/Memorie.app/Contents/MacOS/$program" -verify_arch "$arch" ||
+      { echo "$program does not run on $arch" >&2; exit 1; }
+  done
+done
 
 # Nothing in a release may show the builder's home folder.
 if grep -rlaF "$HOME" "$work/image/Memorie.app"; then

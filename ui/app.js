@@ -7,7 +7,7 @@ const ago = m => { if (m < 1) return 'just now'; const [n,u] = m < 60 ? [Math.ro
 const ctx = document.createElement('canvas').getContext('2d'), widths = new Map();
 const tw = (s,size) => { let w = widths.get(s); if (w === undefined) { ctx.font = '600 20px -apple-system,system-ui,sans-serif'; widths.set(s, w = ctx.measureText(s).width/20); } return w*size; };
 const seeded = s => { let h = 2166136261; for (const c of s) h = Math.imul(h^c.charCodeAt(0), 16777619); return () => ((h = Math.imul(h^h>>>15, 2246822507)+0x6D2B79F5|0)>>>0)/4294967296; };
-const FORMAT = window.MemorieFormat, LIMITS = [150,24], short = s => s.length > 34 ? s.slice(0,20)+'\u2026'+s.slice(-12) : s;
+const FORMAT = window.MemorieFormat, LIMITS = [150,24], short = (s, most = 34) => s.length > most ? s.slice(0,Math.ceil(most*.6))+'\u2026'+s.slice(-Math.floor(most*.35)) : s;
 const send = m => window.ipc?.postMessage(JSON.stringify(m));
 
 /* ---------- Data ---------- */
@@ -26,7 +26,7 @@ function parse(src) {
   const flows = (src.flows || []).map(f => ({...f, steps:(f.steps || []).map(s => ({...s, n:spot(s.path)}))})); for (const f of flows) { const L = f.steps.map(s => s.n).filter(Boolean); L.forEach((n,i) => i && tie(L[i-1], n, true)); }
   for (const n of loose) { n.parent = n.ends.map(e => e.o).sort((a,b) => b.w-a.w)[0]?.parent || root; n.parent.kids.push(n); }
   const top = Math.max(1, ...files.map(n => n.w)), topL = Math.max(1, ...loose.map(n => n.w));
-  const small = files.length <= 32, mid = files.length <= 40; for (const n of files) { n.s = small ? 1.06+.28*Math.pow(n.w/top,.7) : mid ? 1+.36*Math.pow(n.w/top,.7) : .9+.46*Math.pow(n.w/top,.7); n.ls = small ? 11.6 : 10.5; n.nw = tw(n.tag,n.ls)/2; n.hw = 20*n.s; n.hh = 26*n.s; }
+  const small = files.length <= 32, mid = files.length <= 40; for (const n of files) { n.s = small ? 1.06+.28*Math.pow(n.w/top,.7) : mid ? 1+.36*Math.pow(n.w/top,.7) : .9+.46*Math.pow(n.w/top,.7); n.ls = small ? 11.6 : 10.5; if (!mid) n.tag = short(n.name, 20); n.nw = tw(n.tag,n.ls)/2; n.hw = 20*n.s; n.hh = 26*n.s; }
   for (const n of loose) { n.s = .8+.5*Math.sqrt(n.w/topL); n.hw = n.hh = 8.5*n.s; }
   return {...src, flows, wide, place:src.root, name:root.name, nodes, by, root, bare:!all.length, errors:src.failing ? src.failing.length : all.reduce((s,n) => s+n.err, 0), when:all.length ? Math.min(...all.map(n => n.when)) : 0, mark:FORMAT.mark(src), shut:new Set()};
 }
@@ -62,24 +62,24 @@ function* growing(P) {
   const hubs = P.nodes.filter(n => (n.kind === 'folder' || n.kind === 'core') && open(n));
   for (const f of hubs) { f.text = f.tag; const core = f.kind === 'core', w = tw(f.text, core ? 21 : 13); f.hw = core ? w/2+20 : Math.max(20, w/2+3); f.hh = core ? 24 : 25;
     f.files = P.shut.has(f) ? [] : f.kids.filter(k => k.kind === 'file'); f.sub = P.shut.has(f) ? [] : f.kids.filter(k => k.kind === 'folder'); if (P.shut.has(f)) f.text += `  ${count(f)}`; }
-  const files = hubs.flatMap(f => f.files), named = files.slice().sort((a,b) => b.w-a.w).slice(0, files.length <= 32 ? 32 : Math.round(files.length*.36)), air = files.length <= 40 ? 17 : 7;
-  for (const n of named) { n.label = true; n.foot = 14; }
+  const files = hubs.flatMap(f => f.files), air = files.length <= 40 ? 17 : 7;
+  for (const n of files) { n.label = true; n.foot = 14; } // A page without its name says nothing.
   const box = n => ({w:Math.max(n.hw, n.label ? n.nw : 0), t:n.hh, b:n.hh+n.foot});
   // Ring of a folder: free arcs between its branches, files spread over them.
   const slots = (f, r, gaps) => { const n = f.files.length, sq = f.kind === 'core' ? [r+34,r*.86] : [r*1.04,r], out = []; if (!n) return out;
     const free = [], G = gaps.slice().sort((a,b) => a-b), pad = f.kind === 'core' ? .3 : clamp(26/r,.2,.5);
     if (!G.length) free.push([0,2*PI]); else G.forEach((g,i) => { const z = i+1 < G.length ? G[i+1] : G[0]+2*PI; if (z-g > pad*2+.05) free.push([g+pad, z-pad]); });
-    const step = Math.min(free.reduce((s,a) => s+a[1]-a[0], 0)/n, n < 5 ? (air > 7 ? 104 : 78)/r : 9);
+    const step = Math.min(free.reduce((s,a) => s+a[1]-a[0], 0)/n, n < 5 ? Math.max(air > 7 ? 104 : 78, 2*Math.max(...f.files.map(k => box(k).w))+air+4)/r : 9); // Wide names need their room on the ring, or it grows without end.
     const far = f.up ?? 0; // Few files gather on the far side of the folder.
     let left = n; const arcs = free.map(a => ({a, len:a[1]-a[0], n:0})); while (left--) { arcs.sort((p,q) => q.len/(q.n+1)-p.len/(p.n+1)); arcs[0].n++; }
     for (const {a,len,n:k} of arcs) { const s = Math.min(step*1.15, len/k), m = (a[0]+a[1])/2; for (let i = 0; i < k; i++) { const t = m+(i-(k-1)/2)*s; out.push([Math.cos(t)*sq[0], Math.sin(t)*sq[1], t]); } }
     return out; };
-  const fixed = P.fixed; const place = f => { for (let r = f.kind === 'core' ? (air > 7 ? 104 : 84) : 58; ; r += 3) { const s = slots(f, r, f.gaps || []); f.r = r; f.slots = s; if (r > 260) return;
+  const fixed = P.fixed; const place = f => { for (let r = f.kind === 'core' ? (air > 7 ? 104 : 84) : 58; ; r += 3) { const s = slots(f, r, f.gaps || []); f.r = r; f.slots = s; if (r > 520) return;
       const b = {w:Math.max(...f.files.map(n => box(n).w), 0), t:Math.max(...f.files.map(n => n.hh), 0)}; let bad = false; const L = f.files.map((n,i) => ({x:s[i][0], y:s[i][1], ...box(n)}));
       for (let i = 0; i < L.length && !bad; i++) { const p = L[i]; if (Math.abs(p.x) < p.w+f.hw+7 && p.y+p.b+air > -f.hh && p.y-p.t-air < f.hh) bad = true; for (let j = 0; j < i; j++) { const q = L[j]; if (Math.abs(p.x-q.x) < p.w+q.w+air && p.y+p.b+air > q.y-q.t && q.y+q.b+air > p.y-p.t) { bad = true; break; } } }
       if (!bad) return; } };
-  hubs.forEach(f => { f.x = f.y = 0; f.gaps = f.files.length ? [0] : []; f.files.sort((a,b) => b.w-a.w); f.files = f.files.filter((_,i) => i%2).reverse().concat(f.files.filter((_,i) => !(i%2))); place(f); const m = Math.max(...f.files.map(n => n.hh), 0); f.X = f.files.length ? f.r+30+(f.kind === 'core' ? 34 : 0) : f.hw+8; f.Y = f.files.length ? f.r+m*.9 : f.hh+8; if (f.files.length < 4 && f.kind !== 'core' && f.files.length) { f.X *= .86; f.Y *= .86; } });
-  const area = hubs.reduce((s,f) => s+4*f.X*f.Y, 0), W = Math.max(760, Math.sqrt(area*1.62*1208/880), fixed ? fixed.area[0] : 0), H = W*880/1208;
+  hubs.forEach(f => { f.x = f.y = 0; { const k = f.sub.length+(f.parent ? 1 : 0); f.gaps = f.files.length ? Array.from({length:Math.max(1,k)}, (_,i) => i*2*PI/Math.max(1,k)) : []; } /* as many gaps as branches, so the ring keeps this size */ f.files.sort((a,b) => b.w-a.w); f.files = f.files.filter((_,i) => i%2).reverse().concat(f.files.filter((_,i) => !(i%2))); place(f); const m = Math.max(...f.files.map(n => n.hh), 0); f.X = f.files.length ? f.r+Math.max(30, ...f.files.map(n => box(n).w))+(f.kind === 'core' ? 34 : 0) : f.hw+8; f.Y = f.files.length ? f.r+m*.9 : f.hh+8; if (f.files.length < 4 && f.kind !== 'core' && f.files.length) { f.X *= .86; f.Y *= .86; } });
+  const area = hubs.reduce((s,f) => s+4*f.X*f.Y, 0), W = Math.max(760, Math.sqrt(area*1.5*1208/880), fixed ? fixed.area[0] : 0), H = W*880/1208;
   const home = f => { while (f && !hubs.includes(f)) f = f.parent; return f; }, tie = new Map();
   const seen = new Set(), links = [], extra = [], per = new Map(); for (const n of files) for (const {o,e} of n.ends) if (o.kind === 'file' && files.includes(o)) { const k = [n.id,o.id].sort().join('>'); if (seen.has(k)) continue; seen.add(k); extra.push({e, a:e.a, b:e.b, w:Math.sqrt(e.a.w*e.b.w)}); }
   // At rest: every link inside a folder and the strongest ones between folders. The others appear with their file.
@@ -90,7 +90,7 @@ function* growing(P) {
      out again. They are always added in the same order, so the result is the same to the last bit. */
   const X = hubs.map(f => f.X), Y = hubs.map(f => f.Y), wall = new Float64Array(N), over = new Float64Array(N*N), up = new Float64Array(N), way = new Float64Array(N*N*6), ways = new Uint8Array(N*N), pull = new Float64Array(ties.length), near = files.length > 60 ? 2.4 : 9, below = hubs.map((_,i) => par.flatMap((p,j) => p === i ? [j] : [])), tied = hubs.map((_,i) => ties.flatMap(([a,b],k) => a === i || b === i ? [k] : []));
   const walls0 = (o,i) => { const [x,y] = o[i]; wall[i] = 9*(Math.max(0,X[i]-x)+Math.max(0,x+X[i]-W)+Math.max(0,Y[i]-y)+Math.max(0,y+Y[i]-H)); const p = par[i]; up[i] = p < 0 ? near*Math.hypot(x-W/2,y-H/2) : .55*Math.hypot(x-o[p][0], y-o[p][1]); };
-  const pair = (o,i,j) => { const a = o[i], b = o[j], ox = X[i]+X[j]+16-Math.abs(a[0]-b[0]), oy = Y[i]+Y[j]+14-Math.abs(a[1]-b[1]); over[i*N+j] = ox > 0 && oy > 0 ? 8*Math.min(ox,oy)+40 : 0; };
+  const pair = (o,i,j) => { const a = o[i], b = o[j], ox = X[i]+X[j]+16-Math.abs(a[0]-b[0]), oy = Y[i]+Y[j]+14-Math.abs(a[1]-b[1]); over[i*N+j] = ox > 0 && oy > 0 ? 14*Math.min(ox,oy)+50 : 0; };
   const pass = (o,i,j) => { const p = par[i]; if (p < 0 || j === i || j === p) return; const at = i*N+j, P0 = o[p], x = o[i][0], y = o[i][1], q = o[j]; let n = 0; if (Math.min(P0[0],x)-q[0] < X[j] && q[0]-Math.max(P0[0],x) < X[j] && Math.min(P0[1],y)-q[1] < Y[j] && q[1]-Math.max(P0[1],y) < Y[j]) for (let k = 0; k < 5; k++) { const t = SPOTS[k], dx = (P0[0]+(x-P0[0])*t-q[0])/X[j], dy = (P0[1]+(y-P0[1])*t-q[1])/Y[j], e = dx*dx+dy*dy; if (e < 1) way[at*6+n++] = 90*(1-e)+30; } if (j < i && par[j] >= 0 && cross(P0,o[i],o[par[j]],q)) way[at*6+n++] = 260; ways[at] = n; };
   const tug = (o,k) => { const [i,j,v] = ties[k]; pull[k] = .34*v**.8*Math.hypot(o[i][0]-o[j][0], o[i][1]-o[j][1]); };
   const sum = () => { let s = 0; for (let i = 0; i < N; i++) { s += wall[i]; for (let j = 0, at = i*N; j < i; j++, at++) if (over[at]) s += over[at]; s += up[i]; if (par[i] >= 0) for (let j = 0, at = i*N; j < N; j++, at++) for (let k = 0, n = ways[at]; k < n; k++) s += way[at*6+k]; } for (let k = 0; k < pull.length; k++) s += pull[k]; return s; };
@@ -136,18 +136,21 @@ function* growing(P) {
   const done = [], onBox = (z,x,y,n,m) => { for (let i = 1; i < z.length; i++) for (const q of [0,.33,.67,1]) if (Math.abs(z[i-1][0]+(z[i][0]-z[i-1][0])*q-x) < n.hw+m && Math.abs(z[i-1][1]+(z[i][1]-z[i-1][1])*q-y) < n.hh+m) return true; return false; };
   const cuts = (a,z,pts) => { for (let i = 1; i < pts.length; i++) if (cross(a,z,pts[i-1],pts[i])) return true; return false; };
   const faults = (n,x,y,a,on,host) => { let s = 0; const z = [x,y]; for (const b of P.tree) { if (onBox(b.pts,x,y,n,3)) s += 15; if (cuts(a,z,b.pts)) s += 1; } for (const l of links) if (l !== on) { if (onBox(l.pts,x,y,n,3)) s += 9; if (cuts(a,z,l.pts)) s += 4; } else if (onBox(l.pts,x,y,n,3)) s += 9;
-    for (const m of [...all,...done]) { const w = m.kind === 'file' ? half(m) : m.hw, f = (m.foot||0)/2; if (Math.abs(x-m.x) < w+n.hw+5 && Math.abs(y-m.y-f) < m.hh+f+n.hh+5) s += 30; if (m !== host) for (let q = .1; q < .95; q += .1) if (inBox(a[0]+(x-a[0])*q, a[1]+(y-a[1])*q, m, 1)) { s += 9; break; } }
+    for (const m of [...all,...done]) { const w = m.kind === 'file' ? half(m) : m.hw, f = (m.foot||0)/2; if (Math.abs(x-m.x) < w+n.hw+5 && Math.abs(y-m.y-f) < m.hh+f+n.hh+5) s += 400; if (m !== host) for (let q = .1; q < .95; q += .1) if (inBox(a[0]+(x-a[0])*q, a[1]+(y-a[1])*q, m, 1)) { s += 9; break; } }
     for (const f of hubs) for (const k of f.files) if (k !== host && onBox([[f.x,f.y],[k.x,k.y]],x,y,n,2)) s += 9; return s; };
   const tidy = n => faults(n,n.x,n.y,n.at,n.on,n.on ? null : n.host) < 4;
   const retry = function* (n) { // The nearest spot was not clean: try the whole link, then the other files the comment is about.
     let top = null; const L = [n.on, ...links.filter(l => l !== n.on && n.ends.some(e => e.o === l.a) && n.ends.some(e => e.o === l.b))].filter(Boolean), spots = [...L.flatMap((l,i) => [8,6,10,4,12].map(k => [l.pts[k], l, null, i*25])), ...n.ends.map(e => e.o).filter(o => o.kind === 'file' && o.x !== undefined).map((o,i) => [[o.x,o.y], null, o, i*25])];
     for (const [c,on,host,late] of spots) for (let r = 8; r < 190; r += 7) for (let a = (yield, 0); a < 2*PI; a += PI/20) { const x = c[0]+Math.cos(a)*(r+n.hw), y = c[1]+Math.sin(a)*(r+n.hh+(host ? host.hh*.6 : 0)); if (x-n.hw < -10 || x+n.hw > W+10 || y-n.hh < -10 || y+n.hh > H+10) continue; const s0 = r+late; if (top && s0 >= top[0]) continue; const p = host ? rim(host,[x,y],0) : c, s = s0+faults(n,x,y,p,on,host)*60; if (!top || s < top[0]) top = [s,x,y,p,on,host]; }
     if (top) { let h; [n.bad,n.x,n.y,n.at,n.on,h] = top; if (h) n.host = h; } };
+  const covers = n => [...all,...done].some(m => { const f = (m.foot||0)/2; return Math.abs(n.x-m.x) < (m.kind === 'file' ? half(m) : m.hw)+n.hw+2 && Math.abs(n.y-m.y-f) < m.hh+f+n.hh+2; });
   for (const n of P.notes) { yield; const t = n.on ? n.on.pts[8] : [n.host.x,n.host.y]; let top = null; for (let r = 24; r < 230; r += 7) for (let a = (yield, 0); a < 2*PI; a += PI/16) { const x = t[0]+Math.cos(a)*(r+n.hw*.7), y = t[1]+Math.sin(a)*(r+n.hh*.5); if (x-n.hw < -6 || x+n.hw > W+6 || y-n.hh < -6 || y+n.hh > H+6) continue; let s = r*1.5;
       for (const m of [...all,...done]) { const w = m.kind === 'file' ? half(m) : m.hw, ox = w+n.hw+8-Math.abs(x-m.x), oy = m.hh+n.hh+8+(m.foot||0)/2-Math.abs(y-m.y-(m.foot||0)/2); if (ox > 0 && oy > 0) s += 500+Math.min(ox,oy)*20; for (const q of [.2,.35,.5,.65,.8]) if ((n.on || m !== n.host) && inBox(t[0]+(x-t[0])*q, t[1]+(y-t[1])*q, m, 2)) s += 600; }
       for (const l of links) if (l !== n.on && l.a !== n.host && l.b !== n.host) for (let i = 2; i < 17; i += 2) if (cross(t,[x,y],l.pts[i-2],l.pts[i])) s += 90;
       const hit = (z,v) => { for (const p of z) if (Math.abs(p[0]-x) < n.hw+4 && Math.abs(p[1]-y) < n.hh+4) s += v; }; for (const l of links) hit(l.pts, 300); for (const b of P.tree) hit(b.pts, 300); for (const f of hubs) for (const m of f.files) for (const u of [.3,.45,.6,.75]) if (Math.abs(f.x+(m.x-f.x)*u-x) < n.hw+3 && Math.abs(f.y+(m.y-f.y)*u-y) < n.hh+3) s += 200; if (!top || s < top[0]) top = [s,x,y]; }
-    [n.bad,n.x,n.y] = top; n.at = n.on ? t : rim(n.host,[n.x,n.y],0); if (!tidy(n)) yield* retry(n); done.push(n); }
+    [n.bad,n.x,n.y] = top; n.at = n.on ? t : rim(n.host,[n.x,n.y],0); if (!tidy(n)) yield* retry(n); if (!covers(n)) { done.push(n); continue; }
+    const h = n.ends.map(e => e.o).find(o => o.kind === 'file' && o.x !== undefined); if (h) { n.marked = true; n.on = null; n.lines = null; n.host = h; h.marks.push(n); } else done.push(n); } // No room anywhere: a mark on its page, never a card on top of another.
+  P.notes = done;
   // Links that only show on demand go around pages, comments and the project name, and stay on the canvas.
   const B = bounds(P), walls = [...all, ...P.notes]; for (const l of extra) { yield; let top = null; const {a,b} = l, dx = b.x-a.x, dy = b.y-a.y, len = Math.hypot(dx,dy), V = [0,.12,-.12,.26,-.26,.42,-.42,.6,-.6,.85,-.85,1.15,-1.15]; for (const u of [.3,.12,.55]) for (const v of V) for (const w of V) { const c = [a.x+dx*u-dy*v, a.y+dy*u+dx*v], d = [b.x-dx*u-dy*w, b.y-dy*u+dx*w], base = (Math.abs(v)+Math.abs(w))*len*.22+Math.abs(v-w)*len*.12+(u === .3 ? 0 : 8); if (top && base >= top[0]) continue; const p = rim(a,c), q = rim(b,d), z = bez(p,c,d,q,28), by = close(walls,p,c,d,q,5); let s = base, hit = 0; for (let i = 1; i < 28 && (!top || s < top[0]); i++) { const [x,y] = z[i]; if (x < B[0]-6 || x > B[2]+6 || y < B[1]-6 || y > B[3]+6) { s += 160; hit++; } for (const n of by) if (n === a || n === b ? i > 2 && i < 26 && inBox(x,y,n,-1) : inBox(x,y,n,3)) { s += 160; hit++; } } if (!top || s < top[0]) top = [s,p,c,d,q,z.filter((_,i) => !(i%2) || i === 28),hit]; } [l.cost,l.p,l.c,l.d,l.q,l.pts,l.over] = top; if (l.over) around(l, walls, B); }
   seat(files, P);
@@ -225,7 +228,7 @@ function focusOf(t) { // What belongs to the thing under the pointer: nodes, lin
   const P = S.P, lit = new Set([t]), on = new Set(), limbs = new Set(), twigs = new Set(), group = t.kind === 'folder', F = {lit, on, limbs, twigs, dim:true};
   const notesOf = has => { for (const n of P.notes) if (n.on ? on.has(n.on) && (group || has(n.on.a) || has(n.on.b)) : has(n.host)) lit.add(n); };
   if (t.steps) { lit.delete(t); const L = t.steps.map(s => s.n).filter(n => n?.x !== undefined).slice(0, S.step); L.forEach((n,i) => { lit.add(n); if (i) for (const l of P.links) if (l.a === n && l.b === L[i-1] || l.b === n && l.a === L[i-1]) on.add(l); }); return F; }
-  if (t === ERRORS) { lit.delete(t); if (!S.live.some(n => n.err)) for (const n of S.live) lit.add(n); for (const n of S.live) if (n.err) { lit.add(n); for (const m of n.marks) lit.add(m); } return F; }
+  if (t === ERRORS) { lit.delete(t); for (const n of S.live) if (n.err) { lit.add(n); for (const m of n.marks) lit.add(m); } return F; }
   if (t.pts) { on.add(t); lit.delete(t); lit.add(t.a); lit.add(t.b); for (const n of P.notes) if (n.on === t) lit.add(n); }
   else if (t.kind === 'core') { for (const b of P.tree) if (b.a === t) { limbs.add(b.b.id); lit.add(b.b); } }
   else if (group) { const own = new Set(), walk = f => { lit.add(f); limbs.add(f.id); for (const k of f.files || []) { own.add(k); lit.add(k); twigs.add(k.id); } for (const k of f.sub || []) walk(k); }; walk(t);
@@ -235,8 +238,9 @@ function focusOf(t) { // What belongs to the thing under the pointer: nodes, lin
   else { for (const {o} of t.ends) if (o.x !== undefined) lit.add(o); if (t.host) lit.add(t.host); for (const l of P.links) if (lit.has(l.a) && lit.has(l.b)) on.add(l); }
   for (const n of [...lit]) if (n.kind === 'file') for (const m of n.marks) lit.add(m); // A mark is part of its page.
   return F; }
+const marked = () => S.live.some(n => n.err); // Errors can be in files outside the map: then nothing is lit.
 function paint() {
-  const P = S.P; if (!P) return; const found = S.q.trim() && !S.flow ? hits() : null, t = S.flow ||  S.sel || (S.pin ? ERRORS : found ? null : S.hover?.kind === 'core' ? null : S.hover);
+  const P = S.P; if (!P) return; const found = S.q.trim() && !S.flow ? hits() : null, t = S.flow ||  S.sel || (S.pin && marked() ? ERRORS : found ? null : S.hover?.kind === 'core' || S.hover === ERRORS && !marked() ? null : S.hover);
   const F = t ? focusOf(t) : {lit:new Set(found || []), on:new Set(), limbs:new Set(), twigs:new Set()}; S.route = [];
   if (S.sel) for (const k of F.on) S.route.push(...k.pts);
   map.classList.toggle('focus', !!(t || found)); map.classList.toggle('errs', t === ERRORS); $('#errors').setAttribute('aria-pressed', !!S.pin); const E = S.els;
@@ -245,7 +249,7 @@ function paint() {
   for (const n of S.live) if (n.el) { n.el.classList.toggle('lit', F.lit.has(n)); n.el.classList.toggle('sel', n === S.sel); }
   S.lit = t || found ? F.lit : null; names(); $('#hits').textContent = found ? found.length : ''; tipAt(); state3(); }
 function tipAt() { const over = S.hover?.pts && S.hover.e?.why ? S.hover.e : null; if (over && S.mouse) { tip.hidden = false; tip.textContent = `${over.why}\n${byName(over.by)}`; const [w] = size(), [x,y] = S.mouse; tip.style.left = clamp(x+14, 6, w-tip.offsetWidth-6)+'px'; tip.style.top = (y-tip.offsetHeight-12 < 6 ? y+18 : y-tip.offsetHeight-12)+'px'; return; }
-  const n = S.tip, hub = n?.kind === 'folder' || n?.kind === 'core', weight = hub ? S.P.sizes?.[n.kind === 'core' ? '' : n.id] : '', left = hub && !S.P.shut.has(n) && n.more ? n.more.length : 0; tip.hidden = !n || n === S.sel || !(n.marked || weight || left || n.kind === 'file' && !n.nm?.classList.contains('on')); tip.classList.toggle('weight', !!weight && !tip.hidden); if (tip.hidden) return;
+  const n = S.tip, hub = n?.kind === 'folder' || n?.kind === 'core', weight = hub ? S.P.sizes?.[n.kind === 'core' ? '' : n.id] : '', left = hub && !S.P.shut.has(n) && n.more ? n.more.length : 0; tip.hidden = !n || n === S.sel || !(n.marked || weight || left || n.kind === 'file' && (n.tag !== n.name || !n.nm?.classList.contains('on'))); tip.classList.toggle('weight', !!weight && !tip.hidden); if (tip.hidden) return;
   tip.textContent = n.marked ? n.host.marks.map(m => m.name).join('\n') : hub ? weight || '' : n.name; if (left) { const small = document.createElement('small'); small.textContent = `${left} small ${left === 1 ? 'file is' : 'files are'} not drawn`; tip.append(small); } const {x,y,k} = S.v, [w] = size(), tw2 = tip.offsetWidth, b = D3 ? box3(n) : {x:n.x*k+x, y:n.y*k+y, h:n.hh*2*k}; if (!b) { tip.hidden = true; return; } let ty = b.y-b.h/2-8-tip.offsetHeight; if (ty < 6) ty = b.y+b.h/2+10; tip.style.left = clamp(b.x-tw2/2, 6, w-tw2-6)+'px'; tip.style.top = ty+'px'; }
 function names() { // The main files are always named, every file once there is room or when it stands out.
   const k = S.v.k, big = k > S.k0*1.6, size = l => Math.min(l, 13/k); for (const n of S.live) if (n.kind === 'file' && n.el) { n.nm.classList.toggle('on', !!(n.label || big || S.lit?.has(n))); n.nm.classList.toggle('lit', !!S.lit?.has(n)); if (nameAt !== k) { const fs = size(n.ls); n.nm.setAttribute('font-size', fs.toFixed(2)); n.nm.setAttribute('y', f1(n.hh+fs*1.12+.6)); n.el.querySelector('.kb').style.display = n.fs*k < 5.5 ? 'none' : ''; } } nameAt = k; }
@@ -265,10 +269,10 @@ const zoom = (x,y,f,soft) => { const v = S.to || S.v, k = clamp(v.k*f,.3,6), r =
    and takes over when 3D is not available. Adding ?flat to the address keeps the SVG map. */
 let D3 = null, follow = 0; const box3 = n => { try { const b = D3 && D3.screen(n.id); return b && isFinite(b.x) && isFinite(b.y) ? b : null; } catch { return null; } };
 function scene() { const P = S.P, L = S.live.filter(n => !n.marked || n.first), folder = n => n?.kind === 'folder' ? n.id : null, deep = n => { let d = 0; for (let p = n.parent; p; p = p.parent) d++; return d; };
-  const nodes = L.map(n => ({id:n.id, kind:n.marked ? 'chat' : n.kind, name:n.text && n.files ? n.text : n.marked || n.lines ? n.name : n.tag, x:n.x, y:n.y, w:n.hw*2, h:n.hh*2, size:n.size || '', icon:n.kind === 'file' ? iconOf(n) : null, err:n.err || 0, label:n.kind !== 'file' || !!n.label, group:folder(n.kind === 'file' || n.kind === 'folder' ? n.parent : n.host?.parent), text:n.lines && !n.marked ? n.name : '', depth:deep(n)}));
+  const nodes = L.map(n => ({id:n.id, kind:n.marked ? 'chat' : n.kind, name:n.text && n.files ? n.text : n.marked || n.lines ? n.name : n.tag, x:n.x, y:n.y, w:n.hw*2, h:n.hh*2, size:n.size || '', icon:n.kind === 'file' ? iconOf(n) : null, err:n.err || 0, label:n.kind !== 'file' || !!n.label, reach:Math.max(n.hw, n.label ? n.nw : 0), foot:n.foot || 0, group:folder(n.kind === 'file' || n.kind === 'folder' ? n.parent : n.host?.parent), text:n.lines && !n.marked ? n.name : '', depth:deep(n)}));
   const links = [...P.tree.map(b => ({a:b.a.id, b:b.b.id, kind:'branch', w:b.a === P.root ? 6 : 4.5, rest:true})), ...L.filter(n => n.files).flatMap(f => f.files.map(n => ({a:f.id, b:n.id, kind:'twig', w:2, rest:true}))), ...P.links.map(l => ({a:l.a.id, b:l.b.id, kind:'link', w:heft(l), rest:!l.more, why:!!l.e?.why, fresh:!!S.news?.ties.has(l.a.id+'>'+l.b.id)})), ...L.filter(n => n.host && n.kind !== 'file').map(n => ({a:n.id, b:n.host.id, kind:'stem', w:1.2, rest:true}))];
   if (S.news) { for (const n of nodes) n.fresh = S.news.ids.has(n.id); for (const n of S.news.gone) { nodes.push({id:n.id, kind:n.marked ? 'chat' : n.kind, name:n.text && n.files ? n.text : n.tag, x:n.x, y:n.y, w:n.hw*2, h:n.hh*2, size:n.size || '', icon:n.kind === 'file' ? iconOf(n) : null, err:0, label:!!n.label, group:folder(n.parent), text:n.lines && !n.marked ? n.name : '', gone:true}); if (n.kind === 'file') links.push({a:n.parent.id, b:n.id, kind:'twig', w:2, rest:true}); } }
-  return {id:P.id, name:P.name, nodes, links, whole:P.whole ? shown(P.whole).filter(n => !n.marked || n.first).map(n => ({id:n.id, kind:n.marked ? 'chat' : n.kind, x:n.x, y:n.y, w:n.hw*2, h:n.hh*2})) : null}; }
+  return {id:P.id, name:P.name, nodes, links, whole:P.whole ? shown(P.whole).filter(n => !n.marked || n.first).map(n => ({id:n.id, kind:n.marked ? 'chat' : n.kind, x:n.x, y:n.y, w:n.hw*2, h:n.hh*2, group:folder(n.kind === 'file' || n.kind === 'folder' ? n.parent : n.host?.parent), reach:Math.max(n.hw, n.label ? n.nw : 0), foot:n.foot || 0})) : null}; }
 const past = new Set(), drop = d => { past.delete(d); d.view.destroy(); d.layer.remove(); }; let shown3 = null; // The map in use: its view, its layer and whether it has been drawn.
 function unmount3() { cancelAnimationFrame(follow); for (const d of past) drop(d); if (shown3) { const d = shown3; shown3 = D3 = null; d.view.destroy(); } $('#space').replaceChildren(); $('#project').classList.remove('three'); }
 function mount3(keep, other) { // The new version is drawn underneath and shown once its logos are ready. Until then the last one that was drawn stays.
@@ -333,7 +337,7 @@ const errors = $('#errors'); errors.addEventListener('pointerenter', () => { if 
 errors.addEventListener('focus', () => { if (errors.matches(':focus-visible')) hover(ERRORS); }); errors.addEventListener('blur', () => hover(null));
 const failing = $('#failing'), shutErrors = () => { failing.hidden = true; errors.setAttribute('aria-expanded', false); };
 errors.addEventListener('click', () => { const on = !S.pin; select(null); S.pin = on; failing.hidden = !on; errors.setAttribute('aria-expanded', on); paint(); });
-failing.addEventListener('click', e => { const b = e.target.closest('button'), n = b && S.P.by.get(b.dataset.file); if (n?.x !== undefined) { shutErrors(); select(n); } });
+failing.addEventListener('click', e => { const b = e.target.closest('button'), n = b && S.P.by.get(b.dataset.file); if (!n) return; for (let f = n.parent; f; f = f.parent) if (S.P.shut.has(f)) { act(f); break; } const m = S.P.by.get(n.id); if (m?.x !== undefined) { shutErrors(); select(m); } }); // A closed folder opens for the file inside it.
 map.addEventListener('pointerleave', () => { if (!drag) hover(null); });
 map.addEventListener('focusin', e => { if (!quietly && e.target.matches(':focus-visible')) hover(hit(e)); });
 map.addEventListener('focusout', () => hover(null));
@@ -456,9 +460,9 @@ addEventListener('hashchange', route); addEventListener('resize', () => { if (S.
 /* ---------- What the project offers ---------- */
 const tools = $('#tools');
 const forgetButton = $('#forget'), sure = $('#sure');
-function bar() { const P = S.P; if (!P) return; const n = P.errors, weight = P.sizes?.[''] || ''; $('#weight').textContent = weight; $('#weight').hidden = !weight; errors.innerHTML = errorText(n); errors.disabled = !n; errors.classList.toggle('red', !!n); $('#facts').hidden = P.bare;
+function bar() { const P = S.P; if (!P) return; const n = P.errors, weight = P.sizes?.[''] || ''; $('#weight').textContent = weight; $('#weight').hidden = !weight; errors.innerHTML = errorText(n)+(n ? '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.500 3.500 3.500 3.500-3.500"/></svg>' : ''); errors.disabled = !n; errors.classList.toggle('red', !!n); $('#facts').hidden = P.bare;
   $('#gone').hidden = !P.missing; $('#gone').title = P.place || ''; tools.hidden = false;
-  failing.innerHTML = (P.failing || []).map(e => `<button type="button" data-file="${esc(e.path || '')}"><b>${esc(e.path ? e.path+(e.line ? ':'+e.line : '') : e.command)}</b><span>${esc(e.message)}</span></button>`).join(''); if (!n) { if (!failing.hidden) S.pin = false; shutErrors(); } }
+  failing.innerHTML = (P.failing || []).map(e => { const tag = e.path && P.by.get(e.path) ? 'button' : 'div'; return `<${tag} class="fault" ${tag === 'button' ? 'type="button" ' : ''}data-file="${esc(e.path || '')}"><b>${esc(e.path ? e.path+(e.line ? ':'+e.line : '') : e.command)}</b><span>${esc(e.message)}</span></${tag}>`; }).join(''); /* Only what is on the map can be pressed. */ if (!n) { if (!failing.hidden) S.pin = false; shutErrors(); } }
 const shutForget = () => { sure.hidden = true; forgetButton.setAttribute('aria-expanded', false); };
 forgetButton.addEventListener('click', () => { const open = sure.hidden; shutForget(); if (!open) return; $('#sure b').textContent = `Forget ${S.P.name}?`; sure.hidden = false; forgetButton.setAttribute('aria-expanded', true); $('#keep').focus({preventScroll:true}); });
 $('#keep').addEventListener('click', () => { shutForget(); forgetButton.focus(); }); $('#yes').addEventListener('click', () => { send({cmd:'forget', project:S.P.id}); shutForget(); });

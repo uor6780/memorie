@@ -7,6 +7,21 @@ One memory per project, shared by all your coding agents. Free, local and writte
   <img src="docs/images/readme/hero-light.webp" alt="Memorie draws a project as a map of folders, files and notes, with one note open: Trees block the signal." width="100%">
 </picture>
 
+## Your data is yours
+
+**We keep nobody's data.** You run your own Memorie, on your own computer, and you control it. There is no account, no server and no
+telemetry: nothing it stores is sent to us.
+
+- **You control it.** Read, export or erase what it knows, and disconnect any agent, whenever you want.
+- **You decide when to update.** New versions improve it, and none installs itself.
+- **It is secured.** Known kinds of passwords and keys are removed before text is saved, only your user account can open the memory's folder, and
+  the installer checks every download before using it.
+
+Text leaves your computer in two cases: what Memorie gives your agent goes to that agent's provider with the rest of the chat, and
+a project map that you share, or join, goes to that project's Git repository.
+
+[Privacy](docs/PRIVACY.md), [security](.github/SECURITY.md), and [every file it writes, with the code that proves it](docs/trust.md).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/shared-memory-dark.webp">
   <img src="docs/images/readme/shared-memory-light.webp" alt="Two Memorie cards over the project map: what one agent noted on merge.ts, and a related note updated by another agent." width="100%">
@@ -38,7 +53,7 @@ downloads, so the app opens without its warning. Then connect Claude Code, once 
 ```
 
 Start a new chat in any Git project and it appears in Memorie. `uninstall claude` in place of `install claude` takes the connection
-back out. To do both steps at once, end the first line with `sh -s -- --connect claude`.
+back out. To do both steps at once, end the first line with `sh -s -- --connect claude`. To update, run the first line again, then open Memorie.
 
 **Or with the disk image:** [download Memorie.dmg](https://getmemorie.pages.dev/Memorie.dmg), drag it to Applications and open it. Apple
 has not signed it, so allow the first opening in System Settings, Privacy & Security, Open Anyway. You can also
@@ -50,32 +65,26 @@ Tell your agent:
 
 > Share this project's Memorie map in its repository.
 
-Teammates with Memorie load it, and everyone's updates travel through Git. It carries notes, never prompts or command output.
+Teammates with Memorie load it, and everyone's updates travel through Git. It carries what files are for, links, flows and notes, never prompts or command output.
 In a public repository, the notes are public. [How it works](docs/usage.md#share-the-map-with-your-team).
-
-## Is it safe?
-
-Connecting adds hooks that store your prompts and command output on your computer, and it changes Claude Code's settings. Nobody
-independent has audited it yet. You can check it: [what it writes, and the code that proves it](docs/trust.md),
-[privacy](docs/PRIVACY.md), [security](.github/SECURITY.md) and [dependencies](docs/THIRD_PARTY.md).
 
 ## Fewer tokens
 
-Claude and its subagents keep every tool, skill and connector. Memorie saves by compacting long chats and subagents
-earlier and by shortening long output. **How much this version saves has not been measured.**
+Claude keeps every tool, skill and connector, and so do its general subagents. Memorie adds three ways to spend less:
 
-Up to 0.1.2, subagents started much smaller because they had fewer tools, and a large test cost 48% less. They could not
-use every skill or connector, so that was taken out, and most of that saving with it.
-[Every result, good and bad](docs/evaluation.md).
+- **A light subagent, `memorie-light`,** for work that needs only files, the shell, the web and the memory. Its first call is about 9,650
+  tokens against 26,800 in a large setup. Claude chooses when to use it.
+- **Earlier compaction** of long chats and subagents.
+- **Shorter command output,** with the original kept in the memory.
+
+These are sizes, not a saving on whole tasks, which has not been measured for this version. [Every result, good and bad](docs/evaluation.md).
 
 ## Good to know
 
 - **Early version.** It has only been run on macOS, and Claude Code is the only agent tried for real. The
   connections for Codex, Cursor, Gemini and others were tested with simulated clients.
-- **Your data stays on your computer** unless you share a map or load a shared one. No accounts, no AI inside, and the program itself opens no
-  connections; it runs your `git` to sync the maps you share. What Memorie gives an agent
-  does reach that agent's provider, like the rest of the chat.
+- **No AI inside.** Search and every automatic step are plain code.
 - **Open source** under the [Mozilla Public License 2.0](LICENSE).
 
 [Every command and setting](docs/usage.md), [all agents](docs/agents.md), [how it is built](docs/architecture.md) and
-[how to contribute](CONTRIBUTING.md).
+[how to contribute](CONTRIBUTING.md). [Dependencies](docs/THIRD_PARTY.md) and their licences.

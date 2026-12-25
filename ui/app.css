@@ -216,8 +216,9 @@ main:has(>#home.mounted:not([hidden]))>#say{position:fixed;left:calc(50% + 114px
 #tip.weight{font-size:15px;font-weight:650;padding:5px 10px}
 #tip small{display:block;font-size:11.5px;font-weight:500;opacity:.75}
 #failing{right:0;top:34px;left:auto;width:320px;max-height:min(420px,calc(100vh - 80px));overflow:auto}
-#failing button{display:block;width:100%;height:auto;padding:7px 9px;text-align:left}
-#failing b{display:block;font-weight:600;font-size:12px;overflow-wrap:anywhere}
+#errors svg{width:11px;height:11px;align-self:center;margin-right:-3px;transition:transform .14s}#errors[aria-expanded=true] svg{transform:rotate(180deg)}#errors:disabled{cursor:default}
+#failing .fault{display:block;width:100%;height:auto;padding:7px 9px;text-align:left}
+#failing b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-weight:600;font-size:12px;overflow-wrap:anywhere}
 #failing span{display:block;color:var(--red);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
 #wait{position:absolute;inset:0;margin:auto;height:20px;text-align:center;color:var(--soft);animation:late .15s .3s both}@keyframes late{from{opacity:0}}
 #gone{align-self:center;padding:0 9px;font-size:12px}

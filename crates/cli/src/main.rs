@@ -5,10 +5,13 @@ use anyhow::{Context, Result, bail};
 use args::Args;
 use std::{
     env,
+    ffi::OsString,
     io::{self, IsTerminal, Read, Write},
-    panic,
+    iter, panic,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     process::ExitCode,
+    str::FromStr,
     time::Duration,
 };
 use store::{NewNote, Store, registry};
@@ -19,15 +22,15 @@ Memorie: one shared memory per project for every coding agent.
 Usage: memorie <command>
 
   install [agent]              Install Memorie in an agent, or in all it finds, for every project
-                               Claude Code also gets earlier compaction of chats and subagents. Every tool,
-                               skill and connector stays available to both
+                               Claude Code also gets earlier compaction of chats and subagents. Every
+                               tool, skill and connector stays available to both
       --no-savings             Only the memory, without those savings, also in later updates
       --savings                All of them again, also the ones you deleted
-      --window <n>             Claude Code only: compact chats before n tokens (default: by how
-                               big yours are when they start)
+      --window <n>             Claude Code only: compact chats before n tokens (default: by how big yours
+                               are when they start)
       --lean-main              Claude Code only: the main session leaves the connectors it never used in
-                               your chats to a subagent, so using one takes a
-                               subagent; each install looks again
+                               your chats to a subagent, so using one takes a subagent; each install looks
+                               again
   uninstall <agent>            Remove what install added
   join [--agent <name>]        Set up this project for the agent that runs it
   open [dir]                   Index a project and add it to your list
@@ -54,7 +57,7 @@ Usage: memorie <command>
   usage [--help]               Show what your chats with Claude Code really spend, in tokens
   prefix [--help]              Show what every chat loads before it starts, and what can be turned off
   keeper                       List things to tidy
-  keeper --run [--agent <claude|codex>]   Tidy them, optionally with your own agent
+  keeper --run [--agent claude]   Tidy them, optionally with your own agent
   keeper --undo <run>          Undo a Keeper run
   faults [text]                Show the list of Memorie's own faults, or add one. Off until you choose the file
       --to <file>  --off
@@ -65,9 +68,29 @@ Usage: memorie <command>
   export                       Print the project's memory as JSON
   mcp                          Serve the memory over MCP, for any client
   hook <claude|codex>          Handle an agent's hook (used by agents)
+  version                      Print the version
+  help [command]               Show this text, or only the part about one command
 
 Every command accepts --project <dir>. The default is the current folder's project.
 ";
+
+/// The part of the help about one command, or all of it when there is no such command.
+fn help(command: &str) -> String {
+    let is_start = |line: &str| line.strip_prefix("  ").is_some_and(|rest| !rest.starts_with(' '));
+    let mut is_wanted = false;
+    let part: String = HELP
+        .split_inclusive('\n')
+        .filter(|line| {
+            if line.trim().is_empty() {
+                is_wanted = false;
+            } else if is_start(line) {
+                is_wanted = line.split_whitespace().next() == Some(command);
+            }
+            is_wanted
+        })
+        .collect();
+    if command == "help" || part.is_empty() { HELP.to_owned() } else { format!("Usage: memorie <command> [--project <dir>]\n\n{part}") }
+}
 
 /// The map must answer fast, so a big change is indexed over several calls.
 const MAP_SYNC: Duration = Duration::from_secs(2);
@@ -75,17 +98,26 @@ const MAP_SYNC: Duration = Duration::from_secs(2);
 const JOIN_SYNC: Duration = Duration::from_secs(8);
 
 fn main() -> ExitCode {
-    let mut words = env::args().skip(1);
+    let mut words = env::args_os().skip(1);
     let command = words.next().unwrap_or_default();
     if command == "hook" {
-        hook(words.next());
+        hook(words.next().map(|name| name.to_string_lossy().into_owned()));
         return ExitCode::SUCCESS;
     }
-    match run(&command, words.collect()) {
+    let words = iter::once(command).chain(words).map(OsString::into_string).collect::<Result<Vec<_>, _>>();
+    let answer = match words {
+        Ok(mut words) => {
+            let command = words.remove(0);
+            run(&command, &words)
+        }
+        Err(word) => Err(anyhow::anyhow!("'{}' is not valid text", word.display())),
+    };
+    match answer {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if is_broken_pipe(&error) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("memorie: {error:#}");
+            // Unlike eprintln, it does not panic when nobody reads the errors.
+            let _ = writeln!(io::stderr(), "memorie: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -146,8 +178,13 @@ impl Write for Screen {
     }
 }
 
-fn run(command: &str, words: Vec<String>) -> Result<()> {
+fn run(command: &str, words: &[String]) -> Result<()> {
     let mut out = Screen::new();
+    // 'help usage' is 'usage --help', and the same for every command.
+    let (command, words) = match (command, words.first()) {
+        ("help" | "--help" | "-h", Some(about)) => (about.as_str(), vec!["--help".to_owned()]),
+        _ => (command, words.to_vec()),
+    };
     // These read their own options.
     let answer = match command {
         "usage" => Some(meter::command(&words)?),
@@ -159,20 +196,28 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
         return Ok(());
     }
     if matches!(command, "" | "help" | "--help" | "-h")
-        || words.iter().any(|word| word == "--help")
+        || words.first().is_some_and(|word| word == "-h")
+        || words.iter().take_while(|word| *word != "--").any(|word| word == "--help")
     {
-        out.write_all(HELP.as_bytes())?;
+        out.write_all(help(command).as_bytes())?;
         return Ok(());
     }
     let mut args = Args::new(words);
     let project = args.option("--project")?;
     let is_named = project.is_some();
     let start = project.map_or_else(env::current_dir, |dir| Ok(PathBuf::from(dir)))?;
-    let root = store::find_root(&start);
-    let read = || existing(&start, &root);
+    let root = match command {
+        // These make a project of the very folder they are asked for.
+        "open" | "join" => store::find_root(&start),
+        _ => project_root(&start),
+    };
+    let read = || existing(&root);
 
     match command {
-        "--version" | "-V" | "version" => writeln!(out, "memorie {}", env!("CARGO_PKG_VERSION"))?,
+        "--version" | "-V" | "version" => {
+            args.finish()?;
+            writeln!(out, "memorie {}", env!("CARGO_PKG_VERSION"))?;
+        }
         "open" => {
             let root = match args.next_word() {
                 Some(dir) => store::find_root(Path::new(&dir)),
@@ -195,7 +240,7 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
             let window = args.option("--window")?;
             let name = args.next_word();
             args.finish()?;
-            let window = window.map(|size| size.parse::<u64>().context("--window needs a number of tokens")).transpose()?;
+            let window = window.map(|size| number::<u64>(&size, "--window needs a number of tokens")).transpose()?;
             anyhow::ensure!(
                 !main && window.is_none()
                     || name.as_deref().is_some_and(|name| agent::find_client(name) == Some("claude")),
@@ -211,8 +256,8 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
             writeln!(out, "Memorie is no longer in {name}. Your projects' memories are still there.")?;
         }
         "connect" => {
-            let client = args.word("an agent; see memorie agents")?;
-            args.finish()?;
+            let client = client_name(args)?;
+            anyhow::ensure!(root.is_dir(), "{} is not a folder", root.display());
             let exe = agent::install_launcher(&program()?)?;
             let is_automatic = agent::clients()
                 .iter()
@@ -222,7 +267,7 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
                 return Ok(());
             }
             // The agent's first chat finds the map ready.
-            index::sync(&Store::open(&root)?, MAP_SYNC)?;
+            index::sync(&existing_or_new(&root)?, MAP_SYNC)?;
             let files = agent::connect(&root, &client, &exe)?;
             registry::touch(&root)?;
             writeln!(out, "Connected {client} to {}", root.display())?;
@@ -235,30 +280,29 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
             }
         }
         "disconnect" => {
-            let client = args.word("an agent; see memorie agents")?;
-            args.finish()?;
+            let client = client_name(args)?;
+            let was_connected = agent::status(&root, &client);
+            // It also takes away what a half made connection left.
             agent::disconnect(&root, &client)?;
-            writeln!(out, "Disconnected {client} from {}", root.display())?;
+            if was_connected {
+                writeln!(out, "Disconnected {client} from {}", root.display())?;
+            } else {
+                writeln!(out, "{client} had no connection of its own in {}", root.display())?;
+            }
+            if agent::installed(&client) {
+                writeln!(out, "It is still installed for every project; 'memorie uninstall {client}' removes that.")?;
+            }
         }
         "agents" => {
             args.finish()?;
             for client in agent::clients() {
-                let state = if agent::installed(client.id) {
-                    "ready in every project"
-                } else if agent::status(&root, client.id) {
-                    "connected"
-                } else if client.detected {
-                    "found, not connected"
-                } else {
-                    "not connected"
-                };
-                writeln!(out, "{}  {}  {state}", client.id, client.name)?;
+                writeln!(out, "{}  {}  {}", client.id, client.name, state(&root, &client))?;
             }
             writeln!(out, "Any other agent: memorie connect <name> prints how to connect it.")?;
         }
         "map" => {
             let max = match args.option("--max")? {
-                Some(max) => max.parse().context("--max needs a number")?,
+                Some(max) => number(&max, "--max needs a number")?,
                 None => atlas::MAX_CHARS,
             };
             let target = args.text()?;
@@ -273,7 +317,11 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
             let text = if target.is_empty() {
                 atlas::overview(&store, max)?
             } else {
-                atlas::zoom(&store, &target, max)?
+                atlas::zoom(&store, &target, max).or_else(|error| {
+                    // In a subfolder, a path can be written as it is seen from there.
+                    let path = start.canonicalize().ok().and_then(|here| store.rel_path(&here.join(&target)));
+                    path.filter(|path| *path != target).and_then(|path| atlas::zoom(&store, &path, max).ok()).ok_or(error)
+                })?
             };
             writeln!(out, "{}", mcp::reference(&text))?;
         }
@@ -286,7 +334,7 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
             );
             let batch: serde_json::Value = serde_json::from_reader(io::stdin().lock())
                 .context("the batch is not valid JSON; 'memorie guide learn' shows its format")?;
-            let store = Store::open(&root)?;
+            let store = existing_or_new(&root)?;
             index::sync(&store, MAP_SYNC)?;
             let report = atlas::apply(&store, &author, &batch)?;
             let _ = atlas::publish(&store);
@@ -307,13 +355,17 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
         }
         "search" => {
             let limit = match args.option("--limit")? {
-                Some(limit) => limit.parse().context("--limit needs a number")?,
+                Some(limit) => number::<NonZeroUsize>(&limit, "--limit needs a number from 1")?.get(),
                 None => 10,
             };
             let query = args.text()?;
             anyhow::ensure!(!query.is_empty(), "say what to search for");
             let store = read()?;
-            for hit in search::search(&store, &query, limit)? {
+            let hits = search::search(&store, &query, limit)?;
+            if hits.is_empty() {
+                writeln!(out, "Nothing found. To look inside the files: memorie gather --search <regex>")?;
+            }
+            for hit in hits {
                 let place = match (&hit.path, hit.line) {
                     (Some(path), Some(line)) => format!("{path}:{line}"),
                     (Some(path), None) => path.clone(),
@@ -341,13 +393,21 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
             writeln!(out, "{}", agent::note::command(&root, &args.words()))?;
         }
         "note" => {
-            let id = note(&root, args)?;
+            let (id, missing) = note(&root, args)?;
             writeln!(out, "Saved note {id}")?;
+            // A note about a deleted file is fine, so it is only told.
+            for file in missing {
+                writeln!(out, "  {file} is not in the project now; check the path if that is a surprise")?;
+            }
         }
         "notes" => {
             let all = args.flag("--all");
             args.finish()?;
-            for note in read()?.notes((!all).then_some("current"))? {
+            let notes = read()?.notes((!all).then_some("current"))?;
+            if notes.is_empty() {
+                writeln!(out, "{}. Save one with: memorie note <text>", if all { "No notes" } else { "No current notes" })?;
+            }
+            for note in notes {
                 writeln!(out, "{}  {}  {}  {}", note.id, note.kind, note.status, note.text)?;
                 if let Some(why) = note.why {
                     writeln!(out, "    why: {why}")?;
@@ -360,7 +420,11 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
         "errors" => {
             let all = args.flag("--all");
             args.finish()?;
-            for error in read()?.errors((!all).then_some("open"))? {
+            let errors = read()?.errors((!all).then_some("open"))?;
+            if errors.is_empty() {
+                writeln!(out, "{}", if all { "No errors" } else { "No open errors" })?;
+            }
+            for error in errors {
                 writeln!(
                     out,
                     "{}  {}  seen {}  {}",
@@ -420,25 +484,7 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
         "faults" => {
             let to = args.option("--to")?;
             let is_off = args.flag("--off");
-            let text = args.next_word();
-            args.finish()?;
-            match (to, text) {
-                (Some(path), _) => {
-                    writeln!(out, "Faults of Memorie are kept in {}", agent::faults::turn_on(Path::new(&path))?.display())?;
-                }
-                _ if is_off => {
-                    agent::faults::turn_off()?;
-                    writeln!(out, "Faults are no longer kept. The list stays where it is.")?;
-                }
-                (None, Some(text)) => {
-                    let is_new = agent::faults::add(&text)?;
-                    writeln!(out, "{}", if is_new { "Added to the list." } else { "Already in the list." })?;
-                }
-                (None, None) => match agent::faults::file() {
-                    Some(path) => writeln!(out, "{}\n\n{}", path.display(), std::fs::read_to_string(&path)?.trim_end())?,
-                    None => writeln!(out, "Off. Turn it on with: memorie faults --to <file>")?,
-                },
-            }
+            faults(&mut out, to, is_off, &args.text()?)?;
         }
         "mcp" => {
             args.finish()?;
@@ -448,6 +494,10 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
         _ => bail!("unknown command '{command}'; see memorie help"),
     }
     Ok(())
+}
+
+fn number<T: FromStr>(text: &str, needs: &'static str) -> Result<T> {
+    text.parse().ok().context(needs)
 }
 
 fn gather_request(mut args: Args) -> Result<gather::Request> {
@@ -468,25 +518,44 @@ fn gather_request(mut args: Args) -> Result<gather::Request> {
         }
     }
     if let Some(max) = max {
-        request.insert("max_tokens".into(), max.parse::<u64>().context("--max-tokens needs a number")?.into());
+        request.insert("max_tokens".into(), number::<u64>(&max, "--max-tokens needs a number")?.into());
     }
     serde_json::from_value(request.into()).context("the request is not understood; see memorie help")
 }
 
-/// The memory of the project a folder is in. Asking about a folder never makes one.
-fn existing(start: &Path, root: &Path) -> Result<Store> {
-    let has_memory = |root: &Path| store::db_path(root).is_ok_and(|db| db.is_file());
-    let root = if has_memory(root) {
-        root.to_path_buf()
-    } else {
-        registry::project_above(start).unwrap_or_else(|| root.to_path_buf())
-    };
-    anyhow::ensure!(
-        has_memory(&root),
-        "there is no Memorie project in {}; 'memorie open' adds it",
-        root.display()
-    );
-    Store::open(&root)
+fn has_memory(root: &Path) -> bool {
+    store::db_path(root).is_ok_and(|db| db.is_file())
+}
+
+/// The project a folder is in, so that a subfolder reads and writes the same memory.
+fn project_root(start: &Path) -> PathBuf {
+    let root = store::find_root(start);
+    if has_memory(&root) { root } else { registry::project_above(start).unwrap_or(root) }
+}
+
+/// The memory of a project. Asking about a folder never makes one.
+fn existing(root: &Path) -> Result<Store> {
+    if !has_memory(root) {
+        anyhow::ensure!(root.is_dir(), "{} is not a folder", root.display());
+        bail!("there is no Memorie project in {}; 'memorie open' in that folder adds it", root.display());
+    }
+    Store::open(root)
+}
+
+/// The memory of a project, made now if it has none. The whole disk or account is not a project.
+fn existing_or_new(root: &Path) -> Result<Store> {
+    if !has_memory(root) {
+        anyhow::ensure!(root.is_dir(), "{} is not a folder", root.display());
+        agent::check_root(root)?;
+    }
+    Store::open(root)
+}
+
+/// The agent asked for, by its id when Memorie knows it: 'Claude Code' is 'claude'.
+fn client_name(mut args: Args) -> Result<String> {
+    let name = args.word("an agent; see memorie agents")?;
+    args.finish()?;
+    Ok(agent::find_client(&name).map_or(name, str::to_owned))
 }
 
 fn known(name: &str) -> Result<(&'static str, &'static str)> {
@@ -571,6 +640,10 @@ fn install(out: &mut impl Write, name: Option<&str>, savings: &agent::Savings) -
     Ok(())
 }
 
+fn count_files(count: usize) -> String {
+    if count == 1 { "1 file".to_owned() } else { format!("{count} files") }
+}
+
 /// Everything an agent needs to start, printed for the agent itself.
 fn join(out: &mut impl Write, root: &Path, name: Option<&str>) -> Result<()> {
     const BLOCKED: &str = "Memorie could not write its data. If a sandbox blocks writing outside the \
@@ -584,10 +657,7 @@ fn join(out: &mut impl Write, root: &Path, name: Option<&str>) -> Result<()> {
     let project = registry::touch(root).context(BLOCKED)?;
     let _ = atlas::ingest(&store);
 
-    let files = match synced.scanned {
-        1 => "1 file".to_owned(),
-        count => format!("{count} files"),
-    };
+    let files = count_files(synced.scanned);
     writeln!(out, "Memorie now remembers this project: {} ({files}).", project.name)?;
     tell_newer(out)?;
     if !synced.complete {
@@ -646,14 +716,16 @@ fn join(out: &mut impl Write, root: &Path, name: Option<&str>) -> Result<()> {
 }
 
 fn open(out: &mut impl Write, root: &Path) -> Result<()> {
-    anyhow::ensure!(root.is_dir(), "{} is not a folder", root.display());
-    let store = Store::open(root)?;
+    let store = existing_or_new(root)?;
     let report = index::sync(&store, Duration::from_secs(60))?;
     let project = registry::touch(root)?;
     writeln!(
         out,
-        "{}: {} files, {} updated, {} removed",
-        project.name, report.scanned, report.updated, report.removed
+        "{}: {}, {} updated, {} removed",
+        project.name,
+        count_files(report.scanned),
+        report.updated,
+        report.removed
     )?;
     if !report.complete {
         writeln!(out, "Not finished yet; run it again to continue.")?;
@@ -661,19 +733,24 @@ fn open(out: &mut impl Write, root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn state(root: &Path, client: &agent::Client) -> &'static str {
+    if agent::installed(client.id) {
+        "ready in every project"
+    } else if agent::status(root, client.id) {
+        "connected"
+    } else if client.detected {
+        "found, not connected"
+    } else {
+        "not connected"
+    }
+}
+
 fn status(out: &mut impl Write, store: &Store) -> Result<()> {
     let root = store.root.as_path();
     writeln!(out, "{}", root.display())?;
     tell_newer(out)?;
     for client in agent::clients() {
-        let state = if agent::status(root, client.id) {
-            "connected"
-        } else if agent::installed(client.id) {
-            "ready in every project"
-        } else {
-            "not connected"
-        };
-        writeln!(out, "  {}: {state}", client.id)?;
+        writeln!(out, "  {}: {}", client.id, state(root, &client))?;
         if client.id == "claude" {
             // Settings that cannot be read are told by 'install', not here.
             let savings = agent::savings().unwrap_or_default();
@@ -693,7 +770,7 @@ fn status(out: &mut impl Write, store: &Store) -> Result<()> {
 /// The text behind an id as agents see it: `12`, `event:12`, `note:3` or `error:4`.
 fn show(store: &Store, id: &str) -> Result<String> {
     let (kind, number) = id.split_once(':').unwrap_or(("event", id));
-    let number: i64 = number.parse().context("the id is a number")?;
+    let number: i64 = self::number(number, "an id is a number, such as 12, note:3 or error:4")?;
     let text = match kind {
         "event" => store.event(number)?.map(|event| event.body),
         "note" => store.note(number)?.map(|note| match note.why {
@@ -704,12 +781,13 @@ fn show(store: &Store, id: &str) -> Result<String> {
             let place = error.path.map(|path| format!("\nFile: {path}")).unwrap_or_default();
             format!("{}{place}\nCommand: {}\nStatus: {}", error.message, error.command, error.status)
         }),
-        _ => bail!("unknown kind of id '{kind}'"),
+        _ => bail!("unknown kind of id '{kind}'; use event, note or error"),
     };
     text.with_context(|| format!("there is no {kind} {number}"))
 }
 
-fn note(root: &Path, mut args: Args) -> Result<i64> {
+/// The id of the new note, and the files it names that do not exist.
+fn note(root: &Path, mut args: Args) -> Result<(i64, Vec<String>)> {
     let kind = args.option("--kind")?.unwrap_or_else(|| "finding".into());
     let author = match args.option("--author")? {
         Some(name) => mcp::client_id(&name),
@@ -723,7 +801,7 @@ fn note(root: &Path, mut args: Args) -> Result<i64> {
     if text.is_empty() && !io::stdin().is_terminal() {
         io::stdin().read_to_string(&mut text)?;
     }
-    let store = Store::open(root)?;
+    let store = existing_or_new(root)?;
     let here = env::current_dir()?;
     let files = paths
         .iter()
@@ -733,8 +811,9 @@ fn note(root: &Path, mut args: Args) -> Result<i64> {
                 .or_else(|| store.rel_path(Path::new(path)))
                 .with_context(|| format!("{path} is outside the project"))
         })
-        .collect::<Result<_>>()?;
-    store.add_note(&NewNote {
+        .collect::<Result<Vec<String>>>()?;
+    let missing = files.iter().filter(|file| !store.root.join(file).exists()).cloned().collect();
+    let id = store.add_note(&NewNote {
         kind,
         text: digest::redact(&text),
         why: why.map(|why| digest::redact(&why)),
@@ -743,7 +822,44 @@ fn note(root: &Path, mut args: Args) -> Result<i64> {
         author,
         session: None,
         files,
-    })
+    })?;
+    Ok((id, missing))
+}
+
+/// One list for every chat, so a second file is never started while the first is in use.
+fn faults(out: &mut impl Write, to: Option<String>, is_off: bool, text: &str) -> Result<()> {
+    let asked = [to.is_some(), is_off, !text.is_empty()].into_iter().filter(|is_asked| *is_asked).count();
+    anyhow::ensure!(asked < 2, "choose one: --to <file>, --off or the text of a fault");
+    let list = agent::faults::file();
+    if let Some(path) = to {
+        if let Some(list) = list.filter(|list| list.is_file()) {
+            let same = |path: &Path| path.canonicalize().ok();
+            anyhow::ensure!(
+                same(&list) == same(Path::new(&path)),
+                "the list is already {}. To keep it somewhere else, move that file first; to stop using it, run \
+                 'memorie faults --off'",
+                list.display()
+            );
+        }
+        writeln!(out, "Faults of Memorie are kept in {}", agent::faults::turn_on(Path::new(&path))?.display())?;
+    } else if is_off {
+        agent::faults::turn_off()?;
+        writeln!(out, "Faults are no longer kept. The list stays where it is.")?;
+    } else if !text.is_empty() {
+        let is_new = agent::faults::add(text)?;
+        writeln!(out, "{}", if is_new { "Added to the list." } else { "Already in the list." })?;
+    } else if let Some(path) = list {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => writeln!(out, "{}\n\n{}", path.display(), text.trim_end())?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                writeln!(out, "{}\n\nNothing in the list.", path.display())?;
+            }
+            Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
+        }
+    } else {
+        writeln!(out, "Off. Turn it on with: memorie faults --to <file>")?;
+    }
+    Ok(())
 }
 
 fn keeper(out: &mut impl Write, store: &Store, mut args: Args) -> Result<()> {
@@ -753,7 +869,7 @@ fn keeper(out: &mut impl Write, store: &Store, mut args: Args) -> Result<()> {
     args.finish()?;
     if let Some(id) = undo {
         anyhow::ensure!(!run, "use --run or --undo, not both");
-        keeper::undo(store, id.parse().context("--undo needs a run number")?)?;
+        keeper::undo(store, number(&id, "--undo needs the number of a run")?)?;
         writeln!(out, "Run {id} undone")?;
     } else if run {
         if let Some(name) = &agent {
@@ -761,8 +877,12 @@ fn keeper(out: &mut impl Write, store: &Store, mut args: Args) -> Result<()> {
         }
         let report = keeper::run(store, keeper::RunOpts { agent })?;
         writeln!(out, "Run {}: {}", report.run_id, report.message)?;
+        let has_changes = !report.changes.is_empty();
         for change in report.changes {
             writeln!(out, "  {change}")?;
+        }
+        if has_changes {
+            writeln!(out, "Undo with: memorie keeper --undo {}", report.run_id)?;
         }
     } else {
         anyhow::ensure!(agent.is_none(), "--agent goes with --run");

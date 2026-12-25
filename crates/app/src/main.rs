@@ -13,9 +13,11 @@ use anyhow::{Context, Result, bail};
 use app::command::{Command, parse};
 use check::Check;
 use std::{
-    env,
+    borrow::Cow,
+    env, fs,
+    panic::{self, AssertUnwindSafe, catch_unwind},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tao::{
     dpi::LogicalSize,
@@ -24,16 +26,24 @@ use tao::{
     window::{Theme, WindowBuilder},
 };
 use worker::Job;
-use wry::{BackgroundThrottlingPolicy, NewWindowResponse, WebViewBuilder};
+use wry::{BackgroundThrottlingPolicy, NewWindowResponse, RequestAsyncResponder, WebViewBuilder, http::Response};
 
 const VISIBILITY: &str = "(() => { const post = m => window.ipc.postMessage(JSON.stringify(m)); \
-    document.addEventListener('visibilitychange', () => post({cmd: 'visible', on: !document.hidden})); })();";
+    const tell = () => post({cmd: 'visible', on: !document.hidden}); \
+    document.addEventListener('visibilitychange', tell); tell(); })();";
+/// A page that keeps ending is opened again right away only this many times, and then after a rest.
+const QUICK_REOPENS: usize = 3;
+const REOPEN_REST: Duration = Duration::from_secs(5);
+const REOPEN_WINDOW: Duration = Duration::from_secs(60);
 
 enum UserEvent {
     Command(Command),
     Script(String),
     /// The system ended the process that draws the page.
     PageGone,
+    Reopen,
+    /// What the page asked for, answered on the window's thread, where WebKit keeps its requests.
+    Answer(RequestAsyncResponder, Response<Cow<'static, [u8]>>),
     Probe,
     Timeout,
 }
@@ -59,6 +69,7 @@ fn main() -> Result<()> {
 }
 
 fn run(mut check: Option<Check>) -> Result<()> {
+    keep_faults();
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut events = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let shown = check.is_none();
@@ -79,6 +90,7 @@ fn run(mut check: Option<Check>) -> Result<()> {
         .build(&events)?;
     #[cfg(target_os = "macos")]
     let _menu = if shown {
+        menu::remember_place(&window);
         Some(menu::install()?)
     } else {
         unseen::hide(&window);
@@ -92,6 +104,7 @@ fn run(mut check: Option<Check>) -> Result<()> {
         }
     };
     let ipc = send;
+    let answers = proxy.clone();
     let mut script = VISIBILITY.to_owned();
     if let Some(check) = &check {
         script.insert_str(0, check::UNSEEN);
@@ -102,10 +115,16 @@ fn run(mut check: Option<Check>) -> Result<()> {
         .with_devtools(cfg!(debug_assertions))
         .with_initialization_script(script)
         .with_asynchronous_custom_protocol(assets::SCHEME.into(), move |_, request, responder| {
+            let answers = answers.clone();
             thread::spawn(move || {
-                // The pictures and the report of a check never carry a person's name.
-                let user = if shown { app::first_name() } else { "" };
-                responder.respond(assets::respond(request.uri().path(), user));
+                let answer = catch_unwind(AssertUnwindSafe(|| {
+                    // The pictures and the report of a check never carry a person's name.
+                    let user = if shown { app::first_name() } else { "" };
+                    assets::respond(request.uri().path(), user)
+                }));
+                // Without an answer the page would wait for ever.
+                let answer = answer.unwrap_or_else(|_| assets::failed());
+                let _ = answers.send_event(UserEvent::Answer(responder, answer));
             });
         })
         .with_url(format!("{}index.html", assets::ORIGIN))
@@ -151,6 +170,7 @@ fn run(mut check: Option<Check>) -> Result<()> {
         check::clock(proxy.clone());
     }
 
+    let mut gone: Vec<Instant> = Vec::new();
     events.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let evaluate = |script: &str| {
@@ -172,6 +192,16 @@ fn run(mut check: Option<Check>) -> Result<()> {
                 UserEvent::Script(script) => evaluate(&script),
                 // Without this the window stays blank. The address says which project was open.
                 UserEvent::PageGone => {
+                    if let Some(check) = &mut check {
+                        check.error("the process that draws the page ended".into());
+                    }
+                    gone.retain(|at| at.elapsed() < REOPEN_WINDOW);
+                    gone.push(Instant::now());
+                    let rest = if gone.len() > QUICK_REOPENS { REOPEN_REST } else { Duration::ZERO };
+                    check::later(proxy.clone(), rest, UserEvent::Reopen);
+                }
+                UserEvent::Answer(responder, answer) => responder.respond(answer),
+                UserEvent::Reopen => {
                     if let Err(error) = view.reload() {
                         eprintln!("cannot open the page again: {error}");
                     }
@@ -247,6 +277,24 @@ fn run(mut check: Option<Check>) -> Result<()> {
             _ => {}
         }
     })
+}
+
+/// An app opened from the Finder has nowhere to print, so its last fault is kept in the memory folder, only on
+/// this computer.
+fn keep_faults() {
+    let print = panic::take_hook();
+    panic::set_hook(Box::new(move |fault| {
+        print(fault);
+        if let Ok(dir) = store::data_dir()
+            && store::private_dir(&dir).is_ok()
+        {
+            let place = fault.location().map(ToString::to_string).unwrap_or_default();
+            let thread = thread::current().name().unwrap_or("unnamed").to_owned();
+            let said = fault.payload_as_str().unwrap_or("no message");
+            let text = format!("Memorie {}, thread {thread}, {place}: {said}\n", env!("CARGO_PKG_VERSION"));
+            let _ = fs::write(dir.join("app-fault.txt"), text);
+        }
+    }));
 }
 
 /// The colour of the page, so that opening and resizing the window do not flash.

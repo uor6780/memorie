@@ -4,6 +4,7 @@ mod export;
 mod live;
 mod map;
 mod paths;
+mod place;
 pub mod registry;
 mod shared;
 mod types;
@@ -11,10 +12,11 @@ mod types;
 pub use export::export;
 pub use map::RELATION_KINDS;
 pub use paths::{data_dir, db_path, find_root, holds_secrets, is_off_limits, is_temporary, private_dir, project_id};
+pub use place::has_memory;
 pub use types::*;
 
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -23,6 +25,12 @@ use std::{
 
 const SCHEMA_VERSION: i64 = 3;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
+/// Room for the full output of tools in one memory. Past it, the oldest long ones are emptied.
+const TOOL_BYTES: i64 = 256 << 20;
+/// Shorter outputs are always kept.
+const LONG_OUTPUT: i64 = 2_000;
+/// How many events pass between two looks at that room.
+const TRIM_EVERY: i64 = 256;
 const MOMENT: &str = "memorie:moment:";
 const ERROR_COLUMNS: &str =
     "id, fingerprint, message, path, line, command, first_ts, last_ts, seen, status, reopened";
@@ -61,7 +69,16 @@ impl Store {
         private_dir(&data)?;
         paths::make_private(&data.join("projects"))?;
         paths::make_private(&db)?;
-        Self::open_at(&db, root)
+        let real = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        if !db.exists() {
+            place::follow(&data, &db, &real)?;
+        }
+        let store = match Self::open_at(&db, root) {
+            Err(error) if is_damaged(&error) => place::start_again(&db, root)?,
+            store => store?,
+        };
+        place::remember(&db, &real);
+        Ok(store)
     }
 
     pub fn open_at(db: &Path, root: &Path) -> Result<Self> {
@@ -77,14 +94,22 @@ impl Store {
         }
         let conn = Connection::open(db).with_context(|| format!("cannot open {}", db.display()))?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
+        // The last one gives back the room of a log that grew while something was reading.
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = 16777216;",
+        )?;
         conn.set_prepared_statement_cache_capacity(64);
         let store = Self {
             conn,
             root: fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
         };
-        store.migrate().with_context(|| {
-            format!("cannot read the memory in {}; if it is damaged, move it away to start a new one", db.display())
+        store.migrate().map_err(|error| {
+            let place = if is_damaged(&error) {
+                format!("the memory in {} is damaged; move it away to start a new one", db.display())
+            } else {
+                format!("cannot open the memory in {}", db.display())
+            };
+            error.context(place)
         })?;
         Ok(store)
     }
@@ -99,7 +124,7 @@ impl Store {
         let version = self.version()?;
         ensure!(
             version <= SCHEMA_VERSION,
-            "this memory was made by a newer version of Memorie"
+            "this memory was made by a newer version of Memorie; update Memorie to open it"
         );
         if version == SCHEMA_VERSION {
             return Ok(());
@@ -135,7 +160,7 @@ impl Store {
                 });
             match mode {
                 Ok(_) => return Ok(()),
-                Err(_) if attempts < 100 => {
+                Err(error) if attempts < 100 && is_busy(&error) => {
                     attempts += 1;
                     std::thread::sleep(Duration::from_millis(10));
                 }
@@ -149,13 +174,16 @@ impl Store {
         if !self.conn.is_autocommit() {
             return work();
         }
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
-        let value = work()?;
-        tx.commit()?;
-        Ok(value)
+        let run = || {
+            let tx = rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            let value = work()?;
+            tx.commit()?;
+            Ok(value)
+        };
+        run().map_err(explain)
     }
 
     /// `path` relative to the root with '/', or `None` when it is outside the project. Links are
@@ -230,7 +258,14 @@ impl Store {
                 .query_row(params![kind, text], |row| row.get(0))
                 .optional()?;
             let id = match same {
-                Some(id) => id,
+                Some(id) => {
+                    // Saying it again may bring the reason that was missing.
+                    self.conn.execute(
+                        "UPDATE notes SET why = COALESCE(why, ?2), evidence = COALESCE(evidence, ?3) WHERE id = ?1",
+                        params![id, note.why, note.evidence],
+                    )?;
+                    id
+                }
                 None => {
                     let keywords = note.keywords.join(", ");
                     self.conn.execute(
@@ -417,8 +452,23 @@ impl Store {
                     body,
                 )?;
             }
+            if id % TRIM_EVERY == 0 {
+                self.trim_outputs(TOOL_BYTES)?;
+            }
             Ok(id)
         })
+    }
+
+    /// Empties the oldest long tool outputs until the rest fits in `room` bytes. Prompts, replies and
+    /// the list of what was done all stay.
+    fn trim_outputs(&self, room: i64) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE events SET body = '[not kept: this output was old and long]' WHERE id IN
+               (SELECT id FROM (SELECT id, SUM(octet_length(body)) OVER (ORDER BY id DESC) AS used
+                                FROM events WHERE kind = 'tool' AND octet_length(body) > ?1)
+                WHERE used > ?2)",
+            [LONG_OUTPUT, room],
+        )?)
     }
 
     pub fn event(&self, id: i64) -> Result<Option<Event>> {
@@ -807,6 +857,30 @@ impl Store {
     }
 }
 
+fn code(error: &anyhow::Error) -> Option<ErrorCode> {
+    error.downcast_ref::<rusqlite::Error>()?.sqlite_error_code()
+}
+
+fn is_damaged(error: &anyhow::Error) -> bool {
+    matches!(code(error), Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt))
+}
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
+}
+
+/// Says in plain words what the person can solve.
+fn explain(error: anyhow::Error) -> anyhow::Error {
+    match code(&error) {
+        Some(ErrorCode::DiskFull) => error.context("the disk is full, so the memory was not saved"),
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
+            error.context("another process is using this memory; try again in a moment")
+        }
+        Some(ErrorCode::ReadOnly) => error.context("the memory cannot be written; check the permissions of its folder"),
+        _ => error,
+    }
+}
+
 /// The path plus its camelCase words apart, so 'invoiceTable' is found by 'table'.
 /// Punctuation needs no work: the tokenizer already splits on it.
 fn path_terms(path: &str) -> String {
@@ -869,4 +943,27 @@ fn read_event(row: &Row<'_>) -> rusqlite::Result<Event> {
         title: row.get(7)?,
         body: row.get(8)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_long_outputs_make_room_and_the_rest_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&dir.path().join("memory.db"), dir.path()).unwrap();
+        let add = |kind: &str, body: String| {
+            let event = NewEvent { kind: kind.into(), title: "t".into(), body, ..NewEvent::default() };
+            store.add_event(&event).unwrap()
+        };
+        let long = "x".repeat(3_000);
+        let (prompt, short) = (add("prompt", long.clone()), add("tool", "ok".into()));
+        let outputs: Vec<i64> = (0..4).map(|_| add("tool", long.clone())).collect();
+        assert_eq!(store.trim_outputs(7_000).unwrap(), 2);
+        assert_eq!(store.trim_outputs(7_000).unwrap(), 0);
+        let size = |id: i64| store.event(id).unwrap().unwrap().body.len();
+        assert!(size(outputs[0]) < 100 && size(outputs[1]) < 100);
+        assert_eq!((size(outputs[2]), size(outputs[3]), size(prompt), size(short)), (3_000, 3_000, 3_000, 2));
+    }
 }

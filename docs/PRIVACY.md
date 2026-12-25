@@ -1,19 +1,39 @@
 # Privacy
 
-Memorie has no accounts, no server and no telemetry. Its makers receive nothing from the program.
+**We keep nobody's data.** Each person runs their own Memorie on their own computer and controls it. There is no account, no server and
+no telemetry, and the makers of Memorie receive nothing from the program.
 
-- **What it keeps:** your prompts, the agent's last replies, file changes, commands with their output, errors, notes and an index of the
-  project's text files.
-- **Where:** in one folder on your computer, [listed by system](usage.md#what-is-stored-and-where). It is not encrypted.
-- **What it reads as well:** Claude Code's transcripts and settings, to count tokens and see which tools you use.
-- **Your name:** the window asks the system for your first name to greet you. It is not saved or given to agents.
-- **Secrets:** known kinds are removed before saving. [Some can get through](trust.md#redaction), and personal data in your text stays.
-- **What leaves your computer:** text that Memorie adds to a chat goes to your agent's provider with that chat. If you type
-  `memorie keeper --run --agent claude`, your notes go to Anthropic through your own Claude Code. If you share a project's map, or
-  you or your agent load a shared one, its
-  purposes, links, flows and notes go to that project's Git remote, and updates follow until you turn it off. In a public repository
-  they are public. Prompts, replies, command output and errors are not shared. [What is shared](trust.md#sharing-the-map).
-- **How long:** until you delete it. [How to remove everything](trust.md#remove-everything). A shared map also stays in the repository and
-  its clones.
+## You control it
+
+- **See it:** in the window, or with `memorie notes`, `memorie show <id>` and `memorie export`.
+- **Erase it:** a project, with the bin button in the window; everything, by [deleting one folder](trust.md#remove-everything). It is kept
+  until you do.
+- **Disconnect it:** `memorie uninstall <agent>`.
+- **Update it when you want.** New versions improve Memorie. It never looks for them or installs them by itself: [you do](usage.md#update).
+
+## What it keeps
+
+- **In the memory:** your prompts, the agent's last replies, file changes, commands with their output, errors, notes, a summary of the state of a chat before it is
+  compacted, and an index of the project's text files. It is [one folder on your computer](usage.md#what-is-stored-and-where).
+- **What it only reads:** Claude Code's transcripts and settings, to count tokens and see which tools you use, and your first name, which
+  the window asks the system for to greet you. The name is not saved or given to agents.
+
+## How it is secured
+
+- **Secrets:** known kinds of passwords, keys and tokens are replaced with `[redacted]` before saving, and files that usually hold them are not
+  indexed. [What that covers](trust.md#redaction).
+- **Access:** the folder and its databases can be opened only by your user account. They are not encrypted by Memorie; FileVault, in the
+  settings of your Mac, encrypts the whole disk.
+- **Network:** the program has no code to open connections, and its window can load nothing from outside.
+- **Downloads:** the installer checks the SHA-256 and the app's signature seal, and every release from 0.1.1 carries
+  [proof of the source it was built from](trust.md#check-it-yourself).
+
+## When text leaves your computer
+
+1. **Your agent.** What Memorie adds to a chat goes to that agent's provider with the chat. The same happens with your notes if you run
+   `memorie keeper --run --agent claude`, which asks your own Claude Code.
+2. **A map you share or join.** The project's purposes, links, flows and notes go to its Git repository, and updates follow until
+   `memorie share --off`. Whoever can read the repository can read them, and copies stay there. You join a map when you, or your agent on finding a
+   `MEMORIE.md`, run `memorie share --get`. Prompts, replies, command output and errors are never part of it. [What is shared](trust.md#sharing-the-map).
 
 The website and the downloads are served by Cloudflare, and the source by GitHub. They see the request, as with any page.

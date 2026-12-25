@@ -358,8 +358,11 @@ fn agent(home: &Path, name: &str, kind: &str, start: u64) {
     let dir = home.join("projects").join("p").join("s").join("subagents");
     std::fs::create_dir_all(&dir).unwrap();
     // Memorie's light agent has the name of the built-in one.
-    let (kind, own) = if kind == "light" { ("general-purpose", true) } else { (kind, false) };
-    let told = if own { read::LIGHT_MARK } else { "PRIVATE" };
+    let (kind, own, told) = match kind {
+        "light" => ("general-purpose", true, read::LIGHT_MARK),
+        "whole" => ("general-purpose", true, read::WHOLE_MARK),
+        kind => (kind, false, "PRIVATE"),
+    };
     let lines = [
         json!({"type": "attachment", "attachment": {"type": "prompt_snapshot",
             "systemPrompt": ["General.", format!("{told} Do all of it.")]}})
@@ -464,9 +467,29 @@ fn add_line(file: &Path, line: &str) {
 }
 
 #[test]
-fn the_agent_in_this_repository_is_recognised() {
-    let text = include_str!("../../../agents/general-purpose.md");
-    assert!(text.contains(read::LIGHT_MARK) && !text.contains(read::HANDED_BACK));
+fn the_agents_in_this_repository_are_recognised() {
+    let light = include_str!("../../../agents/memorie-light.md");
+    assert!(light.contains(read::LIGHT_MARK) && light.contains(read::HANDED_BACK));
+    let whole = include_str!("../../../agents/general-purpose.md");
+    assert!(whole.contains(read::WHOLE_MARK) && !whole.contains(read::LIGHT_MARK) && !whole.contains(read::HANDED_BACK));
+}
+
+#[test]
+fn the_agent_with_every_tool_saves_nothing_and_tells_the_usual_start() {
+    let home = tempfile::tempdir().unwrap();
+    for n in 0..MIN_RUNS {
+        agent(home.path(), &format!("w{n}"), "whole", 50_000);
+    }
+    let look = || savings::measure(home.path(), None).of(None);
+    assert_eq!((look().light.runs, look().ordinary.runs, look().net_tokens), (0, MIN_RUNS, None));
+    let text = savings::text(&look()).unwrap();
+    assert!(text.contains("no light agent was used yet") && text.contains("whose effect is not measured"), "{text}");
+    agent(home.path(), "light", "memorie-light", 10_000);
+    close(look().net_tokens.unwrap(), 80_000.0);
+    // One that started larger is said to.
+    agent(home.path(), "worse", "memorie-light", 200_000);
+    let text = savings::text(&look()).unwrap();
+    assert!(text.contains("-220k because light agents started larger"), "{text}");
 }
 
 #[test]

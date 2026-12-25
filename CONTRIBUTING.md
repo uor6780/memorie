@@ -1,7 +1,7 @@
 # Contributing to Memorie
 
-Thanks for helping. Memorie gives each project one local memory shared by all coding agents. An early version runs
-from source. The most useful contributions right now are:
+Thanks for helping. Memorie gives each project one local memory shared by all coding agents. It is an early version
+for macOS. The most useful contributions right now are:
 
 - Reports from real use, above all with Codex and on Linux or Windows, which have had little or no testing.
 - Prompts for which Memorie gave the wrong context, or none when it should have.

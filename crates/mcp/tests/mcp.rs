@@ -247,3 +247,77 @@ fn a_search_reaches_the_output_of_commands() {
     assert!(cut.contains("event:2") && cut.contains("KX-30000") && cut.len() < 700, "{cut}");
     assert_eq!(client.tool("memory_search", json!({ "query": "zz-nothing" })).0, "Nothing found.");
 }
+
+#[test]
+fn a_project_that_is_gone_is_never_read_or_written() {
+    let mut client = Client::new();
+    client.tool("memory_note", json!({ "kind": "finding", "text": "kept fact" }));
+    let (here, away) = (client.dir.path().join("project"), client.dir.path().join("moved"));
+    fs::rename(&here, &away).unwrap();
+    for (tool, arguments) in [
+        ("memory_map", json!({})),
+        ("memory_open", json!({ "id": "note:1" })),
+        ("memory_note", json!({ "kind": "finding", "text": "would be lost" })),
+        ("memory_gather", json!({ "read": ["api.rs"] })),
+    ] {
+        let (text, failed) = client.tool(tool, arguments);
+        assert!(failed && text.contains("is gone") && text.contains("new absolute path"), "{tool}: {text}");
+    }
+    assert!(!here.exists());
+}
+
+#[test]
+fn a_project_that_is_not_text_never_means_another_one() {
+    let mut client = Client::new();
+    let (text, failed) = client.tool("memory_note", json!({ "kind": "todo", "text": "x", "project": 5 }));
+    assert!(failed && text.contains("'project' must be text"), "{text}");
+    assert!(client.store().notes(None).unwrap().is_empty());
+}
+
+#[test]
+fn answers_have_an_end_whatever_was_sent() {
+    let mut client = Client::new();
+    let huge = "x".repeat(1_000_000);
+    let bad: Vec<Value> = (0..500).map(|at| json!({ "path": format!("{at}{}", "y".repeat(3000)), "purpose": "p" })).collect();
+    for (tool, arguments) in [
+        ("memory_gather", json!({ "read": [huge] })),
+        ("memory_gather", json!({ "search": [huge] })),
+        ("memory_gather", json!({ "search": [{ "pattern": "a", "path": huge }] })),
+        ("memory_gather", json!({ "memory": [huge] })),
+        ("memory_learn", json!({ "batch": { "files": bad } })),
+        ("memory_note", json!({ "kind": huge, "text": "x" })),
+        ("memory_map", json!({ "project": huge })),
+    ] {
+        let (text, failed) = client.tool(tool, arguments);
+        assert!(failed && text.len() < 9_000, "{tool}: {}", text.len());
+    }
+    let unknown = client.send("tools/call", json!({ "name": huge }));
+    assert!(unknown.to_string().len() < 9_000);
+}
+
+#[test]
+fn a_reason_reaches_a_note_that_had_none() {
+    let mut client = Client::new();
+    client.tool("memory_note", json!({ "kind": "decision", "text": "Use A", "files": "api.rs" }));
+    let (again, _) = client.tool("memory_note", json!({ "kind": "decision", "text": "Use A", "why": "B broke" }));
+    assert_eq!(again, "Already known as note:1; the reason was added.");
+    let (text, _) = client.tool("memory_open", json!({ "id": "note:1", "page": "1" }));
+    assert!(text.contains("Why: B broke") && text.contains("Files: api.rs"), "{text}");
+    let (last, _) = client.tool("memory_note", json!({ "kind": "decision", "text": "Use A", "why": "other" }));
+    assert_eq!(last, "Already known as note:1.");
+}
+
+#[test]
+fn a_wrong_request_says_what_is_wrong() {
+    let mut client = Client::new();
+    for (tool, arguments, reason) in [
+        ("memory_gather", json!({ "search": [{ "pattern": "a", "context": -1 }] }), "-1"),
+        ("memory_gather", json!({ "search": [{ "pattern": "a", "paths": "src" }] }), "`paths`"),
+        ("memory_open", json!({ "id": "file:api.rs" }), "memory_map"),
+        ("memory_open", json!({ "id": "note:9" }), "memory_search"),
+        ("memory_learn", json!({ "batch": { "files": [] } }), "the batch is empty"),
+    ] {
+        let (text, failed) = client.tool(tool, arguments);
+        assert!(failed && text.contains(reason) && !text.contains("untagged"), "{text}");
+    }
+}

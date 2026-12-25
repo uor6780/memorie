@@ -77,7 +77,7 @@ fn refreshed(store: &Store, batch: &Value) -> Result<Project> {
         .collect();
     missing.sort();
     missing.dedup();
-    missing.truncate(50);
+    missing.truncate(MAX_ITEMS);
     if missing.is_empty() {
         return Ok(project);
     }

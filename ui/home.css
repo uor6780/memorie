@@ -39,7 +39,8 @@
   align-items: center;
   gap: 11px;
   box-sizing: border-box;
-  width: min(560px, 100%);
+  /* in a narrow window it is as wide as the projects under it */
+  width: min(100%, 560px + max(0px, (640px - 100%) * 99));
   height: 48px;
   margin: 22px auto 0;
   padding: 0 16px;
@@ -88,7 +89,7 @@
   font-size: 16px;
   line-height: 40px;
 }
-.home-cards .hc-read { position: absolute; opacity: 0; }
+.home-cards .hc-read { position: absolute; opacity: 0; pointer-events: none; }
 .home-cards .hc-num {
   display: flex;
   height: 40px;
@@ -166,6 +167,15 @@
   font-size: 15px;
   font-weight: 600;
   line-height: 19px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-cards .hc-name:has(+ .hc-place) { grid-column: 1; }
+.home-cards .hc-place {
+  overflow: hidden;
+  max-width: 150px;
+  line-height: 19px;
+  text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
