@@ -50,6 +50,11 @@ fn includes(pass: &[String], failed: &[String], folder: &Path) -> Option<bool> {
             let skip = |args: &[String]| args.iter().filter(|arg| *arg != "run").cloned().collect::<Vec<_>>();
             Some(skip(pass_args).is_empty() && by_name(&skip(failed_args)))
         }
+        "node" => {
+            let rest: Vec<String> =
+                failed_args.iter().filter(|arg| !arg.starts_with("--test-name-pattern=")).cloned().collect();
+            Some(pass_args == ["--test"] && by_name(rest.strip_prefix(pass_args)?))
+        }
         "npm" | "pnpm" | "yarn" | "bun" => {
             let script = pass.last()?;
             let is_test = ["test", "unit", "e2e", "spec"].iter().any(|word| script.contains(word));

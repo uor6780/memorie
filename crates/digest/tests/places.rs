@@ -131,6 +131,8 @@ fn a_whole_suite_that_passes_closes_what_it_covers() {
         ("go test ./cart -run Empty", "go test ./..."),
         ("npx vitest run src/cart.test.ts", "npx vitest run"),
         ("npm test -- src/cart.test.ts", "npm test"),
+        ("node --test src/cart.test.js", "node --test"),
+        ("node --test --test-name-pattern=empty", "node --test"),
     ] {
         assert!(closes(failed, pass, "", Some(true)), "{failed} <- {pass}");
     }
@@ -166,6 +168,7 @@ fn an_unclear_or_partial_pass_closes_nothing() {
         ("pytest", "pytest tests"),
         ("go test ./cart", "go test ./other"),
         ("npm test -- src/cart.test.ts", "npm run lint"),
+        ("node --test", "node --test src/cart.test.js"),
     ] {
         assert!(!closes(failed, pass, "", Some(true)), "{failed} <- {pass}");
     }

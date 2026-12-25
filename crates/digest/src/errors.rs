@@ -40,6 +40,13 @@ patterns! {
     VITEST_AT = r"^\s*❯ (?:.* )?\(?([^\s()]+):(\d+):\d+\)?$";
     JS_FRAME = r"^\s+at (?:.*\()?(?:file://)?([^\s()]+?):(\d+):\d+\)?$";
     JS_ERROR = r"^(?:Uncaught )?((?:\w*Error|\w*Exception)(?: \[[\w-]+\])?: .+)$";
+    NODE_TAP = r"^\s*not ok \d+ - (.+)$";
+    NODE_SPEC = r"^test at (\S.*?):(\d+):\d+$";
+    NODE_FIELD = r"^(\s+)(location|failureType|error|name): (.+)$";
+    NODE_PLACE = r"^(?:file://)?(.+?):(\d+):\d+$";
+    NODE_FRAME = r"^\s+(?:at )?(?:.*\()?(?:file://)?([^\s()]+?):(\d+):\d+\)?(?: \{)?$";
+    NODE_TIME = r" \([\d.]+m?s\)$";
+    NODE_THROWN = r"^(?:# )?(\w*Error)(?: \[\w+\])?: (.+)$";
     GO_FAIL = r"^\s*--- FAIL: (\S+)";
     GO_AT = r"^\s+(\S+\.go):(\d+): (.*)$";
     GO_BUILD = r"^(?:vet: )?(\S+\.go):(\d+)(?::\d+)?: (.+)$";
@@ -61,13 +68,13 @@ patterns! {
     NUMBER = r"\b\d[\d.,:_]*(?:ns|us|µs|ms|s|m|h|KB|MB|GB)?\b";
 
     FAILURE = concat!(
-        r"(?m)^\s*(?:test result: FAILED|error(?:\[E\d+\])?: |Error: |Traceback \(most recent|npm (?:ERR!|error)|\S*make(?:\[\d+\])?: \*\*\* |--- FAIL|FAIL(?:\s|$)|FAILED|BUILD FAILED|\*\* (?:BUILD|TEST) FAILED|panic: |fatal error|Exit code:? [1-9]|ELIFECYCLE",
+        r"(?m)^\s*(?:test result: FAILED|error(?:\[E\d+\])?: |Error: |Traceback \(most recent|npm (?:ERR!|error)|\S*make(?:\[\d+\])?: \*\*\* |--- FAIL|FAIL(?:\s|$)|FAILED|(?:#|ℹ) (?:fail|cancelled) [1-9]|BUILD FAILED|\*\* (?:BUILD|TEST) FAILED|panic: |fatal error|Exit code:? [1-9]|ELIFECYCLE",
         r"|Tests:?\s+(?:\d+ \w+, )*\d+ failed|Test Files\s+\d+ failed|error Command failed|=+ .*\b[1-9]\d* (?:failed|errors?)\b.*=+$|[1-9]\d* failed\b)",
         r"|Found [1-9]\d* errors?\b|\([1-9]\d* errors?,|\berror TS\d+: |Command failed with exit code|command not found|exited \(?with (?:exit )?code [1-9]|^thread '.*panicked at ",
         r"|^\S+?:\d+(?::\d+)?: (?i:fatal error|error)\b|^\w*Error: .*\n\s+at "
     );
     SUCCESS = concat!(
-        r"(?m)^\s*(?:test result: ok\.|Tests:?\s+(?:\d+ \w+, )*\d+ passed|=+ (?:.*, )?\d+ passed.*=+$|\d+ passed(?:,| in )|ok\s+\S+\s+(?:\(cached\)|[\d.]+s)|All checks passed!|Success: no issues found",
+        r"(?m)^\s*(?:test result: ok\.|Tests:?\s+(?:\d+ \w+, )*\d+ passed|=+ (?:.*, )?\d+ passed.*=+$|\d+ passed(?:,| in )|ok\s+\S+\s+(?:\(cached\)|[\d.]+s)|All checks passed!|Success: no issues found|(?:#|ℹ) pass [1-9]",
         r"|Found 0 errors|OK(?: \(.*\))?$|BUILD SUCCESS|\*\* (?:BUILD|TEST) SUCCEEDED|All matched files use Prettier)"
     );
     CARGO_FINISHED = r"(?m)^\s*Finished .*(?:target|profile)";
@@ -224,6 +231,29 @@ pub(crate) fn parse(out: &str) -> Vec<Found> {
                 );
                 at += block.iter().position(|l| JS_ERROR.is_match(l.trim())).map_or(0, |skip| skip + 1);
             }
+        } else if let (Some(found), Some("---")) = (NODE_TAP.captures(line), ahead(1).first().map(|next| next.trim())) {
+            let block = ahead(200);
+            let block = &block[..block.iter().position(|next| next.trim() == "...").unwrap_or(block.len())];
+            if let Some((detail, file, row)) = node_tap(block).filter(|_| !found[1].contains(" # TODO")) {
+                errors.add_node(&found[1], detail, file, row, &lines[..at]);
+            }
+            at += block.len();
+        } else if let (Some(found), Some(name)) =
+            (NODE_SPEC.captures(line), ahead(1).first().and_then(|next| next.strip_prefix("✖ ")))
+        {
+            let block = &ahead(200)[1..];
+            let block = &block[..block.iter().position(|next| NODE_SPEC.is_match(next)).unwrap_or(block.len())];
+            let place = block.iter().filter_map(|next| NODE_FRAME.captures(next)).find(|frame| !is_external(&frame[1]));
+            let place = place.as_ref().unwrap_or(&found);
+            let detail = block
+                .iter()
+                .map(|next| next.trim())
+                .take_while(|next| !next.starts_with("at "))
+                .filter(|next| !next.is_empty())
+                .take(NODE_DETAILS)
+                .collect::<Vec<_>>();
+            errors.add_node(&NODE_TIME.replace(name, ""), detail, &place[1], &place[2], &lines[..at]);
+            at += 1 + block.len();
         } else if let Some(found) = GO_FAIL.captures(line) {
             let place = ahead(40)
                 .iter()
@@ -277,6 +307,35 @@ pub(crate) fn parse(out: &str) -> Vec<Found> {
     errors.list
 }
 
+/// Lines of a message of Node's test runner that are kept: a comparison takes a few.
+const NODE_DETAILS: usize = 8;
+
+/// What went wrong and where, from the block under a `not ok`. Nothing for a suite, which only repeats its tests.
+fn node_tap<'a>(block: &[&'a str]) -> Option<(Vec<&'a str>, &'a str, &'a str)> {
+    let field = |name: &str| {
+        block.iter().enumerate().find_map(|(at, line)| {
+            let found = NODE_FIELD.captures(line).filter(|found| &found[2] == name)?;
+            Some((at, found.get(1)?.len(), found.get(3)?.as_str()))
+        })
+    };
+    let bare = |text: &'a str| text.trim_matches(['\'', '"']);
+    if field("failureType").is_some_and(|(_, _, kind)| bare(kind) == "subtestsFailed") {
+        return None;
+    }
+    let place = NODE_PLACE.captures(bare(field("location")?.2))?;
+    let frame = block.iter().filter_map(|line| NODE_FRAME.captures(line)).find(|frame| !is_external(&frame[1]));
+    let place = frame.unwrap_or(place);
+    let (at, indent, error) = field("error")?;
+    let detail = if error.starts_with(['|', '>']) {
+        let is_inside = |line: &&&str| line.trim().is_empty() || line.len() - line.trim_start().len() > indent;
+        let text = block[at + 1..].iter().take_while(is_inside).map(|line| line.trim());
+        text.filter(|line| !line.is_empty()).take(NODE_DETAILS).collect()
+    } else {
+        vec![bare(error)]
+    };
+    Some((detail, place.get(1)?.as_str(), place.get(2)?.as_str()))
+}
+
 fn is_external(path: &str) -> bool {
     ["node_modules/", "node:", "site-packages/", "/lib/python", "<frozen", "<string>", "internal/"]
         .iter()
@@ -290,6 +349,20 @@ struct Errors {
 }
 
 impl Errors {
+    /// Both formats of Node's test runner give the same error the same identity.
+    fn add_node<'a>(&mut self, name: &str, mut detail: Vec<&'a str>, file: &str, row: &str, before: &[&'a str]) {
+        // A file that cannot be read has no test to blame: its error was printed before.
+        if matches!(detail.as_slice(), ["test failed" | "'test failed'"])
+            && let Some(line) = before.iter().rev().take(60).find(|line| NODE_THROWN.is_match(line))
+        {
+            detail = vec![line.trim_start_matches("# ")];
+        }
+        let first = detail.first().copied().unwrap_or("failed");
+        let first = NODE_THROWN.captures(first).map_or(first, |found| found.get(2).map_or(first, |text| text.as_str()));
+        let key = format!("{name}: {first}");
+        self.add(format!("{name}: {}", detail.join(" ")), Some(key), Some(file), Some(row));
+    }
+
     fn add(&mut self, message: String, key: Option<String>, path: Option<&str>, line: Option<&str>) {
         let message = shorten(message.trim());
         if message.is_empty() {

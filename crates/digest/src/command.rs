@@ -582,7 +582,8 @@ pub(crate) fn target_words(words: &[String]) -> Vec<String> {
     let script = matches!(
         words.first().map(String::as_str),
         Some("python" | "python3" | "py" | "node" | "ruby" | "php" | "tsx" | "ts-node")
-    ) && program_words(&words);
+    ) && program_words(&words)
+        && !words.iter().any(|word| word == "--test");
     if matches!(words.first().map(String::as_str), Some("python3" | "py")) {
         words[0] = "python".into();
     }
