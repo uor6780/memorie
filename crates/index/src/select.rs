@@ -1,14 +1,18 @@
 //! Decides which files belong in the memory.
 
+use crate::tracked::Tracked;
 use ignore::{DirEntry, Walk, WalkBuilder};
 use std::path::{Path, PathBuf};
 
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
-const SKIPPED_DIRS: &[&str] = &[
-    "node_modules", "bower_components", "target", "dist", "build", "out", "vendor", "third_party",
-    "venv", "__pycache__", "pods", "deriveddata", "coverage", "site-packages",
+/// Other people's code and caches. They stay out even when Git tracks them.
+const FOREIGN_DIRS: &[&str] = &[
+    "node_modules", "bower_components", "vendor", "third_party", "venv", "__pycache__", "pods",
+    "deriveddata", "site-packages",
 ];
+/// Usually output. What Git tracks in them is part of the project.
+const OUTPUT_DIRS: &[&str] = &["target", "dist", "build", "out", "coverage"];
 const LOCKFILES: &[&str] = &[
     "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "go.sum", "bun.lockb",
     "package.resolved", "gradle.lockfile", "packages.lock.json",
@@ -30,17 +34,71 @@ const SKIPPED_EXTENSIONS: &[&str] = &[
     "pem", "key", "p12", "pfx", "jks", "keystore", "ppk", "env", "asc", "gpg", "kdbx",
 ];
 
+/// Whether `path` is inside a folder of output or of other people's code.
+pub fn is_generated(path: &str) -> bool {
+    let folders = path.rsplit_once('/').map_or("", |(folders, _)| folders);
+    folders.split('/').any(|name| {
+        let name = name.to_lowercase();
+        is_output(&name) || is_foreign(&name)
+    })
+}
+
+fn is_output(name: &str) -> bool {
+    OUTPUT_DIRS.contains(&name)
+}
+
+fn is_foreign(name: &str) -> bool {
+    FOREIGN_DIRS.contains(&name)
+}
+
+/// What a scan of `root` leaves out because it is generated.
+struct Generated {
+    root: PathBuf,
+    tracked: std::sync::Arc<Tracked>,
+}
+
+impl Generated {
+    fn of(root: &Path) -> Self {
+        Self { root: root.to_owned(), tracked: Tracked::of(root, is_output, is_foreign) }
+    }
+
+    fn has(&self, entry: &DirEntry) -> bool {
+        let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+        let Ok(path) = entry.path().strip_prefix(&self.root) else { return false };
+        let mut names = path.iter().peekable();
+        while let Some(name) = names.next() {
+            if names.peek().is_none() && !is_dir {
+                return false;
+            }
+            let name = name.to_string_lossy().to_lowercase();
+            if is_foreign(&name) {
+                return true;
+            }
+            if is_output(&name) {
+                return !self.tracked.has(&slashed(path));
+            }
+        }
+        false
+    }
+}
+
+fn slashed(path: &Path) -> String {
+    path.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/")
+}
+
 pub fn walker(root: &Path) -> Walk {
+    let generated = Generated::of(root);
     builder(root)
-        .filter_entry(|entry| entry.depth() == 0 || wanted(entry))
+        .filter_entry(move |entry| entry.depth() == 0 || (wanted(entry) && !generated.has(entry)))
         .build()
 }
 
 /// Visits only the folders that lead to `target`, so it is judged by the same rules as a full scan.
 pub fn walker_to(root: &Path, target: PathBuf) -> Walk {
+    let generated = Generated::of(root);
     builder(root)
         .filter_entry(move |entry| {
-            entry.depth() == 0 || (target.starts_with(entry.path()) && wanted(entry))
+            entry.depth() == 0 || (target.starts_with(entry.path()) && wanted(entry) && !generated.has(entry))
         })
         .build()
 }
@@ -54,9 +112,7 @@ fn builder(root: &Path) -> WalkBuilder {
 fn wanted(entry: &DirEntry) -> bool {
     let name = entry.file_name().to_string_lossy().to_lowercase();
     match entry.file_type() {
-        Some(kind) if kind.is_dir() => {
-            name == ".github" || !(name.starts_with('.') || SKIPPED_DIRS.contains(&name.as_str()))
-        }
+        Some(kind) if kind.is_dir() => name == ".github" || !name.starts_with('.'),
         Some(kind) if kind.is_file() => wanted_file(&name),
         _ => false,
     }
@@ -67,9 +123,9 @@ fn wanted(entry: &DirEntry) -> bool {
 /// and Git's own data do not.
 pub fn sizes(root: &Path) -> std::collections::BTreeMap<String, u64> {
     use std::collections::{BTreeMap, HashMap};
-    let own = |entry: &DirEntry| {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        name != ".git" && !(SKIPPED_DIRS.contains(&name.as_str()) && entry.path().is_dir())
+    let generated = Generated::of(root);
+    let own = move |entry: &DirEntry| {
+        !entry.file_name().eq_ignore_ascii_case(".git") && (entry.depth() == 0 || !generated.has(entry))
     };
     let mut direct: HashMap<PathBuf, u64> = HashMap::new();
     for entry in builder(root).filter_entry(own).build().flatten() {
@@ -84,21 +140,23 @@ pub fn sizes(root: &Path) -> std::collections::BTreeMap<String, u64> {
     for (folder, bytes) in direct {
         let Ok(inside) = folder.strip_prefix(root) else { continue };
         for folder in inside.ancestors() {
-            let folder = folder.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/");
-            *sizes.entry(folder).or_default() += bytes;
+            *sizes.entry(slashed(folder)).or_default() += bytes;
         }
     }
     sizes
 }
 
-/// `path` is relative to the root. It may be a folder, or be gone already.
-pub fn may_matter(path: &Path) -> bool {
+/// `path` is relative to `root`. It may be a folder, or be gone already.
+pub fn may_matter(root: &Path, path: &Path) -> bool {
     let mut names = path.iter().map(|name| name.to_string_lossy().to_lowercase()).peekable();
     while let Some(name) = names.next() {
         if names.peek().is_none() && matches!(name.as_str(), ".gitignore" | ".ignore") {
             return true;
         }
-        if name != ".github" && (name.starts_with('.') || SKIPPED_DIRS.contains(&name.as_str())) {
+        if name != ".github" && (name.starts_with('.') || is_foreign(&name)) {
+            return false;
+        }
+        if is_output(&name) && !Tracked::of(root, is_output, is_foreign).has(&slashed(path)) {
             return false;
         }
         if names.peek().is_none() {

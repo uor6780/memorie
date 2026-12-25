@@ -1,12 +1,16 @@
 //! Incremental scan of project files into chunks and links.
 
 mod links;
+mod mask;
+mod names;
 mod select;
 pub use select::sizes;
 mod text;
+mod tracked;
 
 use anyhow::Result;
 use links::Paths;
+use names::Names;
 use rusqlite::{ErrorCode, params};
 use serde::Serialize;
 use std::{
@@ -32,6 +36,9 @@ const MAX_RELINKED: usize = 32;
 const RELINK_BUDGET: Duration = Duration::from_secs(2);
 /// Where the memory keeps that the check is pending.
 const RELINK_KEY: (&str, &str) = ("memorie-index", "relink");
+/// The rules that found the links in the memory. Change the number when `links` finds others: files that
+/// did not change are then read again once.
+const RULES_KEY: (&str, &str) = ("memorie-index-rules", "2");
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SyncReport {
@@ -138,6 +145,14 @@ fn sync_until(
     if !is_reachable(&store.root, &known) {
         return Ok(());
     }
+    if !store.was_sent(RULES_KEY.0, RULES_KEY.1)? {
+        store.atomic(|| {
+            if !known.is_empty() {
+                store.mark_sent(RELINK_KEY.0, RELINK_KEY.1)?;
+            }
+            store.mark_sent(RULES_KEY.0, RULES_KEY.1)
+        })?;
+    }
     // Part of the budget is kept for indexing, so a slow disk cannot stop all progress.
     let walk_deadline = deadline - budget / 3;
     let mut seen = HashSet::with_capacity(known.len());
@@ -173,7 +188,15 @@ fn sync_until(
             .filter(|path| !seen.contains(*path))
             .filter(|path| !unreadable || is_missing(&store.root.join(path)))
             .collect();
-        store.atomic(|| gone.iter().try_for_each(|path| store.file_gone(path)))?;
+        if !gone.is_empty() {
+            let names = Names::read(store)?;
+            store.atomic(|| {
+                gone.iter().try_for_each(|path| {
+                    names.left(store, path, &[], None)?;
+                    store.file_gone(path)
+                })
+            })?;
+        }
         for path in gone {
             // One that was never read was not in the memory for anyone to miss.
             if known[path].hash.is_empty() {
@@ -187,6 +210,9 @@ fn sync_until(
     }
     report.complete = walked;
     if pending.is_empty() {
+        if walked {
+            names::settle(store)?;
+        }
         return if walked { relink_pending(store, seen, budget, report) } else { Ok(()) };
     }
 
@@ -209,6 +235,7 @@ fn sync_until(
         }
     }
     if report.complete {
+        names::settle(store)?;
         let all = known_files(store)?.into_keys().collect();
         return relink_pending(store, all, budget, report);
     }
@@ -250,6 +277,7 @@ fn index_all(
         .min(MAX_WORKERS)
         .min(pending.len());
     let root = store.root.as_path();
+    let names = Names::read(store)?;
     let next = AtomicUsize::new(0);
     let mut saved = 0;
     thread::scope(|scope| {
@@ -275,7 +303,7 @@ fn index_all(
                 let (mut count, mut changes) = (0, Vec::new());
                 for (found, content) in iter::once(first).chain(receiver.try_iter()).take(BATCH) {
                     if is_current(&root.join(&found.path), found) {
-                        changes.push((found.path.clone(), save(store, found, &content)?));
+                        changes.push((found.path.clone(), save(store, found, &content, &names)?));
                         count += 1;
                     }
                     if Instant::now() >= deadline {
@@ -311,7 +339,7 @@ fn is_reachable(root: &Path, known: &HashMap<String, Known>) -> bool {
 /// Whether a change at `path` can affect the memory. Judges only the names, so it is cheap and may
 /// say yes for a file that turns out to be ignored.
 pub fn may_matter(root: &Path, path: &Path) -> bool {
-    path.strip_prefix(root).is_ok_and(select::may_matter)
+    path.strip_prefix(root).is_ok_and(|path| select::may_matter(root, path))
 }
 
 /// Re-indexes one file. Accepts absolute paths and paths relative to the root.
@@ -330,6 +358,7 @@ pub fn sync_file(store: &Store, path: &Path) -> Result<()> {
     let mut report = SyncReport::default();
     let Some(found) = found else {
         if let Some(before) = before {
+            Names::read(store)?.left(store, &path, &[], None)?;
             store.file_gone(&path)?;
             if !before.hash.is_empty() && is_missing(&absolute) {
                 report.removed_paths.push(path);
@@ -340,8 +369,9 @@ pub fn sync_file(store: &Store, path: &Path) -> Result<()> {
     let hash = before.map(|file| file.hash.as_str()).filter(|hash| !hash.is_empty());
     let paths = Paths::new(known.keys().cloned().chain([path.clone()]));
     let content = read(&store.root.join(&path), &found, hash, &paths);
+    let names = Names::read(store)?;
     let saved = store.atomic(|| match is_current(&absolute, &found) {
-        true => save(store, &found, &content),
+        true => save(store, &found, &content, &names),
         false => Ok(Saved::Same),
     })?;
     note_change(&mut report, path.clone(), saved);
@@ -440,7 +470,7 @@ fn read(absolute: &Path, found: &Found, before: Option<&str>, paths: &Paths) -> 
     }))
 }
 
-fn save(store: &Store, found: &Found, content: &Content) -> Result<Saved> {
+fn save(store: &Store, found: &Found, content: &Content, names: &Names) -> Result<Saved> {
     let indexed = match content {
         Content::Same(hash) => {
             // Another process may have saved a different version since the list was read.
@@ -451,6 +481,7 @@ fn save(store: &Store, found: &Found, content: &Content) -> Result<Saved> {
             return Ok(Saved::Same);
         }
         Content::Unusable => {
+            names.left(store, &found.path, &[], Some(found.mtime))?;
             store.file_gone(&found.path)?;
             return Ok(Saved::Same);
         }
@@ -458,6 +489,10 @@ fn save(store: &Store, found: &Found, content: &Content) -> Result<Saved> {
     };
     let path = found.path.as_str();
     let is_new = store.file(path)?.is_none_or(|file| file.hash.is_empty());
+    if !is_new {
+        let now: Vec<&str> = indexed.chunks.iter().map(|part| part.chunk.body.as_str()).collect();
+        names.left(store, path, &now, Some(found.mtime))?;
+    }
     store.drop_chunks("file", path)?;
     let path_terms = text::search_terms(path);
     let mut chunk_row = store.conn.prepare_cached(
@@ -520,7 +555,7 @@ fn moved_from(store: &Store, path: &str, hash: &str) -> Result<Option<String>> {
 }
 
 /// A finding tied to another version of the file may no longer be true. A decision, a failed attempt or
-/// a task stays true when the code changes, often because of it.
+/// a task stays true when the code changes, often because of it. `names` covers what other files settle.
 fn mark_stale(store: &Store, path: &str, hash: &str) -> Result<()> {
     store
         .conn

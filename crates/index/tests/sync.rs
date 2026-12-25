@@ -347,3 +347,135 @@ fn many_new_files_at_once_get_the_links_of_files_that_were_there() {
     assert_eq!(links(&store).len(), 200);
     assert!(!index::sync(&store, Duration::from_millis(500)).unwrap().links_pending);
 }
+
+fn quoting(store: &Store, kind: &str, text: &str, files: &[&str]) -> i64 {
+    store
+        .add_note(&NewNote {
+            kind: kind.into(),
+            text: text.into(),
+            author: "test".into(),
+            files: files.iter().map(|file| (*file).to_owned()).collect(),
+            ..NewNote::default()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_note_may_be_old_when_what_it_names_leaves_the_project() {
+    let (_dir, store) = project(&[
+        ("a.rs", "fn pay_twice() {}\nfn keep_me() {}\n"),
+        ("b.rs", "fn other() { pay_twice() }\n"),
+        ("c.rs", "fn c() {}\n"),
+    ]);
+    index::sync(&store, BUDGET).unwrap();
+    let named = "`pay_twice` charges two times";
+    let [finding, todo] = ["finding", "todo"].map(|kind| quoting(&store, kind, named, &["c.rs"]));
+    let [decision, attempt] = ["decision", "failed_attempt"].map(|kind| quoting(&store, kind, named, &["c.rs"]));
+    let kept = quoting(&store, "todo", "Test keep_me and `never_there`", &["a.rs"]);
+    let of = |id| status(&store, id);
+
+    write(&store, "b.rs", "fn other() {}\n");
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!((of(finding), of(todo)), ("current".into(), "current".into()), "it is still in a.rs");
+
+    // An edit seen alone may be half of a move, so only a full look decides.
+    write(&store, "a.rs", "fn keep_me() {}\n");
+    index::sync_file(&store, Path::new("a.rs")).unwrap();
+    assert_eq!(of(finding), "current");
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!((of(finding), of(todo)), ("stale".into(), "stale".into()));
+    assert_eq!((of(decision), of(attempt), of(kept)), ("current".into(), "current".into(), "current".into()));
+
+    // Written with the name already gone, so it is not about to be proved old.
+    let after = quoting(&store, "finding", "`pay_twice` is gone", &["c.rs"]);
+    write(&store, "c.rs", "fn c() { pay_twice() }\n");
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!((of(finding), of(after)), ("stale".into(), "stale".into()), "the file they cite is another now");
+    assert_eq!(of(todo), "current", "the name is back");
+
+    fs::remove_file(store.root.join("c.rs")).unwrap();
+    index::sync(&store, BUDGET).unwrap();
+    write(&store, "c.rs", "fn c() {}\n");
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(of(todo), "stale");
+}
+
+#[test]
+fn a_name_that_moves_to_another_file_keeps_its_note() {
+    let (_dir, store) = project(&[("a.rs", "fn pay_twice() {}\nfn a() {}\n")]);
+    index::sync(&store, BUDGET).unwrap();
+    let id = quoting(&store, "todo", "Split pay_twice", &[]);
+    write(&store, "a.rs", "fn a() {}\n");
+    index::sync_file(&store, Path::new("a.rs")).unwrap();
+    write(&store, "b.rs", "fn pay_twice() {}\n");
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(status(&store, id), "current");
+    // What the person decides about the note stays.
+    fs::remove_file(store.root.join("b.rs")).unwrap();
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(status(&store, id), "stale");
+    store.note_set_status(id, "current").unwrap();
+    write(&store, "a.rs", "fn a2() {}\n");
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(status(&store, id), "current");
+}
+
+#[test]
+fn new_rules_reach_files_that_did_not_change() {
+    let (_dir, store) = project(&[("a.md", "[b](b.md)"), ("b.md", "x"), ("c.md", "y")]);
+    index::sync(&store, BUDGET).unwrap();
+    // As an earlier version left it.
+    store.clear_sent("memorie-index-rules").unwrap();
+    store.set_links("a.md", &["c.md".to_owned()]).unwrap();
+    assert!(index::sync(&store, Duration::from_millis(500)).unwrap().links_pending);
+    assert_eq!(links(&store), [pair("a.md", "c.md")]);
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(links(&store), [pair("a.md", "b.md")]);
+}
+
+fn git(folder: &Path, args: &[&str]) {
+    let run = std::process::Command::new("git").current_dir(folder).args(args).output().unwrap();
+    assert!(run.status.success(), "{args:?}: {}", String::from_utf8_lossy(&run.stderr));
+}
+
+#[test]
+fn a_build_folder_counts_when_git_tracks_it() {
+    let (_dir, store) = project(&[
+        ("docs/build/plan.md", "# Plan\n"),
+        ("docs/build/deep/a.md", "# Deep\n"),
+        ("build/out.js", "x"),
+        ("node_modules/x/i.js", "x"),
+        ("vendor/v/v.go", "x"),
+        ("a.md", "x"),
+    ]);
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(paths(&store), ["a.md"], "without Git, only the names tell");
+    git(&store.root, &["init", "-q"]);
+    git(&store.root, &["add", "a.md", "docs", "node_modules", "vendor"]);
+    // Left there by a build, next to the documents.
+    write(&store, "docs/build/page.html", "x");
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(paths(&store), ["a.md", "docs/build/deep/a.md", "docs/build/plan.md"]);
+    assert!(index::sizes(&store.root).contains_key("docs/build/deep"));
+    for (path, matters) in [("docs/build/plan.md", true), ("docs/build/page.html", false), ("build/out.js", false), ("vendor/v/v.go", false)] {
+        assert_eq!(index::may_matter(&store.root, &store.root.join(path)), matters, "{path}");
+        index::sync_file(&store, Path::new(path)).unwrap();
+    }
+    write(&store, "docs/build/plan.md", "# New plan\n");
+    index::sync_file(&store, Path::new("docs/build/plan.md")).unwrap();
+    assert_eq!(store.file("docs/build/plan.md").unwrap().unwrap().summary, "New plan");
+    assert_eq!(paths(&store).len(), 3);
+}
+
+#[test]
+fn a_tracked_build_folder_counts_in_a_part_of_a_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("whole/part");
+    fs::create_dir_all(root.join("docs/build")).unwrap();
+    fs::write(root.join("docs/build/plan.md"), "# Plan\n").unwrap();
+    git(&dir.path().join("whole"), &["init", "-q"]);
+    git(&dir.path().join("whole"), &["add", "."]);
+    let store = Store::open_at(&dir.path().join("db/memory.db"), &root).unwrap();
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(paths(&store), ["docs/build/plan.md"]);
+}
