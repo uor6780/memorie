@@ -409,6 +409,12 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
             if !text.is_empty() {
                 writeln!(out, "{text}")?;
             }
+            // The chat that loads it started before the hooks could say so.
+            if matches!(chosen.first(), Some(share::Action::Get))
+                && let Some(reminder) = share::reminder(&root)
+            {
+                writeln!(out, "{reminder}")?;
+            }
         }
         "faults" => {
             let to = args.option("--to")?;

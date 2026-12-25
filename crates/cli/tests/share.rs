@@ -159,6 +159,7 @@ fn a_clone_gets_the_map() {
     assert!(bea.run(&["share", "--status"]).contains("memorie share --get"));
     fs::create_dir_all(bea.project.join("src/deep")).unwrap();
     let text = bea.run(&["share", "--get", "--project", "src/deep"]);
+    assert!(text.contains("save it with `memory_learn` before `git push`"), "{text}");
     assert!(text.contains("3 purposes, 1 link, 1 flow, 1 note"), "{text}");
     assert!(bea.run(&["map"]).contains("A small shop"));
     assert!(bea.purpose("src/cart.rs").contains("Adds up the cart"));
