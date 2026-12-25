@@ -16,6 +16,8 @@ const QUIET: Duration = Duration::from_millis(120);
 /// A project that never stops changing is still read this often.
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_millis(500);
+/// A folder that stays away, such as a disk that is not mounted, is looked for less and less often.
+const LONGEST_RETRY: Duration = Duration::from_secs(8);
 const BUDGET: Duration = Duration::from_secs(20);
 
 /// Watching stops when this is dropped.
@@ -54,6 +56,7 @@ pub fn start(root: &Path, on_change: impl Fn(&SyncReport) + Send + 'static) -> R
 }
 
 fn follow(store: &Store, events: &Receiver<()>, on_change: impl Fn(&SyncReport)) {
+    let mut retry = RETRY;
     loop {
         // An error here is a busy or missing memory: the files are still on disk to be read later.
         let complete = index::sync(store, BUDGET).is_ok_and(|report| {
@@ -64,11 +67,14 @@ fn follow(store: &Store, events: &Receiver<()>, on_change: impl Fn(&SyncReport))
         });
         let first = match complete {
             true => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            false => events.recv_timeout(RETRY),
+            false => events.recv_timeout(retry),
         };
         match first {
-            Ok(()) => {}
-            Err(RecvTimeoutError::Timeout) => continue,
+            Ok(()) => retry = RETRY,
+            Err(RecvTimeoutError::Timeout) => {
+                retry = (retry * 2).min(LONGEST_RETRY);
+                continue;
+            }
             Err(RecvTimeoutError::Disconnected) => return,
         }
         let started = Instant::now();
