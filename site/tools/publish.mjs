@@ -18,6 +18,10 @@ if (sample && address !== 'https://sample.invalid') throw new Error('Sample figu
 const path = name => given ? join(given, name) : join(root, from[name]), missing = Object.keys(from).filter(name => !existsSync(path(name)));
 if (missing.length) { console.error(`Nothing was published. Missing: ${missing.join(', ')}`); process.exit(1); }
 const checked = name => { const sum = createHash('sha256').update(readFileSync(path(name))).digest('hex'); if (readFileSync(path(name+'.sha256'), 'utf8').trim().split(/\s+/)[0] !== sum) throw new Error(`${name} does not match its checksum`); return sum; };
+/* Installed apps ask for these two, made by scripts/sign-update.sh. A site without them, or with those of another file, stops updating every app. */
+const signed = given || sample ? [] : ['latest.json', 'latest.json.sig'];
+for (const name of signed) if (!existsSync(join(root, 'dist', name))) throw new Error(`Nothing was published. Missing: ${name}. Run scripts/sign-update.sh`);
+if (signed.length && JSON.parse(readFileSync(join(root, 'dist/latest.json'), 'utf8')).sha256 !== checked('Memorie.tar.gz')) throw new Error('latest.json is for another file: run scripts/sign-update.sh');
 const sums = ['Memorie.dmg', 'Memorie.tar.gz'].map(name => `${checked(name)}  ${name}`);
 
 const shown = figures(sample), pictures = stills || join(site, 'still'), drawn = JSON.parse(readFileSync(join(pictures, 'two.json'), 'utf8')).sheets;
@@ -28,6 +32,7 @@ rmSync(out, {recursive:true, force:true}); mkdirSync(join(out, '.well-known'), {
 for (const f of ['scene.js', 'map.js', 'social.jpg', 'icon.svg', 'icon.png']) if (existsSync(join(site, f))) cpSync(join(site, f), join(out, f), {recursive:true});
 cpSync(pictures, join(out, 'still'), {recursive:true, filter:f => !f.endsWith('.json')});
 for (const name of Object.keys(from)) cpSync(path(name), join(out, name));
+for (const name of signed) cpSync(join(root, 'dist', name), join(out, name));
 const page = fill(readFileSync(join(site, 'index.html'), 'utf8'), shown).replaceAll('https://getmemorie.pages.dev', address).replace('content="social.jpg"', `content="${address}/social.jpg"`).replace('<meta property="og:type"', `<link rel="canonical" href="${address}/">\n<meta property="og:url" content="${address}/">\n<meta property="og:type"`);
 if (/\{\{|<!--\/?(un)?measured/.test(page)) throw new Error('The page still has marks to fill');
 writeFileSync(join(out, 'index.html'), page);
