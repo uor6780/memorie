@@ -1,7 +1,7 @@
 //! Outputs whose short form could mislead.
 
 use digest::{Earlier, shorten_output};
-use std::time::Instant;
+use std::time::Duration;
 
 fn short(cmd: &str, out: &str) -> String {
     shorten_output(cmd, out, 3_000, 7, &[], false).unwrap_or_else(|| out.to_owned())
@@ -67,13 +67,26 @@ fn text_of_files_shown_by_other_tools_is_exact() {
     }
 }
 
-/// Under 5 seconds in one of four tries. A busy computer can delay one; work that grows out of hand is slow in all.
+/// Under 5 seconds of the processor, so that other programs on a busy computer do not count.
 fn is_quick(work: impl Fn()) -> bool {
-    (0..4).any(|_| {
-        let started = Instant::now();
-        work();
-        started.elapsed().as_secs() < 5
-    })
+    let started = used();
+    work();
+    used() - started < Duration::from_secs(5)
+}
+
+/// The processor time of this thread.
+#[cfg(unix)]
+fn used() -> Duration {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: the clock exists on every Unix we build for, and `time` is ours to write.
+    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) }, 0);
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+#[cfg(not(unix))]
+fn used() -> Duration {
+    static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed()
 }
 
 #[test]

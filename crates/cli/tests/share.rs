@@ -850,3 +850,44 @@ fn a_branch_made_anew_leaves_out_what_is_ignored_now() {
     ana.run(&["map"]);
     assert!(ana.run(&["export"]).contains("Secret note"));
 }
+
+#[test]
+fn the_others_do_not_bring_back_what_was_taken_out() {
+    for leaves in [false, true] {
+        let (world, ana) = World::new();
+        fs::create_dir_all(ana.project.join("private")).unwrap();
+        fs::write(ana.project.join("private/plan.md"), "x").unwrap();
+        ana.learn(&json!({
+            "files": [{ "path": "private/plan.md", "purpose": "Secret purpose" }],
+            "notes": [{ "kind": "finding", "text": "Secret note", "files": ["private/plan.md"] }]
+        }));
+        ana.run(&["share"]);
+        let bea = world.clone("bea");
+        fs::create_dir_all(bea.project.join("private")).unwrap();
+        fs::write(bea.project.join("private/plan.md"), "x").unwrap();
+        bea.run(&["share", "--get"]);
+        bea.learn(&json!({ "notes": [{ "kind": "finding", "text": "From bea" }] }));
+        bea.run(&["share", "--sync"]);
+        for person in [&ana, &bea] {
+            fs::write(person.project.join(".gitignore"), "private/\n").unwrap();
+        }
+        if leaves {
+            bea.run(&["share", "--off"]);
+        }
+        git(&ana.project, &["push", "-q", "origin", "--delete", "memorie-map"]);
+        ana.run(&["share"]);
+        if leaves {
+            bea.run(&["share", "--get"]);
+        }
+        for _ in 0..2 {
+            bea.run(&["share", "--sync"]);
+            ana.run(&["share", "--sync"]);
+        }
+        let history = git(&world.remote(), &["log", "-p", "memorie-map"]);
+        assert!(!history.contains("Secret") && !history.contains("private/"), "leaves {leaves}: {history}");
+        assert!(world.map().contains("From bea") && !world.map().contains("\"deleted\":true"));
+        fs::remove_file(bea.project.join(".gitignore")).unwrap();
+        bea.run(&["map"]);
+        assert!(bea.run(&["export"]).contains("Secret note"));
+    }
+}

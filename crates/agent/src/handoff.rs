@@ -235,7 +235,7 @@ fn rows(store: &Store, query: &str, session: &str) -> Result<Vec<String>> {
 }
 
 /// The command only reads or moves around, so knowing that it worked helps nobody.
-fn only_looks(command: &str) -> bool {
+pub(crate) fn only_looks(command: &str) -> bool {
     const LOOKING: [&str; 29] = [
         "cd", "ls", "cat", "head", "tail", "grep", "rg", "sed", "awk", "find", "echo", "printf", "pwd", "wc", "sleep", "sort",
         "true", "which", "date", "stat", "file", "tree", "ps", "du", "uniq", "cut", "lsof", "kill", "mkdir",

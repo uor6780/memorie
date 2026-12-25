@@ -88,13 +88,14 @@ branch `memorie-map`.
   `memorie notes`: redaction does not remove names or other personal data.
 - **After that it updates both ways**, without asking each time, until `memorie share --off`. The branch stays in the
   remote until someone deletes it, and copies stay with those who loaded it.
-- **Ignoring a file later does not remove what was already shared about it.** To remove it, while Git does not ignore the file:
-  1. Ask your agent to rewrite that file's purpose, links and flows in the memory without the text, and to replace its notes.
-  2. Run `memorie share --sync`. The map no longer has the old text, but the branch's history does.
-  3. To clear the history, once everyone who joined has synced: `memorie share --off`, `git push origin --delete memorie-map`, ignore the
-     file, and `memorie share`. Without step 1 this sends the old text again.
+- **Ignoring a file later does not remove what was already shared about it.** To remove it:
+  1. Add the file to `.gitignore` (Git must not track it), push that, and have the others who joined pull it.
+  2. Run `git push origin --delete memorie-map`, and then `memorie share` on one computer. The new branch has no old history and nothing about
+     ignored files.
 
-  Copies that others already downloaded stay with them.
+  Someone who has not pulled that `.gitignore`, or who uses Memorie 0.1.2 or earlier, can send the old entries back. A note that also names a file
+  that is not ignored is still shared with its whole text, so replace it first if that text is private. Everyone's own memory keeps what it had,
+  hidden while the file is ignored. Clones, and the service that hosts the repository, may keep the old text.
 - **You decide whether to join one.** In a repository with a `MEMORIE.md`, your agent is told to recommend it once, in one line, and to run
   `memorie share --get` only when you say yes or had already asked for it. **From then on your own purposes, links, flows and notes for
   that project are sent too**, if you can push there. A no runs `memorie share --off`: it changes no file and the map is not offered again.

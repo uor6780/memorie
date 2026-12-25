@@ -26,6 +26,8 @@ const LOOKUP_LIMIT: Duration = Duration::from_millis(45);
 /// Longest wait for another process that is writing to the same memory.
 const WRITE_WAIT: Duration = Duration::from_secs(1);
 const START_SYNC: Duration = Duration::from_millis(20);
+/// To see whether a command changed a file.
+const CHANGE_SYNC: Duration = Duration::from_millis(40);
 const STOP_SYNC: Duration = Duration::from_millis(150);
 /// Every later call of the chat pays for this again.
 const PACKET_CHARS: usize = 500;
@@ -46,6 +48,9 @@ const SUMMARY: &str = "Override the default sections. First the user's goal, eve
 Then only what later work needs, one per line: facts found, with exact values and names; what failed, with its error; what is \
 done; the next step. Copy forward every still valid line of an earlier summary. The rules and decisions as long as they need, \
 the rest in at most 350 words. No analysis, no narration, no file contents.";
+/// Said once in a turn, when it changes its first file.
+const SAVE: &str = "Memorie: once this work is done and checked, save in one memory_learn call what the files cannot tell the next chat: \
+each rule or decision the user gave, with its reason (notes), and what each new file is for (files). With nothing like that, just finish.";
 const NOTE_TOOL: &str = "mcp__memorie__memory_note";
 
 /// Handles one hook call: JSON from the agent in, JSON for the agent out.
@@ -342,15 +347,40 @@ impl Call<'_> {
             .as_str()
             .is_some_and(|text| text.contains("failed") && !text.contains("Success"));
         if !refused {
+            let mut changed = false;
             for change in tools::changes(tool, &self.input["tool_input"]) {
-                self.save_change(tool, &change)?;
+                changed |= self.save_change(tool, &change)?;
+            }
+            if changed {
+                return self.context(self.on_saving(|| true)?);
             }
         }
         Ok(None)
     }
 
-    fn save_change(&self, tool: &str, change: &Change) -> Result<()> {
-        let Some(path) = self.rel_path(&change.path) else { return Ok(()) };
+    /// A word on saving when files changed: once for each request of the person, and only to the main agent,
+    /// which knows it.
+    fn on_saving(&self, has_changed: impl FnOnce() -> bool) -> Result<Option<String>> {
+        if self.is_subagent() {
+            return Ok(None);
+        }
+        let request: i64 = self.store.conn.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM events WHERE session = ?1 AND kind = 'prompt'",
+            [self.session],
+            |row| row.get(0),
+        )?;
+        let turn = format!("save:{request}");
+        let is_told: bool = self.store.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM gates WHERE session = ?1 AND turn = ?2)",
+            [self.session, &turn],
+            |row| row.get(0),
+        )?;
+        Ok((!is_told && has_changed() && self.store.pass_gate(self.session, &turn)?).then(|| SAVE.to_owned()))
+    }
+
+    /// Whether the file is one of the project.
+    fn save_change(&self, tool: &str, change: &Change) -> Result<bool> {
+        let Some(path) = self.rel_path(&change.path) else { return Ok(false) };
         let label = change.label();
         self.store.atomic(|| {
             self.store.record_edit(self.session, self.agent.as_str(), &path, Some(&label))?;
@@ -360,7 +390,7 @@ impl Call<'_> {
         })?;
         // The next full sync repairs the index if this fails.
         let _ = index::sync_file(self.store, Path::new(&path));
-        Ok(())
+        Ok(true)
     }
 
     fn after_command(&self) -> Result<Option<Value>> {
@@ -375,7 +405,12 @@ impl Call<'_> {
             let (root, command) = (self.store.root.clone(), command.to_owned());
             within(SHORTEN_LIMIT, move || share::after_command(&root, &command));
         }
-        let known = self.known_errors(&report, place.as_ref())?;
+        // Many files are written from the shell.
+        let saving = self.on_saving(|| {
+            !handoff::only_looks(command)
+                && index::sync(self.store, CHANGE_SYNC).is_ok_and(|report| report.updated + report.removed > 0)
+        })?;
+        let known = joined(self.known_errors(&report, place.as_ref())?, saving);
         // Codex can only swap the text by reporting a failure, so successes stay as they are.
         let may_condense = self.agent == Agent::Claude || report.ok == Some(false);
         let short = may_condense

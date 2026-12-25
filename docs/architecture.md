@@ -61,10 +61,10 @@ Dependencies point one way: `store`, `digest`, `index`, `search`, `atlas` and `w
 | `PreCompact` (Claude Code) | Saves requests, rules, files, commands and open errors of the chat, and gives instructions for the summary |
 | `SessionStart` after a compaction | Gives back that handoff, at most 7,000 characters, with ids to open the originals |
 | `UserPromptSubmit` | Saves the prompt; on a confident match, gives at most 500 characters of files, notes and errors. Notices the agent sends itself are ignored |
-| `PreToolUse` | Before an edit, gives what is known about the file; refuses a near-duplicate new file once |
-| `PostToolUse` | Records edits and command results; condenses long output where the agent allows it; once per chat, after the first edit of a file with no purpose, asks the agent to describe it |
+| `PreToolUse` | Before an edit, gives what is known about the file |
+| `PostToolUse` | Records edits and command results; condenses long output where the agent allows it; once per request, when the first file changes, suggests saving the user's decisions and what new files are for |
 | `PostToolUseFailure` (Claude Code) | Records the failure and adds known errors |
-| `Stop` | Saves the reply, updates the index, and returns the turn once if the work looks unfinished |
+| `Stop` | Saves the reply and updates the index. The turn is never given back |
 
 Rules that every change must keep:
 

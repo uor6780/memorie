@@ -44,6 +44,40 @@ fn prompts_and_replies_are_kept() {
 }
 
 #[test]
+fn the_first_change_of_each_request_speaks_of_saving() {
+    let p = project();
+    let edit = |path: &Path, agent_id: &str| {
+        let answer = p.send(Agent::Claude, "PostToolUse", json!({"tool_name": "Edit", "tool_response": {}, "agent_id": agent_id,
+            "tool_input": {"file_path": path, "old_string": "a", "new_string": "b"}}));
+        answer["hookSpecificOutput"]["additionalContext"].as_str().is_some_and(|text| text.contains("memory_learn"))
+    };
+    let (inside, outside) = (p.store.root.join("a.md"), p.dir.path().join("b.md"));
+    for request in ["Refuse negative prices", "Now refuse zero too"] {
+        p.send(Agent::Claude, "UserPromptSubmit", json!({"prompt": request}));
+        assert!(!edit(&outside, ""));
+        assert!(!edit(&inside, "helper"));
+        assert!(edit(&inside, ""));
+        assert!(!edit(&inside, ""));
+    }
+}
+
+#[test]
+fn a_file_changed_from_the_shell_speaks_of_saving_too() {
+    let p = project();
+    let run = |command: &str| {
+        let answer = p.send(Agent::Claude, "PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": command},
+            "tool_response": {"stdout": "ok", "stderr": "", "interrupted": false}}));
+        answer["hookSpecificOutput"]["additionalContext"].as_str().is_some_and(|text| text.contains("memory_learn"))
+    };
+    p.send(Agent::Claude, "UserPromptSubmit", json!({"prompt": "Refuse negative prices"}));
+    assert!(!run("cat a.md") && !run("npm test"));
+    fs::write(p.store.root.join("a.md"), "# Prices\n").unwrap();
+    assert!(run("cat > a.md <<'EOF'\n# Prices\nEOF\nnpm test"));
+    fs::write(p.store.root.join("a.md"), "# Prices again\n").unwrap();
+    assert!(!run("echo again >> a.md"));
+}
+
+#[test]
 fn edits_are_recorded_for_both_agents() {
     let p = project();
     fs::write(p.store.root.join("a.md"), "new\n").unwrap();
@@ -148,7 +182,7 @@ fn known_errors_come_as_reference_data_once() {
 }
 
 #[test]
-fn nothing_asks_the_agent_for_a_call() {
+fn saving_is_spoken_of_once_and_no_turn_is_given_back() {
     let p = project();
     let path = p.store.root.join("a.md");
     fs::write(&path, "new\n").unwrap();
@@ -160,6 +194,7 @@ fn nothing_asks_the_agent_for_a_call() {
                    "tool_input": {"file_path": path, "old_string": "old", "new_string": "new"}}),
         )
     };
+    assert!(edit().to_string().contains("memory_learn"));
     assert_eq!(edit(), json!({}));
     p.send(Agent::Claude, "PostToolUseFailure", json!({"tool_name": "Bash", "tool_input": {"command": "cargo test"},
         "error": "Exit code 101\nerror[E0308]: mismatched types\n --> a.rs:1:1"}));

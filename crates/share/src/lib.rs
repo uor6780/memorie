@@ -396,6 +396,13 @@ fn exchange(store: &Store, git: &Git, state: &mut State, may_push: bool) -> Resu
             "the branch memorie-map has no map.json, so it is not a map of Memorie and was left as it is"
         );
         let theirs = old.as_deref().map(|bytes| map::parse(bytes, root)).transpose()?.unwrap_or_default();
+        if let Some(tip) = &tip
+            && git.commit_at(&kept).is_none_or(|known| git.text(&["merge-base", &known, tip]).is_err())
+        {
+            // The branch was made anew by somebody else, or this computer joins again. What it lacks was taken out of it,
+            // and only what this memory can share today goes back.
+            state.map.retain(|key, _| theirs.contains_key(key));
+        }
         let merged = map::merge(store, &private, map::Before { map: &state.map, held: &state.held, own: &state.own, joining: state.joining }, theirs)?;
         done.taken += merged.taken;
         (state.map, state.held, state.own) = (merged.map, merged.held, merged.own);

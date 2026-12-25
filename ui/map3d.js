@@ -62,11 +62,11 @@ function mount(host, scene, on = {}, from = null) {
     const fan = g ? Math.sin(Math.atan2(n.y-g.y,n.x-g.x)*2+seed(g.id)*6)*26 : 0; return z+fan+(n.kind === 'file' ? 0 : 34); };
   /* The view sways and leans, and what is deeper moves less: folders and notes that are close to each other get depths
      close enough to never slide over one another. */
-  const own = new Map(), high = n => { if (n.kind === 'folder' || n.kind === 'core') return n.id; return n.kind === 'file' ? n.group ?? n.id : n.id; };
+  const own = new Map(), pages = new Map((scene.whole || scene.nodes).map(n => [n.id,n])), high = n => { if (pages.has(n.page)) return high(pages.get(n.page)); /* a mark goes with its page */ if (n.kind === 'folder' || n.kind === 'core') return n.id; return n.kind === 'file' ? n.group ?? n.id : n.id; };
   { const all = (scene.whole || scene.nodes).filter(n => n.kind !== 'core' && !n.gone), lift = new Map(), tight = []; for (const n of all) if (!lift.has(high(n))) lift.set(high(n),0); const z = n => depth(n)+(lift.get(high(n)) || 0), wide = n => n.reach || n.w/2, foot = n => n.foot || 0;
     for (let i = 0; i < all.length; i++) for (let j = 0; j < i; j++) { const a = all[i], b = all[j]; if (high(a) === high(b) || a.kind === 'chat' || b.kind === 'chat') continue; const gx = Math.abs(a.x-b.x)-wide(a)-wide(b), gy = a.y < b.y ? b.y-b.h/2-a.y-a.h/2-foot(a) : a.y-a.h/2-b.y-b.h/2-foot(b), most = Math.max(gx/.15,gy/.1,0); if (most < 350) tight.push([a,b,most]); }
     for (let k = 0; k < 60; k++) { let any = false; for (const [a,b,most] of tight) { const d = z(a)-z(b), over = Math.abs(d)-most; if (over < 1) continue; any = true; const s = Math.sign(d)*over/2; lift.set(high(a),lift.get(high(a))-s); lift.set(high(b),lift.get(high(b))+s); } if (!any) break; }
-    for (const n of all) own.set(n.id,z(n)); }
+    for (const n of all) own.set(n.id,z(n)); for (const n of all) if (own.has(n.page)) own.set(n.id,own.get(n.page)+4); }
   for (const m of nodes) m.z0 = own.get(m.id) ?? depth(m.n);
   /* every link picks the bend that crosses the fewest pages */
   const named = n => n.kind === 'folder' || n.label, half = n => Math.max(n.w/2,String(n.name).length*3+3);
