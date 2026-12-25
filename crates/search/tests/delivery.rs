@@ -284,3 +284,56 @@ fn a_program_the_computer_lacks_is_not_found_as_an_error() {
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert!(format!("{hits:?}").contains("port is taken"));
 }
+
+#[test]
+fn names_the_original_of_another_version() {
+    let (_dir, store) = project();
+    for path in ["src/cart.js", "src/base.rs", "app.ts", "docs/report.md", "src/user.rs", "src/renew.rs", "src/re.rs"] {
+        add_file(&store, path, "x\n");
+    }
+    let original = |path: &str| search::original(&store.root, path);
+    for name in ["cart2", "cart-new", "cart_v2", "cart copy", "cart copy 2", "cart (1)", "cartNew", "cartV2", "cart-v2-final", "cart.old"] {
+        assert_eq!(original(&format!("src/{name}.js")).as_deref(), Some("src/cart.js"), "{name}");
+    }
+    assert_eq!(original("app2.ts").as_deref(), Some("app.ts"));
+    for path in [
+        "src/cart-list.js", "src/base64.rs", "app-version.ts", "docs/report-2026.md", "src/new_user.rs", "src/new.rs", "src/2.js",
+        "src/cart2.ts", "other/cart2.js", "src/ñ2.js", "src/reNEW.txt", "src/renew.rs", ".env2", "Makefile2",
+    ] {
+        assert_eq!(original(path), None, "{path}");
+    }
+}
+
+#[test]
+fn an_earlier_turn_that_did_the_same_is_named_once() {
+    let (_dir, store) = project();
+    add_file(&store, "src/export.rs", "fn csv() {}\n");
+    for number in 0..30 {
+        add_file(&store, &format!("src/part{number}.rs"), "fn part() {}\n");
+    }
+    let edit = |session: &str, path: &str| {
+        store
+            .add_event(&NewEvent {
+                session: session.into(), agent: "claude".into(), kind: "tool".into(), tool: Some("Edit".into()),
+                path: Some(path.into()), title: path.into(), body: "+x\n".into(),
+            })
+            .unwrap();
+    };
+    let ask = |session: &str, prompt: &str| search::reminders(&store, session, prompt, 500).unwrap();
+    add_event(&store, "old", "prompt", "add a csv export button to the invoices page");
+    add_event(&store, "old", "reply", "It would need a csv export button on the invoices page");
+    let same = "add a csv export button for invoices";
+    assert_eq!(ask("n1", same), None, "nothing was changed for it");
+    edit("old", "src/export.rs");
+    edit("old", "src/gone.rs");
+    let told = ask("n1", same).unwrap();
+    assert!(told.contains("Done in an earlier chat") && told.contains("src/export.rs [event:1]"), "{told}");
+    assert!(!told.contains("gone.rs") && told.chars().count() <= 500, "{told}");
+    assert_eq!(ask("n1", same), None, "once in a chat");
+    assert_eq!(ask("old", same), None, "its own chat");
+    for other in ["hola", "run the tests", "continue", "the invoices page is slow with many customers", "fix the invoices page", "add a login form with passkeys"] {
+        assert_eq!(ask("n2", other), None, "{other}");
+    }
+    fs::remove_file(store.root.join("src/export.rs")).unwrap();
+    assert_eq!(ask("n3", same), None, "its file is gone");
+}

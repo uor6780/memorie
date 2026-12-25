@@ -2,7 +2,7 @@
 
 use crate::rank::{Query, Ranked, clip, is_test, rank, snippet};
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
 use store::{ErrorRow, Note, Store};
 
@@ -12,6 +12,9 @@ const CLOSE: &str = "</memorie>";
 const BRIEF_CHARS: usize = 1000;
 const BRIEF_ENTRY: usize = 160;
 const FILE_CHARS: usize = 1500;
+/// How much of the subject an earlier turn must share before it is named as the same request.
+const DONE_COVERAGE: f64 = 0.7;
+const DONE: &str = "Done in an earlier chat. If this asks for the same, check it, say where it is and offer a change:";
 const MAX_FILES: usize = 4;
 const MAX_NOTES: usize = 5;
 const MAX_ERRORS: usize = 4;
@@ -163,8 +166,8 @@ fn file_entry(store: &Store, found: &Ranked, query: &Query, lines: usize) -> Res
     Ok((format!("file:{path}"), text))
 }
 
-/// What was decided, tried in vain or is still broken, when it clearly is about this prompt. No files: a guess
-/// costs the agent a look, and may point where the user said not to go.
+/// What was decided, tried in vain, is still broken or was already done, when it clearly is about this prompt. No
+/// files besides those an earlier turn changed: a guess costs the agent a look, and may point where the user said not to go.
 pub fn reminders(store: &Store, session: &str, prompt: &str, max_chars: usize) -> Result<Option<String>> {
     let query = Query::new(prompt);
     let ranked = rank(store, &query, Some(session))?;
@@ -172,8 +175,8 @@ pub fn reminders(store: &Store, session: &str, prompt: &str, max_chars: usize) -
         .iter()
         .filter(|found| matches!(found.hit.kind.as_str(), "note" | "error") && found.matched >= 2 && found.is_confident())
         .collect();
-    let Some(top) = clear.first().map(|found| found.hit.score) else { return Ok(None) };
-    let (mut failed, mut decided, mut broken) = (Vec::new(), Vec::new(), Vec::new());
+    let top = clear.first().map_or(0.0, |found| found.hit.score);
+    let (mut failed, mut decided, mut broken, mut learned) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let open = store.open_errors()?;
     for found in clear.into_iter().filter(|found| found.hit.score >= top * 0.6) {
         let Ok(id) = found.hit.reference.parse::<i64>() else { continue };
@@ -186,6 +189,8 @@ pub fn reminders(store: &Store, session: &str, prompt: &str, max_chars: usize) -
             match note.kind.as_str() {
                 "failed_attempt" => failed.push(note_entry(&note)),
                 "decision" => decided.push(note_entry(&note)),
+                // Findings are many, so only one that is about nearly all of the prompt.
+                "finding" if found.coverage >= DONE_COVERAGE && learned.is_empty() => learned.push(note_entry(&note)),
                 _ => {}
             }
         }
@@ -194,10 +199,60 @@ pub fn reminders(store: &Store, session: &str, prompt: &str, max_chars: usize) -
     page.section("Already tried and failed, do not repeat:", failed);
     page.section("Decided before:", decided);
     page.section("Open errors:", broken);
+    page.section("Found before:", learned);
+    page.section(DONE, done_before(store, session, &query, &ranked)?);
     if page.items.is_empty() {
         return Ok(None);
     }
     page.finish(store, session)
+}
+
+/// The turn of an earlier chat that clearly was about the same and changed files that are still there. One at most.
+fn done_before(store: &Store, session: &str, query: &Query, ranked: &[Ranked]) -> Result<Vec<(String, String)>> {
+    // Words the project never used count in full here: they are what makes this another request.
+    let subject = query.concepts.iter().filter(|concept| !concept.weak).count() as f64;
+    let strong = ranked.iter().filter(|found| {
+        found.hit.kind == "chat"
+            && found.matched >= 2
+            && found.coverage >= DONE_COVERAGE
+            && found.matched as f64 >= subject * DONE_COVERAGE
+    });
+    let mut bounds = store.conn.prepare_cached(
+        "SELECT p.id, p.title, p.ts, p.body, (SELECT min(id) FROM events WHERE session = p.session AND kind = 'prompt' AND id > p.id)
+         FROM events e JOIN events p ON p.session = e.session AND p.kind = 'prompt' AND p.id <= e.id
+         WHERE e.id = ?1 AND e.session <> ?2 ORDER BY p.id DESC LIMIT 1",
+    )?;
+    let mut edits = store.conn.prepare_cached(
+        "SELECT path FROM events WHERE session = (SELECT session FROM events WHERE id = ?1) AND id > ?1 AND id < ?2
+         AND kind = 'tool' AND path IS NOT NULL GROUP BY path ORDER BY min(id)",
+    )?;
+    for found in strong {
+        let turn = bounds
+            .query_row(params![found.hit.reference, session], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?, row.get::<_, Option<i64>>(4)?))
+            })
+            .optional()?;
+        let Some((id, title, ts, asked, end)) = turn else { continue };
+        // Two words in common are the same request only when the earlier one said little else.
+        let asked = Query::new(&asked).concepts;
+        let asked = asked.iter().filter(|concept| !concept.weak).count();
+        if found.matched == 2 && asked > 3 {
+            continue;
+        }
+        let key = format!("turn:{id}");
+        if store.was_sent(session, &key)? {
+            continue;
+        }
+        let paths = edits
+            .query_map(params![id, end.unwrap_or(i64::MAX)], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let paths: Vec<String> = paths.into_iter().filter(|path| store.root.join(path).is_file()).take(3).collect();
+        if !paths.is_empty() {
+            let when = ago(store::now() - ts);
+            return Ok(vec![(key, format!("- \"{}\", {when}: {} [event:{id}]", clip(&title, 90), paths.join(", ")))]);
+        }
+    }
+    Ok(Vec::new())
 }
 
 /// Context for one prompt. Items already sent to `session` are left out.

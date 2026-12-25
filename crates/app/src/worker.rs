@@ -123,8 +123,8 @@ fn work(inbox: &Receiver<Job>, jobs: &Sender<Job>, run: &(impl Fn(String) + Send
             Some(Job::Linked) => card.installed = None,
             Some(Job::Files) => {}
             Some(Job::Watching(id, watcher)) => {
-                live.started(id, watcher);
-                force = true;
+                // One look for all of them: each one makes the page read every project again.
+                force = live.started(id, watcher);
             }
             // Nothing here may keep the memory open while it is deleted.
             Some(Job::Forget(id)) => {
@@ -355,13 +355,15 @@ impl Live {
         });
     }
 
-    fn started(&mut self, id: String, watcher: Option<watch::Watcher>) {
+    /// True when it was the last one being started.
+    fn started(&mut self, id: String, watcher: Option<watch::Watcher>) -> bool {
         // Forgotten or gone in the meantime when it is no longer in the list.
         if self.starting.remove(&id)
             && let Some(watcher) = watcher
         {
             self.watchers.insert(id, watcher);
         }
+        self.starting.is_empty()
     }
 
     fn drop(&mut self, id: &str) {
@@ -532,6 +534,14 @@ mod tests {
         assert!(card.is_new(vec![]) && !card.is_new(vec![]));
         assert!(card.is_new(vec!["claude"]) && !card.is_new(vec!["claude"]));
         assert!(connect().starts_with("window.memorieConnect?.({\"agents\":["));
+    }
+
+    #[test]
+    fn many_projects_starting_ask_for_one_look() {
+        let mut live = Live::default();
+        live.starting.extend(["a", "b", "c"].map(String::from));
+        let looks: Vec<_> = ["a", "b", "c"].map(|id| live.started(id.into(), None)).into();
+        assert_eq!(looks, [false, false, true]);
     }
 
     #[test]

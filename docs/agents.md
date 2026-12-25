@@ -9,7 +9,7 @@ There are three ways in. Use the first one your agent supports.
 | Files | Agents that can only read and write project files | The `.memorie/` folder |
 
 The quickest start is `memorie install <agent>`, in a terminal or pasted into the agent. It merges the MCP server
-into the agent's account settings, adds the skills `memorie` and `memorie-map` if the agent has a skills folder and,
+into the agent's account settings, adds the skills `memorie`, `memorie-map` and `memorie-share` if the agent has a skills folder and,
 for Claude Code and Codex, the hooks. It refuses files it cannot read safely. Roo Code and Continue are set up by
 hand: choose Manual in the window. `memorie join --agent <name>` connects one project only.
 
@@ -73,7 +73,7 @@ The documentation of these agents describes no project file for MCP servers. Use
 
 ### Skills
 
-`memorie install` writes `memorie/SKILL.md` and `memorie-map/SKILL.md` in the agent's account folder.
+`memorie install` writes `memorie/SKILL.md`, `memorie-map/SKILL.md` and `memorie-share/SKILL.md` in the agent's account folder.
 
 | Agent | Folder |
 | --- | --- |
@@ -194,9 +194,11 @@ is left in the inbox, then removes the folder.
   a program on your computer. Their connectors need a server they can reach remotely, and Memorie does not offer one.
   You can paste or upload `MAP.md`, but that copy will not update, and it sends the content to that service.
 - **Cloud agents have the same limit.** An agent working on a copy of the repository in the cloud does not see the
-  memory on your computer.
+  memory on your computer. If the project [shares its map](usage.md#share-the-map-with-your-team), it can read that copy in the
+  branch `memorie-map`.
 - **You may have to approve the server.** Memorie does not approve itself.
-- **Connected does not mean used.** Each agent decides when to call a tool. Only Claude Code and Codex also have hooks.
+- **Connected does not mean used.** Memorie asks the agent to use the memory in every task, edit files that exist instead of
+  duplicating them, and check what was already done. The agent still decides. Only Claude Code and Codex also have hooks.
 - **What an agent reads reaches its provider**, like the rest of the chat.
 - **Not every agent has been tried.** The files and shapes above come from each product's official documentation, checked
   on 22 December 2026. They have not all been tested with Memorie, and products change them.

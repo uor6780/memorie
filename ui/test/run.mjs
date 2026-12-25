@@ -1,5 +1,5 @@
 /* Drives the interface in a headless Chrome shell: node ui/test/run.mjs [folder for captures]
-   CHROME sets another browser, and ONLY=moving, ONLY=camera or ONLY=home runs just that part. The page is served from memory with the fixture in place of the app's data.js. */
+   CHROME sets another browser, and ONLY=moving, ONLY=camera, ONLY=steady or ONLY=home runs just that part. The page is served from memory with the fixture in place of the app's data.js. */
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync} from 'node:fs';
@@ -39,6 +39,20 @@ const last = async () => JSON.stringify(await js('sent.at(-1)')), seen = sel => 
 
 
 const key = async (k, code, modifiers) => { for (const type of ['rawKeyDown','keyUp']) await cdp('Input.dispatchKeyEvent', {type, key:k, code, windowsVirtualKeyCode:k.toUpperCase().charCodeAt(0), modifiers}); };
+
+/* What once made the window freeze, flash or go blank after a while. */
+async function steady() {
+  const spy = await cdp('Page.addScriptToEvaluateOnNewDocument', {source:`window.made = []; const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (kind, ...more) { const gl = get.call(this, kind, ...more); if (kind === 'webgl2' && gl && !made.includes(gl)) made.push(gl); return gl; };`});
+  await open('few', '#home'); await till('document.querySelectorAll(".hc-card").length === 5'); for (let i = 0; i < 12; i++) { await js('location.hash = "project/driftmap"'); await till('document.querySelector("#space .layer canvas")'); await wait(60); await js('location.hash = "home"'); await till('document.querySelector("#home .hc-card")'); await wait(60); }
+  await check('opening and closing takes up the same drawing contexts', async () => await js('made.length') <= 8, async () => `${await js('made.length')} contexts`);
+  await js('location.hash = "project/driftmap"'); await till('document.querySelector("#space .layer canvas")'); await wait(900); await js(`window.empty = window.looked = 0; new ResizeObserver(() => { const c = [...document.querySelectorAll('#space .layer canvas')].at(-1), o = document.createElement('canvas'); o.width = o.height = 48; const g = o.getContext('2d'); g.drawImage(c, 0, 0, 48, 48); if (looked++ && !g.getImageData(0, 0, 48, 48).data.some(Boolean)) empty++; }).observe(document.querySelector('#space .layer'))`);
+  for (let i = 0; i < 6; i++) { await cdp('Emulation.setDeviceMetricsOverride', {width:1100+i*30, height:760, deviceScaleFactor:1, mobile:false}); await wait(70); } await cdp('Emulation.setDeviceMetricsOverride', {width:1440, height:900, deviceScaleFactor:1, mobile:false}); await check('the map is never empty while the window changes size', await js('looked > 5 && empty === 0'), await js('empty+" of "+looked')); /* the first look comes before any change, so it does not count */
+  await js(`window.slow = 0; new PerformanceObserver(l => { for (const e of l.getEntries()) slow = Math.max(slow, e.duration); }).observe({type:'longtask'}); { const L = structuredClone(MEMORIE); L[0].raw += '\\nsrc/map/fresh.ts|9|1 KB|1|C|0|New|'; const t = performance.now(); memorieUpdate(L); window.held = performance.now()-t; }`);
+  await check('news never hold the page while they are arranged', async () => await js('!!document.querySelector(\'#world .n[data-id="src/map/fresh.ts"]\')') && await js('held < 200'), async () => `${Math.round(await js('held'))} ms held, longest task ${Math.round(await js('slow'))} ms`);
+  for (let i = 0; i < 5; i++) await js(`{ const L = structuredClone(MEMORIE); L[0].raw += '\\nsrc/map/burst${i}.ts|9|1 KB|1|C|0|New|'; memorieUpdate(L); }`); await check('the last news of a burst arrive', async () => await js('!!document.querySelector(\'#world .n[data-id="src/map/burst4.ts"]\')'));
+  await js(`window.lose = made.filter(g => g.canvas.isConnected).map(g => g.getExtension('WEBGL_lose_context')); lose.forEach(l => l.loseContext())`); await wait(200); await js('lose.forEach(l => l.restoreContext())'); await wait(1200); await check('the map comes back after the graphics are lost', async () => await js(`(() => { const c = [...document.querySelectorAll('#space .layer canvas')].at(-1), o = document.createElement('canvas'); o.width = o.height = 48; const g = o.getContext('2d'); return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => { dispatchEvent(new Event('resize')); g.drawImage(c, 0, 0, 48, 48); r(!c.getContext('webgl2').isContextLost() && g.getImageData(0, 0, 48, 48).data.some(Boolean)); }))); })()`));
+  await cdp('Page.removeScriptToEvaluateOnNewDocument', {identifier:spy.identifier});
+}
 
 /* Moving between pages while something else happens. Every frame is looked at: there is always a whole page on screen. */
 async function moving() {
@@ -175,6 +189,7 @@ try {
   ms = await open('many', '#home'); await wait(900); await check('60 projects', async () => await js('document.querySelectorAll(".hc-card").length') === 60, async () => `${ms} ms`); await shot('many'); }
   if (!process.env.ONLY || process.env.ONLY === 'moving') await moving();
   if (!process.env.ONLY || process.env.ONLY === 'camera') await camera();
+  if (!process.env.ONLY || process.env.ONLY === 'steady') await steady();
   if (!process.env.ONLY || process.env.ONLY === 'home') await atHome();
 } catch (e) { failed.push(e.message); console.error(e); }
 check('no console errors', !problems.length, [...new Set(problems)].join('\n'));

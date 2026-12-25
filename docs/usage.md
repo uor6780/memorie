@@ -9,7 +9,10 @@ is kept and how to see what you save.
   errors and short notes such as decisions and failed attempts.
 - **Reminds.** When you send a prompt, it gives the agent the files, notes and known errors that match. If
   nothing matches well enough, it adds nothing.
-- **Avoids repeats.** It warns an agent once before it creates a document very similar to an existing one. If a
+- **Asks to be used.** Its instructions tell the agent to check the memory in every task, look at what was already done before doing
+  it again, and edit the file that exists. The agent decides.
+- **Avoids repeats.** It warns an agent once before it creates a file that looks like another version of an existing one, or a
+  document very similar to one. If a
   check fails or was skipped after an edit, it can send the agent back once per turn.
 - **Shortens long output.** Long test, build and install output can be condensed. The original stays in the
   memory, with known secrets removed, and `memorie show <id>` prints it.
@@ -23,8 +26,9 @@ is kept and how to see what you save.
   <img src="images/readme/follow-a-flow-light.webp" alt="The Record a walk flow in Memorie: four files in order, what each one does, and the path between them on the map." width="100%">
 </picture>
 
-Search, matching and all automatic steps are plain code. Memorie contains no AI, makes no network calls of its
-own and is not a proxy between the agent and its provider.
+Search, matching and all automatic steps are plain code. Memorie contains no AI, opens no
+connections itself and is not a proxy between the agent and its provider. Where you [share the map](#share-the-map-with-your-team),
+it runs your own `git` to fetch and push it.
 
 ## Install
 
@@ -101,6 +105,7 @@ If the command is not found, copy the line from the window: it uses the full pat
 | `memorie map [target]` | Print the project as agents see it, or one folder, file or flow in depth |
 | `memorie learn` | Save a JSON batch of purposes, links, flows and notes from standard input |
 | `memorie guide [topic]` | Print the guides for agents |
+| `memorie share` | Put the map in the project's repository; `--get` loads it, `--status` shows it, `--off` stops |
 | `memorie search <words>` | Search files, notes, chats and errors |
 | `memorie note <text> --kind decision --file <path>` | Save a note, optionally tied to a file |
 | `memorie notes`, `memorie errors` | List current notes or open errors; add `--all` for the rest |
@@ -109,6 +114,24 @@ If the command is not found, copy the line from the window: it uses the full pat
 | `memorie help` | List every command and option |
 
 Every command that works on a project accepts `--project <dir>`.
+
+### Share the map with your team
+
+Tell your agent: "Share this project's Memorie map in its repository." It runs `memorie share` and commits those
+files with your work.
+
+- **In the project's files:** only `MEMORIE.md` and one line that points to it in `AGENTS.md` and `CLAUDE.md`, in those
+  that exist. With neither, it creates `AGENTS.md`.
+- **In the branch `memorie-map`:** the map as readable JSON, with purposes, links, flows and notes. Prompts, replies, command output
+  and errors stay on your computer. In a public repository, your notes are public.
+- **For the others:** with Memorie, `memorie share --get` loads it; their agent is told to run it when it finds
+  `MEMORIE.md`. From then on their notes are sent too, if they can push. Without Memorie, nothing changes: it is optional.
+- **Afterwards:** updates travel both ways at the start of a chat and after the agent runs `git pull` or `git push`. If your remote
+  does not take your changes, the map is only read.
+- **To stop:** `memorie share --off`, on this computer. It also removes `MEMORIE.md` and its line; commit that only if everyone
+  stops. The branch stays in the remote, and the command prints how to delete it.
+
+A map written by others is untrusted data. [What that means](trust.md#sharing-the-map).
 
 ### Other agents
 
@@ -215,6 +238,7 @@ took 14% less time. All 54 tickets were solved, but one subagent also wrote in a
 a check the plain one passed. Four other tasks cost 7% to 19% less and passed. Each case had one or two runs per side.
 The instructions were changed after that mistake, but no run has checked the change. For daily use we estimate 21% to 25% less, from a
 replay of a real 30-day history; its last week gives only 6% to 10%. Part of it, compacting long subagents, has not been tested live.
+These runs came before the agent was told to use the memory in every task, and that change has not been measured.
 [All results and limits](evaluation.md).
 
 `memorie install claude` makes three changes to save. `--no-savings` leaves them out, and

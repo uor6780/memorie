@@ -10,6 +10,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
+    path::Path,
 };
 use store::Store;
 
@@ -30,6 +31,60 @@ const VERSION: &[&str] = &[
 const GENERIC: &[&str] = &[
     "readme", "index", "changelog", "license", "notes", "todo", "claude", "agents", "skill", "contributing", "security",
 ];
+
+/// Endings that mark another version of a file of code. Words such as 'version' or 'latest' may be its subject.
+const COPY: &[&str] = &[
+    "new", "old", "copy", "final", "updated", "revised", "draft", "backup", "bak", "fixed", "improved", "nuevo", "nueva", "viejo",
+    "vieja", "copia", "mejorado", "mejorada",
+];
+/// Names whose number is part of the word.
+const NUMBERED: &[&str] = &[
+    "base32", "base64", "utf8", "utf16", "md5", "mp3", "mp4", "http2", "http3", "oauth2", "ipv4", "ipv6", "sha1", "sha2", "s3", "ec2", "h2",
+];
+
+/// The file in the same folder that `path` is another version of, by its name: cart.js for cart2.js, cart-new.js,
+/// cart_v2.js, 'cart copy.js' or cartNew.js.
+pub fn original(root: &Path, path: &str) -> Option<String> {
+    let (folder, name) = path.rsplit_once('/').map_or(("", path), |(folder, name)| (folder, name));
+    let (stem, extension) = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty())?;
+    let mut left = stem;
+    while let Some(shorter) = without_ending(left) {
+        let slash = if folder.is_empty() { "" } else { "/" };
+        let found = format!("{folder}{slash}{shorter}.{extension}");
+        if root.join(&found).is_file() {
+            return Some(found);
+        }
+        left = shorter;
+    }
+    None
+}
+
+/// The name without its last mark of a version, if it has one.
+fn without_ending(name: &str) -> Option<&str> {
+    let is_gap = |letter: char| " -_.()".contains(letter);
+    let name = name.trim_end_matches(is_gap);
+    let lower = name.to_ascii_lowercase();
+    let tidy = |rest: &str| name.get(..rest.len()).map(|rest| rest.trim_end_matches(is_gap)).filter(|rest| !rest.is_empty());
+    let without_number = lower.trim_end_matches(|letter: char| letter.is_ascii_digit());
+    if without_number.len() < lower.len() {
+        if lower.len() - without_number.len() > 2 || NUMBERED.iter().any(|word| lower.ends_with(word)) {
+            return None;
+        }
+        let marked = ["version", "ver", "v"].iter().find_map(|mark| {
+            let rest = without_number.trim_end_matches(is_gap).strip_suffix(mark)?;
+            starts_word(name, rest.len()).then_some(rest)
+        });
+        return tidy(marked.unwrap_or(without_number));
+    }
+    let rest = COPY.iter().filter_map(|word| lower.strip_suffix(word)).find(|rest| starts_word(name, rest.len()))?;
+    tidy(rest)
+}
+
+/// Whether a word starts at `at`: after a separator, or as in cartNew.
+fn starts_word(name: &str, at: usize) -> bool {
+    let (Some(before), Some(after)) = (name[..at].chars().last(), name[at..].chars().next()) else { return false };
+    !before.is_alphanumeric() || (after.is_uppercase() && !before.is_uppercase())
+}
 
 /// An existing document that already covers what is about to be written.
 pub fn similar(store: &Store, path: &str, content: &str) -> Result<Option<Similar>> {

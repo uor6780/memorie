@@ -36,8 +36,10 @@ const seed = s => { let h = 2166136261; for (const c of String(s)) h = Math.imul
 const FONT = '-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif', FOV = .56, TAN = Math.tan(FOV/2), PAD = 11;
 
 const BENDS = new Map(), STEPS = Array.from({length:28}, (_,i) => { const t = i/28, u = 1-t; return [u*u*u, 3*u*u*t, 3*u*t*t, t*t*t]; });
+/* Every new version of a map used to ask for a context of its own. One that is done keeps its programs and waits here for the next. */
+const SPARE = []; const spare = () => { let s; while ((s = SPARE.pop())) if (!s.gl.isContextLost()) return s; return null; };
 function mount(host, scene, on = {}, from = null) {
-  const canvas = document.createElement('canvas'), gl = canvas.getContext('webgl2', {alpha:true, antialias:false, depth:false, powerPreference:'high-performance'});
+  const had = spare(), canvas = had?.canvas || document.createElement('canvas'), gl = had?.gl || canvas.getContext('webgl2', {alpha:true, antialias:false, depth:false, powerPreference:'high-performance'});
   if (!gl) return null;
   const wrap = document.createElement('div'), back = document.createElement('div');
   wrap.style.cssText = 'position:absolute;inset:0;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab';
@@ -114,7 +116,7 @@ function mount(host, scene, on = {}, from = null) {
     want.sort((a,b) => b.h-a.h); const aw = Math.min(4096,gl.getParameter(gl.MAX_TEXTURE_SIZE)); let ah = 1, k = 6.5;
     for (;; k *= .95) { let x = 0, y = 0, row = 0; for (const c of want) { const w = Math.ceil(c.w*k)+4, h = Math.ceil(c.h*k)+4; if (x+w > aw) { x = 0; y += row; row = 0; } c.x = x; c.y = y; c.pw = w; c.ph = h; x += w; row = Math.max(row,h); } ah = y+row; if (ah <= aw) break; }
     const cv = document.createElement('canvas'), g = cv.getContext('2d'); cv.width = aw; cv.height = ah; g.k = k; g.imageSmoothingQuality = 'high';
-    const put = new Map(); let turn = performance.now(); for (const c of want) { if (performance.now()-turn > 10) { await new Promise(r => setTimeout(r)); if (dead || mine !== gen || gl.isContextLost()) return false; turn = performance.now(); } g.save(); g.beginPath(); g.rect(c.x,c.y,c.pw,c.ph); g.clip(); g.translate(c.x+c.pw/2,c.y+c.ph/2); g.scale(k,k); c.draw(g); g.restore(); put.set(c.key,{u:c.x/aw,v:c.y/ah,du:c.pw/aw,dv:c.ph/ah,w:c.pw/k/2,h:c.ph/k/2}); }
+    const put = new Map(); let turn = performance.now(); for (const c of want) { if (performance.now()-turn > 10) { await new Promise(r => setTimeout(r)); if (dead || mine !== gen || gl.isContextLost()) { cv.width = cv.height = 0; return false; } turn = performance.now(); } g.save(); g.beginPath(); g.rect(c.x,c.y,c.pw,c.ph); g.clip(); g.translate(c.x+c.pw/2,c.y+c.ph/2); g.scale(k,k); c.draw(g); g.restore(); put.set(c.key,{u:c.x/aw,v:c.y/ah,du:c.pw/aw,dv:c.ph/ah,w:c.pw/k/2,h:c.ph/k/2}); }
     cells = put; if (tex) gl.deleteTexture(tex); tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D,tex); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true); gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,cv); gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR); for (const w of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D,w,gl.CLAMP_TO_EDGE);
     const ani = gl.getExtension('EXT_texture_filter_anisotropic'); if (ani) gl.texParameteri(gl.TEXTURE_2D,ani.TEXTURE_MAX_ANISOTROPY_EXT,8); cv.width = cv.height = 0; return true;
@@ -128,11 +130,11 @@ function mount(host, scene, on = {}, from = null) {
   }
 
   /* ---- gl ---- */
-  let PN, PL, nb, lb, nv, lv; const NN = nodes.length*5+links.length*2+4, nd = new Float32Array(NN*12), ld = new Float32Array(Math.max(1,links.length)*15), SEG = 28;
+  let PN = had?.PN, PL = had?.PL, nb, lb, nv, lv; const made = []; const NN = nodes.length*5+links.length*2+4, nd = new Float32Array(NN*12), ld = new Float32Array(Math.max(1,links.length)*15), SEG = 28;
   function prog(v,f) { const p = gl.createProgram(); for (const [t,s] of [[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]) { const o = gl.createShader(t); gl.shaderSource(o,s); gl.compileShader(o); if (!gl.getShaderParameter(o,gl.COMPILE_STATUS) && !gl.isContextLost()) console.error(gl.getShaderInfoLog(o)); gl.attachShader(p,o); } gl.linkProgram(p); const u = {}; for (let i = 0; i < gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS); i++) { const k = gl.getActiveUniform(p,i).name; u[k] = gl.getUniformLocation(p,k); } return {p,u}; }
-  function vao(shape,data,sizes) { const v = gl.createVertexArray(); gl.bindVertexArray(v); gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(shape),gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
-    const b = gl.createBuffer(), st = sizes.reduce((a,c) => a+c)*4; gl.bindBuffer(gl.ARRAY_BUFFER,b); gl.bufferData(gl.ARRAY_BUFFER,data.byteLength,gl.DYNAMIC_DRAW); let o = 0; sizes.forEach((s,i) => { gl.enableVertexAttribArray(i+1); gl.vertexAttribPointer(i+1,s,gl.FLOAT,false,st,o); gl.vertexAttribDivisor(i+1,1); o += s*4; }); return [v,b]; }
-  function build() { PN = prog(NODE_V,NODE_F); PL = prog(LINE_V,LINE_F); [nv,nb] = vao([-1,-1,1,-1,-1,1,1,1],nd,[4,4,4]); [lv,lb] = vao(Array.from({length:SEG+1},(_,i) => [-1,i/SEG,1,i/SEG]).flat(),ld,[3,3,3,3,3]); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA); }
+  function vao(shape,data,sizes) { const v = gl.createVertexArray(); gl.bindVertexArray(v); const q = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,q); gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(shape),gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+    const b = gl.createBuffer(), st = sizes.reduce((a,c) => a+c)*4; gl.bindBuffer(gl.ARRAY_BUFFER,b); gl.bufferData(gl.ARRAY_BUFFER,data.byteLength,gl.DYNAMIC_DRAW); let o = 0; sizes.forEach((s,i) => { gl.enableVertexAttribArray(i+1); gl.vertexAttribPointer(i+1,s,gl.FLOAT,false,st,o); gl.vertexAttribDivisor(i+1,1); o += s*4; }); made.push([v,q,b]); return [v,b]; }
+  function build() { made.length = 0; PN ||= prog(NODE_V,NODE_F); PL ||= prog(LINE_V,LINE_F); [nv,nb] = vao([-1,-1,1,-1,-1,1,1,1],nd,[4,4,4]); [lv,lb] = vao(Array.from({length:SEG+1},(_,i) => [-1,i/SEG,1,i/SEG]).flat(),ld,[3,3,3,3,3]); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA); }
 
   /* ---- camera: what the person set (goal), a spring that follows it, and a focus that approaches one node without moving it on screen ---- */
   let vw = 1, vh = 1, px = 1, D0 = 1500, clock = 0, raf = 0, last = 0, seen = true;
@@ -173,9 +175,9 @@ function mount(host, scene, on = {}, from = null) {
     const fresh = cam.f.v < .02; pivot = m; for (const [k,v] of [['px',m.X],['py',m.Y],['pz',m.Z],['pox',ox],['poy',oy]]) { cam[k].to = v; if (fresh) { cam[k].v = v; cam[k].d = 0; } } } if (m) frameLit(); wake(); };
 
   const atRest = (c = cam, d = D0) => Math.abs(c.dist.to-d) < 1 && Math.abs(c.x.to) < 1 && Math.abs(c.y.to) < 1; /* the whole map in view, whichever way it is turned */
-  function measure() { const w = host.clientWidth || 1, h = host.clientHeight || 1, r = Math.min(devicePixelRatio || 1,window.memorieMapScale || 2), first = vw === 1, rest = atRest(), turned = [cam.yaw.to,cam.pitch.to]; if (w === vw && h === vh && r === px) return; vw = w; vh = h; px = r; canvas.width = Math.round(w*r); canvas.height = Math.round(h*r); if (first || rest) { fit(true); [cam.yaw.v,cam.pitch.v] = [cam.yaw.to,cam.pitch.to] = turned; } if (pivot) aim(); wake(); }
+  function measure() { const w = host.clientWidth || 1, h = host.clientHeight || 1, r = Math.min(devicePixelRatio || 1,window.memorieMapScale || 2), first = vw === 1, rest = atRest(), turned = [cam.yaw.to,cam.pitch.to]; if (w === vw && h === vh && r === px) return; vw = w; vh = h; px = r; canvas.width = Math.round(w*r); canvas.height = Math.round(h*r); if (first || rest) { fit(true); [cam.yaw.v,cam.pitch.v] = [cam.yaw.to,cam.pitch.to] = turned; } if (pivot) aim(); draw(0); /* a new size empties the canvas: it is filled again before anyone sees it */ wake(); }
   function draw(dt) {
-    if (!tex) return;
+    if (!tex || gl.isContextLost()) return;
     clock += calm.matches ? 0 : dt; for (const k in cam) ease(cam[k],dt,k === 'lx' || k === 'ly' ? 5 : k === 'f' ? 8 : k[0] === 'p' && k !== 'pitch' ? 9 : 11);
     ease(push,dt,9); ease(turn,dt,9); const shade = (theme === 'dark' ? .17 : .2)*(1-.4*cam.f.v); if (Math.abs(shade-(back.shade||0)) > .003) back.style.opacity = back.shade = shade;
     const lit = state.lit, k = calm.matches ? 1 : 1-Math.exp(-dt*9); look();
@@ -238,7 +240,7 @@ function mount(host, scene, on = {}, from = null) {
     [wrap,'pointerleave',() => { if (down.size) return; mouse = null; cam.lx.to = cam.ly.to = 0; onLink(0,0,false); setHover(null); }],
     [wrap,'wheel',e => { e.preventDefault(); const p = local(e), notch = e.deltaMode || (!e.deltaX && Math.abs(e.deltaY) >= 50 && Number.isInteger(e.deltaY)); if (e.ctrlKey || notch) zoomAt(Math.exp(-clamp(e.deltaY*(e.deltaMode ? 30 : 1),-160,160)*(e.ctrlKey && !notch ? .011 : .0022)),...p); else pan(-e.deltaX,-e.deltaY); }],
     [document,'memorierest',() => { last = performance.now(); wake(); }], [scheme,'change',() => paint()], [calm,'change',() => wake()],
-    [canvas,'webglcontextlost',e => e.preventDefault()], [canvas,'webglcontextrestored',() => { tex = null; build(); raster(++gen).then(ok => { if (ok) { shownAt ||= performance.now(); draw(0); wake(); settled(); } }); }]];
+    [canvas,'webglcontextlost',e => e.preventDefault()], [canvas,'webglcontextrestored',() => { tex = theme = PN = PL = null; build(); paint(); /* with its logos, also when it was lost before they were here */ }]];
   for (const [t,n,f] of ev) t.addEventListener(n,f,{passive:false});
   const ro = new ResizeObserver(measure), io = new IntersectionObserver(e => { seen = e[e.length-1].isIntersecting; last = performance.now(); wake(); }), mo = new MutationObserver(paint);
   build(); measure(); cam.px.v = cam.px.to = 0; if (from) resume(from); paint(); draw(0); ro.observe(host); io.observe(wrap); mo.observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-theme']});
@@ -260,7 +262,7 @@ function mount(host, scene, on = {}, from = null) {
     zoom(f) { zoomAt(f,vw/2,vh/2); },
     fit() { fit(calm.matches); },
     screen(id) { const m = by.get(id); if (!m || !view) return null; const s = at(m); return {x:s[0], y:s[1], w:m.n.w*s[2], h:m.n.h*s[2]}; },
-    destroy() { if (dead) return; dead = true; cancelAnimationFrame(raf); clearTimeout(leaveT); for (const [t,n,f] of ev) t.removeEventListener(n,f); ro.disconnect(); io.disconnect(); mo.disconnect(); wrap.remove(); /* out of the page first: a lost context flashes. Giving one back takes tens of milliseconds, so each waits for its own quiet frame */ setTimeout(() => air?.destroy(), 250); setTimeout(() => gl.getExtension('WEBGL_lose_context')?.loseContext(), 350); }
+    destroy() { if (dead) return; dead = true; cancelAnimationFrame(raf); clearTimeout(leaveT); for (const [t,n,f] of ev) t.removeEventListener(n,f); ro.disconnect(); io.disconnect(); mo.disconnect(); wrap.remove(); /* out of the page first: a lost context flashes. Giving one back takes tens of milliseconds, so each waits for its own quiet frame */ setTimeout(() => air?.destroy(), 250); setTimeout(() => { if (gl.isContextLost()) return; if (tex) gl.deleteTexture(tex); tex = null; gl.bindVertexArray(null); for (const [v,...b] of made) { gl.deleteVertexArray(v); for (const o of b) gl.deleteBuffer(o); } canvas.width = canvas.height = 1; if (SPARE.length < 2) SPARE.push({canvas, gl, PN, PL}); else gl.getExtension('WEBGL_lose_context')?.loseContext(); }, 350); }
   };
 }
 window.MemorieMap3D = {mount};

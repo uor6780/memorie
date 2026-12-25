@@ -346,3 +346,37 @@ fn a_note_comes_back_and_a_chat_without_one_still_finds_its_work() {
     let cleared = said(&world.hook("s3", "SessionStart", json!({"source": "clear"})));
     assert!(cleared.contains("memory_open event:") && !cleared.contains("tax table"), "{cleared}");
 }
+
+#[test]
+fn a_request_already_done_is_answered_with_its_files() {
+    let world = World::new();
+    world.index();
+    let ask = |session: &str, prompt: &str| said(&world.hook(session, "UserPromptSubmit", json!({"prompt": prompt})));
+    ask("old", "add a discount coupon to the checkout basket");
+    let path = world.project.join("src/cart.py");
+    fs::write(&path, "def total():\n    return 2\n").unwrap();
+    let edit = json!({"file_path": path, "old_string": "return 1", "new_string": "return 2"});
+    world.hook("old", "PostToolUse", json!({"tool_name": "Edit", "tool_input": edit, "tool_response": {}}));
+    world.hook("old", "Stop", json!({"last_assistant_message": "The coupon works.", "stop_hook_active": false}));
+    let told = ask("new", "add a discount coupon to the basket");
+    assert!(told.contains("Done in an earlier chat") && told.contains("src/cart.py [event:"), "{told}");
+    assert_eq!(ask("new", "add a discount coupon to the basket"), "", "once in a chat");
+    assert_eq!(ask("other", "add a login page"), "");
+}
+
+#[test]
+fn a_shared_map_is_mentioned_once_in_a_chat() {
+    let world = World::new();
+    let start = |session: &str, more: Value| {
+        let mut fields = json!({"source": "startup"});
+        fields.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        said(&world.hook(session, "SessionStart", fields))
+    };
+    assert_eq!(start("a", json!({})), "", "nothing is shared");
+    fs::write(world.project.join("MEMORIE.md"), "<!-- memorie:shared-map v1 -->\n# Shared project map\n").unwrap();
+    assert_eq!(start("sub", json!({"agent_id": "x"})), "");
+    assert_eq!(start("b", json!({"source": "resume"})), "");
+    assert!(start("b", json!({})).contains("memorie share --get"));
+    assert_eq!(start("b", json!({})), "", "once in a chat");
+    assert!(start("b", json!({"source": "clear"})).contains("memorie share --get"), "it was cleared");
+}

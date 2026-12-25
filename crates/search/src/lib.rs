@@ -6,7 +6,7 @@ mod similar;
 mod terms;
 
 pub use pack::{brief, file_context, packet, reminders};
-pub use similar::similar;
+pub use similar::{original, similar};
 
 use anyhow::Result;
 use serde::Serialize;

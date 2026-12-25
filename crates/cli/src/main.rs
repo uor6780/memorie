@@ -57,6 +57,10 @@ Usage: memorie <command>
   keeper --undo <run>          Undo a Keeper run
   faults [text]                Show the list of Memorie's own faults, or add one. Off until you choose the file
       --to <file>  --off
+  share                        Put this project's map in its repository, in the branch memorie-map, for everyone
+                               who clones it, and keep it up to date
+      --get  Load the map of a repository that shares it      --sync  Bring and send what changed
+      --status  Show whether it is shared                     --off  Stop sharing it on this computer
   export                       Print the project's memory as JSON
   mcp                          Serve the memory over MCP, for any client
   hook <claude|codex>          Handle an agent's hook (used by agents)
@@ -387,6 +391,24 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
                 .into();
             serde_json::to_writer(&mut out, &data).map_err(io::Error::from)?;
             writeln!(out)?;
+        }
+        "share" => {
+            let chosen: Vec<_> = [
+                ("--get", share::Action::Get),
+                ("--sync", share::Action::Sync),
+                ("--off", share::Action::Off),
+                ("--status", share::Action::Status),
+            ]
+            .into_iter()
+            .filter(|(name, _)| args.flag(name))
+            .map(|(_, action)| action)
+            .collect();
+            args.finish()?;
+            anyhow::ensure!(chosen.len() < 2, "choose one of --get, --sync, --off and --status");
+            let text = share::run(&root, chosen.first().copied().unwrap_or(share::Action::Share))?;
+            if !text.is_empty() {
+                writeln!(out, "{text}")?;
+            }
         }
         "faults" => {
             let to = args.option("--to")?;

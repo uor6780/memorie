@@ -5,6 +5,7 @@ mod live;
 mod map;
 mod paths;
 pub mod registry;
+mod shared;
 mod types;
 
 pub use export::export;

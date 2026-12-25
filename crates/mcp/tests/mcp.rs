@@ -185,7 +185,10 @@ fn explains_itself_when_a_client_connects() {
     let mut client = Client::new();
     let start = client.send("initialize", json!({}));
     let words = start["result"]["instructions"].as_str().unwrap();
-    assert!(words.chars().count() <= 250 && words.contains("only when it saves work"));
+    assert!(words.chars().count() <= 250, "{words}");
+    for part in ["Start a task with memory_search", "memory_map", "one memory_learn", "trust the code"] {
+        assert!(words.contains(part), "{part} is missing from {words}");
+    }
     let prompts = client.send("prompts/list", json!({}));
     assert_eq!(prompts["result"]["prompts"][0]["name"], "build_map");
     let prompt = client.send("prompts/get", json!({ "name": "build_map" }));

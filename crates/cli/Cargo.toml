@@ -21,6 +21,7 @@ keeper.workspace = true
 gather.workspace = true
 meter.workspace = true
 prefix.workspace = true
+share.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 

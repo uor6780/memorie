@@ -37,6 +37,8 @@ const NEWS_CLOSE: &str = "</memorie>";
 const OUTPUT_CHARS: usize = 3_000;
 /// Longest wait for a shorter output; after it the agent gets the whole one.
 const SHORTEN_LIMIT: Duration = Duration::from_millis(300);
+/// Time to see whether the map is shared, besides the wait for its sync.
+const SHARE_LIMIT: Duration = Duration::from_millis(300);
 const TITLE_CHARS: usize = 120;
 const KNOWN_ERRORS: usize = 3;
 /// How to write the summary of a chat that has no note.
@@ -159,17 +161,28 @@ impl Call<'_> {
         if self.is_subagent() {
             return Ok(None);
         }
+        let hint = if matches!(source, "compact" | "resume") { None } else { self.shared() };
         match source {
             "compact" => self.context(self.after_compaction()),
             "clear" => {
                 let news = self.lookup(|| self.news())?;
                 let last = self.lookup(|| note::after_clear(self.store, self.input))?;
-                self.context(joined(news, last))
+                self.context(joined(hint, joined(news, last)))
             }
             // It still has its history.
             "resume" => Ok(None),
-            _ => self.context(self.lookup(|| self.news())?),
+            _ => self.context(joined(hint, self.lookup(|| self.news())?)),
         }
+    }
+
+    /// Brings what the others learned, and says in Memorie's own words what the agent should know about it, once in a chat.
+    fn shared(&self) -> Option<String> {
+        let root = self.store.root.clone();
+        let hint = within(share::START_WAIT + SHARE_LIMIT, move || {
+            share::at_start(&root);
+            share::hint(&root).or_else(|| share::reminder(&root))
+        })??;
+        self.store.mark_sent(self.session, "share:hint").unwrap_or(false).then_some(hint)
     }
 
     fn subagent_start(&self) -> Result<Option<Value>> {
@@ -280,9 +293,14 @@ impl Call<'_> {
     /// refused: a refusal costs the agent a call.
     fn duplicate(&self, change: &Change, path: &str) -> Result<Option<String>> {
         let Some(content) = &change.content else { return Ok(None) };
+        let place = "If the request is to change it, edit that file in place instead of adding another.";
         let item = format!("similar:{path}");
         if self.store.root.join(path).exists() || self.store.was_sent(self.session, &item)? {
             return Ok(None);
+        }
+        if let Some(original) = search::original(&self.store.root, path) {
+            let told = format!("Memorie: {} already exists, and {} looks like another version of it. {place}", quoted(&original), quoted(path));
+            return Ok(self.store.mark_sent(self.session, &item)?.then_some(told));
         }
         let Some(found) = self.lookup(|| search::similar(self.store, path, content))? else {
             return Ok(None);
@@ -291,7 +309,7 @@ impl Call<'_> {
             return Ok(None);
         }
         Ok(Some(format!(
-            "Memorie: {} already covers much of what is in {}.",
+            "Memorie: {} already covers much of what is in {}. {place}",
             quoted(&found.path),
             quoted(path),
         )))
@@ -339,6 +357,11 @@ impl Call<'_> {
             return Ok(None);
         };
         let (event, report, text) = self.save_run(command, &output.text, output.ok)?;
+        // An agent that knows it failed says so, or sends another event.
+        if report.ok != Some(false) && response["interrupted"] != true {
+            let (root, command) = (self.store.root.clone(), command.to_owned());
+            within(SHORTEN_LIMIT, move || share::after_command(&root, &command));
+        }
         let known = self.known_errors(&report)?;
         // Codex can only swap the text by reporting a failure, so successes stay as they are.
         let may_condense = self.agent == Agent::Claude || report.ok == Some(false);
@@ -545,6 +568,13 @@ fn shortened(command: &str, output: &str, event: i64) -> Option<String> {
     // Left behind when it is late: the hook ends right after its answer.
     thread::spawn(move || send.send(digest::shorten_output(&command, &output, OUTPUT_CHARS, event, &[], false)));
     receive.recv_timeout(SHORTEN_LIMIT).ok().flatten()
+}
+
+/// What `work` returns, if it is ready in time and does not panic.
+fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || send.send(work()));
+    receive.recv_timeout(limit).ok()
 }
 
 fn joined(first: Option<String>, second: Option<String>) -> Option<String> {

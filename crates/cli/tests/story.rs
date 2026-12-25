@@ -487,3 +487,19 @@ fn hook_times() {
         println!("{name:28} p50 {:5.1} ms  p95 {:5.1} ms  max {:5.1} ms", ms(49), ms(94), ms(99));
     }
 }
+
+#[test]
+fn another_version_of_a_file_is_answered_with_the_original() {
+    let world = World::new("shop");
+    fs::write(world.project.join("cart.js"), "let a = 1;\n").unwrap();
+    world.run(&["open"], b"");
+    let write = |name: &str| {
+        let input = json!({"file_path": world.project.join(name), "content": "let b = 2;\n"});
+        world.hook("claude", "c1", "PreToolUse", json!({"tool_name": "Write", "tool_input": input}))
+    };
+    let told = write("cart-new.js");
+    assert!(context(&told).contains("\"cart.js\" already exists") && context(&told).contains("edit that file in place"), "{told}");
+    assert!(told["hookSpecificOutput"]["permissionDecision"].is_null(), "{told}");
+    assert!(!context(&write("cart-new.js")).contains("already exists"));
+    assert!(!context(&write("checkout.js")).contains("already exists"));
+}

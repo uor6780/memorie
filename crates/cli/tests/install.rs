@@ -166,6 +166,8 @@ fn claude_uses_its_own_command_and_keeps_the_rest() {
     home.ok(&["install", "claude"]);
     assert_eq!(fs::read_to_string(home.path("calls")).unwrap(), add);
     assert!(home.path(".claude/skills/memorie-map/SKILL.md").is_file());
+    let share = fs::read_to_string(home.path(".claude/skills/memorie-share/SKILL.md")).unwrap();
+    assert!(share.contains("memorie share --get") && share.contains("https://getmemorie.pages.dev"));
     // An older entry is updated.
     home.write(".claude.json", r#"{"mcpServers":{"memorie":{"command":"memorie","args":["mcp"]}}}"#);
     home.ok(&["install", "claude"]);

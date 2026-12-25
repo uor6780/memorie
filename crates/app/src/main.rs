@@ -32,6 +32,8 @@ const VISIBILITY: &str = "(() => { const post = m => window.ipc.postMessage(JSON
 enum UserEvent {
     Command(Command),
     Script(String),
+    /// The system ended the process that draws the page.
+    PageGone,
     Probe,
     Timeout,
 }
@@ -117,6 +119,14 @@ fn run(mut check: Option<Check>) -> Result<()> {
                 ipc(UserEvent::Command(command));
             }
         });
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use wry::WebViewBuilderExtDarwin;
+        let proxy = proxy.clone();
+        builder.with_on_web_content_process_terminate_handler(move || {
+            let _ = proxy.send_event(UserEvent::PageGone);
+        })
+    };
     // wry activates the whole app for a view with focus, and WebKit slows down a page nobody sees.
     let builder = if shown {
         builder
@@ -160,6 +170,12 @@ fn run(mut check: Option<Check>) -> Result<()> {
             }
             Event::UserEvent(event) => match event {
                 UserEvent::Script(script) => evaluate(&script),
+                // Without this the window stays blank. The address says which project was open.
+                UserEvent::PageGone => {
+                    if let Err(error) = view.reload() {
+                        eprintln!("cannot open the page again: {error}");
+                    }
+                }
                 UserEvent::Probe => {
                     if let Some(check) = &check {
                         evaluate(&check.probe());

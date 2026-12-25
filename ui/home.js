@@ -432,6 +432,10 @@
     return c;
   }
 
+  /* contexts that are done wait here with their programs: news, and coming back to a page, take one up again */
+  var spare = { home: [], air: [] };
+  function take(kind) { var s; while ((s = spare[kind].pop())) if (!s.gl.isContextLost()) return s; return null; }
+  function park(kind, s) { if (s.gl.isContextLost()) return; if (spare[kind].length > 1) return release(s.gl); s.canvas.width = s.canvas.height = 1; spare[kind].push(s); }
   /* a context is given back once its canvas has left the page and there is nothing else to do: losing it flashes and takes time */
   function release(gl) {
     var lose = gl.getExtension('WEBGL_lose_context'), end = function () { lose.loseContext(); };
@@ -470,7 +474,7 @@
   }
 
   function mount(host, projects, opts) {
-    var root = el('div', 'home-cards'), col = el('div', 'hc-col'), grid = el('ul', 'hc-grid'), canvas = el('canvas', 'hc-canvas'), pane = host.parentElement || host;
+    var root = el('div', 'home-cards'), col = el('div', 'hc-col'), grid = el('ul', 'hc-grid'), had = take('home'), canvas = had ? had.canvas : el('canvas', 'hc-canvas'), pane = host.parentElement || host;
     var calm = matchMedia('(prefers-reduced-motion: reduce)'), first = !greeted && !calm.matches; greeted = true;
     canvas.setAttribute('aria-hidden', 'true'); opts = opts || {};
     var user = typeof window.MEMORIE_USER === 'string' ? window.MEMORIE_USER.trim() : '', hello = el('h1', 'hc-hello', user ? 'Welcome ' + user : 'Welcome');
@@ -534,7 +538,7 @@
     /* a scroll bar that takes room has just made the area narrower */
     arrange();
 
-    gl = canvas.getContext('webgl2', { antialias: false, depth: false, alpha: true, premultipliedAlpha: true, powerPreference: 'low-power' });
+    gl = had ? had.gl : canvas.getContext('webgl2', { antialias: false, depth: false, alpha: true, premultipliedAlpha: true, powerPreference: 'low-power' });
     if (!gl) {
       canvas.remove(); root.classList.add('flat');
       var queue = cards.slice(), turn = setTimeout(function flat() {
@@ -544,7 +548,7 @@
       return function () { keep(); clearTimeout(turn); sizes.disconnect(); root.remove(); };
     }
 
-    var off = [], dead = false, raf = 0, last = 0, clock = resting, shown = true, dirty = true, late = 0, prog, colors, quads, air, dark, atlas = {}, ratio = 1, cap = opts.maxScale || 2;
+    var off = [], dead = false, raf = 0, last = 0, clock = resting, shown = true, dirty = true, late = 0, prog = had && had.prog, colors, quads = had && had.quads, air = had && had.air, dark, atlas = had ? had.atlas : {}, ratio = 1, cap = opts.maxScale || 2;
     var hall = 1, from = 0, tall = 0, busy = false; /* the canvas covers the visible stretch of the mosaic and some more, and moves with it */
     var letters = null, lit = 0, ptr = [0, 0, 0], want = 0, entry = back ? back.entry : first ? 0 : 1, scheme = matchMedia('(prefers-color-scheme: dark)');
     function on(t, n, f, o) { t.addEventListener(n, f, o); off.push(function () { t.removeEventListener(n, f, o); }); }
@@ -575,7 +579,7 @@
       return { b: buffer(new Float32Array(v)), n: v.length / 2 };
     }
     function build() {
-      letters = null;
+      letters = null; if (prog) return;
       /* all four are sent before the first is asked for, so the driver can work on them side by side */
       var sent = [[AIR_V, AIR_F], [LINE_V, LINE_F], [PAGE_V, PAGE_F], [AIR_V, LAND_F]].map(function (s) { return send(gl, s[0], s[1]); });
       prog = { air: compile(gl, '', '', sent[0]), line: compile(gl, '', '', sent[1]), page: compile(gl, '', '', sent[2]), land: compile(gl, '', '', sent[3]) };
@@ -621,7 +625,7 @@
       colors = {}; Object.keys(t).forEach(function (k) { colors[k] = rgb(t[k]); });
       if (!atlas[k]) {
         atlas[k] = texture(document.createElement('canvas'));
-        logos(dark, function (c) { if (dead || gl.isContextLost()) return; atlas[k] = texture(c); if (!raf) run(); });
+        logos(dark, function (c) { if (dead || gl.isContextLost()) return; gl.deleteTexture(atlas[k]); atlas[k] = texture(c); if (!raf) run(); });
       }
     }
     function measure() {
@@ -772,7 +776,7 @@
     });
     on(pane, 'scroll', function () { var t = pane.scrollTop; if (t < from && from > 0 || t + H > from + tall) dirty = true; now(); }, { passive: true });
     on(canvas, 'webglcontextlost', function (e) { e.preventDefault(); cancelAnimationFrame(raf); raf = 0; });
-    on(canvas, 'webglcontextrestored', function () { atlas = {}; build(); theme(); now(); run(); });
+    on(canvas, 'webglcontextrestored', function () { atlas = {}; prog = null; build(); theme(); now(); run(); });
     on(document, 'memorierest', function () { if (window.MemorieRest.still && !document.hidden) finish(); run(); }); on(calm, 'change', function () { finish(); run(); });
     on(input, 'focus', function () { if (calm.matches) run(); }); on(input, 'blur', function () { if (calm.matches) run(); });
     on(root, 'pointermove', function (e) { var b = root.getBoundingClientRect(); ptr[0] = e.clientX - b.left; ptr[1] = e.clientY - b.top; want = 1; });
@@ -793,23 +797,27 @@
       if (dead) return;
       keep(); dead = true; resting = clock; cancelAnimationFrame(raf); clearTimeout(late);
       off.forEach(function (f) { f(); }); ro.disconnect(); io.disconnect(); mo.disconnect();
-      root.remove(); release(gl);
+      root.remove(); if (gl.isContextLost()) return;
+      cards.forEach(function (c) { unload(c); if (c.title) gl.deleteTexture(c.title); c.title = null; }); if (letters) gl.deleteTexture(letters.t);
+      /* logos still on their way are asked for again by the next one */
+      Object.keys(atlas).forEach(function (k) { if (!drawn[k === 'dark']) { gl.deleteTexture(atlas[k]); delete atlas[k]; } });
+      park('home', { canvas: canvas, gl: gl, prog: prog, quads: quads, air: air, atlas: atlas });
     };
   }
 
   /* the light alone, behind any view. Node positions and radii are in CSS pixels from the top left */
   function airMount(host, id) {
-    var canvas = el('canvas'), gl = canvas.getContext('webgl2', { antialias: false, depth: false, alpha: false, powerPreference: 'low-power' });
-    var kind = family(id), r = rng(String(id)), nodes = [], raf = 0, last = 0, clock = 40, dead = false, shown = true, P, dark, w = 1, h = 1, px = 1, ptr = [0, 0, 0], want = 0;
+    var had = take('air'), canvas = had ? had.canvas : el('canvas'), gl = had ? had.gl : canvas.getContext('webgl2', { antialias: false, depth: false, alpha: false, powerPreference: 'low-power' });
+    var kind = family(id), r = rng(String(id)), nodes = [], raf = 0, last = 0, clock = 40, dead = false, shown = true, P = had && had.P, dark, w = 1, h = 1, px = 1, ptr = [0, 0, 0], want = 0;
     var calm = matchMedia('(prefers-reduced-motion: reduce)'), scheme = matchMedia('(prefers-color-scheme: dark)'), off = [];
     canvas.setAttribute('aria-hidden', 'true'); canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none'; host.prepend(canvas);
     if (!gl) { canvas.remove(); return { setNodes: function () {}, destroy: function () {} }; }
     var rest = [0, 1, 2, 3].map(function () { return [r() * 2.4 - 1.2, r() * 1.6 - .8, r() * 6.28, .6]; });
     function build() {
-      P = compile(gl, AIR_V, AIR_F); gl.useProgram(P.p); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      if (P) return; P = compile(gl, AIR_V, AIR_F); gl.useProgram(P.p); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     }
-    function size() { px = Math.min(devicePixelRatio || 1, 2); w = host.clientWidth || 1; h = host.clientHeight || 1; canvas.width = Math.round(w * px); canvas.height = Math.round(h * px); if (!raf) run(); }
+    function size() { px = Math.min(devicePixelRatio || 1, 2); w = host.clientWidth || 1; h = host.clientHeight || 1; canvas.width = Math.round(w * px); canvas.height = Math.round(h * px); if (!gl.isContextLost()) draw(); if (!raf) run(); }
     function draw() {
       var src = nodes.length ? nodes.map(function (n, i) { return [(n.x / w * 2 - 1) * w / h, 1 - n.y / h * 2, i * 2.4, Math.min(.8, .3 + (n.r || 0) / 120)]; }) : rest;
       gl.viewport(0, 0, canvas.width, canvas.height);
@@ -821,13 +829,13 @@
     function theme() { dark = isDark(host); if (!raf) run(); }
     on(host, 'pointermove', function (e) { var b = host.getBoundingClientRect(); ptr[0] = ((e.clientX - b.left) / w * 2 - 1) * w / h; ptr[1] = 1 - (e.clientY - b.top) / h * 2; want = 1; });
     on(host, 'pointerleave', function () { want = 0; }); on(document, 'memorierest', run); on(calm, 'change', run); on(scheme, 'change', theme);
-    on(canvas, 'webglcontextlost', function (e) { e.preventDefault(); }); on(canvas, 'webglcontextrestored', function () { build(); run(); });
+    on(canvas, 'webglcontextlost', function (e) { e.preventDefault(); }); on(canvas, 'webglcontextrestored', function () { P = null; build(); run(); });
     var mo = new MutationObserver(theme), ro = new ResizeObserver(size), io = new IntersectionObserver(function (e) { shown = e[e.length - 1].isIntersecting; run(); });
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
     build(); dark = isDark(host); ro.observe(host); io.observe(canvas);
     return {
       setNodes: function (list) { nodes = list.slice().sort(function (a, b) { return (b.r || 0) - (a.r || 0); }).slice(0, 12); if (!raf) run(); },
-      destroy: function () { if (dead) return; dead = true; cancelAnimationFrame(raf); off.forEach(function (f) { f(); }); ro.disconnect(); io.disconnect(); mo.disconnect(); canvas.remove(); release(gl); }
+      destroy: function () { if (dead) return; dead = true; cancelAnimationFrame(raf); off.forEach(function (f) { f(); }); ro.disconnect(); io.disconnect(); mo.disconnect(); canvas.remove(); park('air', { canvas: canvas, gl: gl, P: P }); }
     };
   }
 

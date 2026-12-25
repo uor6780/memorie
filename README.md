@@ -44,6 +44,15 @@ back out. To do both steps at once, end the first line with `sh -s -- --connect 
 has not signed it, so allow the first opening in System Settings, Privacy & Security, Open Anyway. You can also
 [build it from source](docs/usage.md#install-from-source).
 
+## Share the map with your team
+
+Tell your agent:
+
+> Share this project's Memorie map in its repository.
+
+Teammates with Memorie load it, and everyone's updates travel through Git. It carries notes, never prompts or command output.
+In a public repository, the notes are public. [How it works](docs/usage.md#share-the-map-with-your-team).
+
 ## Is it safe?
 
 Connecting adds hooks that store your prompts and command output on your computer, and it changes Claude Code's settings. Nobody
@@ -60,7 +69,8 @@ estimate 21% to 25% over a real month, and only 6% to 10% over its last week. [E
 
 - **Early version.** It has only been run on macOS, and Claude Code is the only agent tried for real. The
   connections for Codex, Cursor, Gemini and others were tested with simulated clients.
-- **Your data stays on your computer.** No accounts, no AI inside, and it opens no connections. What Memorie gives an agent
+- **Your data stays on your computer** unless you share a map or load a shared one. No accounts, no AI inside, and the program itself opens no
+  connections; it runs your `git` to sync the maps you share. What Memorie gives an agent
   does reach that agent's provider, like the rest of the chat.
 - **Open source** under the [Mozilla Public License 2.0](LICENSE).
 

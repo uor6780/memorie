@@ -27,9 +27,10 @@ pub struct Installed {
 
 const NAME: &str = "memorie";
 const FOREIGN: &str = "Claude Code already has another server named 'memorie'; rename it and try again";
-const SKILLS: [(&str, &str); 2] = [
+const SKILLS: [(&str, &str); 3] = [
     ("memorie", include_str!("../../../skills/memorie/SKILL.md")),
     ("memorie-map", include_str!("../../../skills/memorie-map/SKILL.md")),
+    ("memorie-share", include_str!("../../../skills/memorie-share/SKILL.md")),
 ];
 
 fn home() -> Result<PathBuf> {
@@ -378,7 +379,7 @@ pub fn installed(id: &str) -> bool {
 }
 
 fn is_our_skill(name: &str, text: &str) -> bool {
-    text.trim_start().starts_with(&format!("---\nname: {name}\n")) && text.contains("memory_")
+    text.trim_start().starts_with(&format!("---\nname: {name}\n")) && (text.contains("memory_") || text.contains("memorie share"))
 }
 
 fn is_our_entry(entry: &Value) -> bool {

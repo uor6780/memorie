@@ -2,7 +2,7 @@
 
 > Memorie keeps one memory per project, shared by coding agents, on the user's computer. It is a command, an MCP server, hooks and a macOS app, written in Rust, under the Mozilla Public License 2.0.
 
-It stores prompts, replies, edits, command output, errors and notes in a local SQLite database. It opens no network connections; text it adds to a chat reaches that agent's provider. It is an early version for macOS 14.5 or later, not signed with an Apple Developer ID and not independently audited.
+It stores prompts, replies, edits, command output, errors and notes in a local SQLite database. The program itself opens no network connections. If a project's map is shared (`memorie share`) or a shared one is loaded (`memorie share --get`), it runs the user's `git` to fetch and push the branch `memorie-map`, which holds purposes, links, flows and notes; in a public repository they are public. Text it adds to a chat reaches that agent's provider. It is an early version for macOS 14.5 or later, not signed with an Apple Developer ID and not independently audited.
 
 Install the app, without changing any agent's settings:
 
