@@ -429,8 +429,26 @@ fn new_rules_reach_files_that_did_not_change() {
     store.set_links("a.md", &["c.md".to_owned()]).unwrap();
     assert!(index::sync(&store, Duration::from_millis(500)).unwrap().links_pending);
     assert_eq!(links(&store), [pair("a.md", "c.md")]);
-    index::sync(&store, BUDGET).unwrap();
+    assert!(index::sync(&store, BUDGET).unwrap().changed(), "what shows the links has to draw them again");
     assert_eq!(links(&store), [pair("a.md", "b.md")]);
+    assert!(!index::sync(&store, BUDGET).unwrap().changed());
+}
+
+#[test]
+fn a_crate_root_written_after_its_modules_gets_their_links() {
+    let (_dir, store) = project(&[("src/pay.rs", "use crate::Total;\n"), ("src/pay/card.rs", "use super::Pay;\n"), ("a.md", "x")]);
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(links(&store), [pair("src/pay/card.rs", "src/pay.rs")]);
+    write(&store, "src/lib.rs", "pub struct Total;\n");
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(links(&store), [pair("src/pay.rs", "src/lib.rs"), pair("src/pay/card.rs", "src/pay.rs")]);
+}
+
+#[test]
+fn a_mark_at_the_start_does_not_hide_the_title() {
+    let (_dir, store) = project(&[("a.md", "\u{feff}# Billing\nwords\n")]);
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(store.file("a.md").unwrap().unwrap().summary, "Billing");
 }
 
 fn git(folder: &Path, args: &[&str]) {
@@ -478,4 +496,57 @@ fn a_tracked_build_folder_counts_in_a_part_of_a_repository() {
     let store = Store::open_at(&dir.path().join("db/memory.db"), &root).unwrap();
     index::sync(&store, BUDGET).unwrap();
     assert_eq!(paths(&store), ["docs/build/plan.md"]);
+}
+
+#[test]
+fn a_finding_is_current_again_when_its_file_is_as_it_was() {
+    let (_dir, store) = project(&[("a.md", "one"), ("b.md", "one"), ("c.md", "keep")]);
+    index::sync(&store, BUDGET).unwrap();
+    let both = quoting(&store, "finding", "about both", &["a.md", "b.md"]);
+    let judged = quoting(&store, "finding", "judged by a person", &["a.md"]);
+    let set = |path: &str, text: &str| {
+        write(&store, path, text);
+        index::sync(&store, BUDGET).unwrap();
+    };
+    set("a.md", "two!");
+    set("b.md", "two!");
+    assert_eq!(status(&store, both), "stale");
+    set("a.md", "one");
+    assert_eq!(status(&store, both), "stale", "the other file is still different");
+    set("b.md", "one");
+    assert_eq!(status(&store, both), "current");
+
+    // Gone, back with other content, and then as it was.
+    fs::remove_file(store.root.join("a.md")).unwrap();
+    index::sync(&store, BUDGET).unwrap();
+    set("a.md", "three");
+    assert_eq!(status(&store, both), "stale");
+    set("a.md", "one");
+    assert_eq!(status(&store, both), "current");
+
+    // Only a mark made here is taken back.
+    store.note_set_status(judged, "stale").unwrap();
+    set("a.md", "four!");
+    set("a.md", "one");
+    assert_eq!((status(&store, judged), status(&store, both)), ("stale".into(), "current".into()));
+}
+
+#[test]
+fn a_finding_comes_back_when_both_its_file_and_its_name_do() {
+    let (_dir, store) = project(&[("a.rs", "fn pay_twice() {}\n"), ("b.rs", "fn b() {}\n")]);
+    index::sync(&store, BUDGET).unwrap();
+    let id = quoting(&store, "finding", "`pay_twice` is slow", &["b.rs"]);
+    let set = |path: &str, text: &str, expected: &str| {
+        write(&store, path, text);
+        index::sync(&store, BUDGET).unwrap();
+        assert_eq!(status(&store, id), expected, "{path} {text}");
+    };
+    set("a.rs", "fn a() {}\n", "stale");
+    set("b.rs", "fn b2() {}\n", "stale");
+    set("a.rs", "fn pay_twice() {}\n", "stale");
+    set("b.rs", "fn b() {}\n", "current");
+    set("b.rs", "fn b2() {}\n", "stale");
+    set("a.rs", "fn a() {}\n", "stale");
+    set("b.rs", "fn b() {}\n", "stale");
+    set("a.rs", "fn pay_twice() {}\n", "current");
 }

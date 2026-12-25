@@ -32,6 +32,7 @@ pub fn chunks(path: &str, original: &str, redacted: &str) -> Vec<Chunk> {
     let lines: Vec<&str> = redacted.lines().collect();
     let numbers = line_numbers(original, &lines);
     let markdown = is_markdown(path);
+    let headings = if markdown { headings(&lines) } else { Vec::new() };
     let name = path.rsplit('/').next().unwrap_or(path);
     let mut heading = None;
     let mut found = Vec::new();
@@ -41,13 +42,14 @@ pub fn chunks(path: &str, original: &str, redacted: &str) -> Vec<Chunk> {
             start += 1;
             continue;
         }
-        let end = chunk_end(&lines, start, markdown);
+        let end = chunk_end(&lines, start, &headings);
         let block = &lines[start..end];
         let title = if markdown {
             let inherited = heading;
-            let first = block.iter().copied().find(|line| is_heading(line));
-            heading = block.iter().copied().rfind(|line| is_heading(line)).or(heading);
-            let opens = is_heading(block[0]);
+            let mut inside = (start..end).filter(|at| headings[*at]).map(|at| lines[at]);
+            let first = inside.next();
+            heading = inside.next_back().or(first).or(heading);
+            let opens = headings[start];
             (if opens { first } else { inherited.or(first) }).map(|line| line.trim_start_matches('#'))
         } else {
             block.iter().copied().find(|line| DEFINITION.is_match(clip(line, MAX_LINE_BYTES)))
@@ -64,7 +66,25 @@ pub fn chunks(path: &str, original: &str, redacted: &str) -> Vec<Chunk> {
     found
 }
 
-fn chunk_end(lines: &[&str], start: usize, markdown: bool) -> usize {
+/// Which lines are headings. A `# comment` in a block of code is not one.
+fn headings(lines: &[&str]) -> Vec<bool> {
+    let mut fence: Option<&str> = None;
+    lines
+        .iter()
+        .map(|line| {
+            let text = line.trim_start();
+            let mark = ["```", "~~~"].into_iter().find(|mark| text.starts_with(mark));
+            match (fence, mark) {
+                (None, Some(_)) => fence = mark,
+                (Some(open), Some(close)) if open == close => fence = None,
+                _ => return fence.is_none() && is_heading(line),
+            }
+            false
+        })
+        .collect()
+}
+
+fn chunk_end(lines: &[&str], start: usize, headings: &[bool]) -> usize {
     let mut bytes = 0;
     let mut limit = start;
     while limit < lines.len() && limit - start < MAX_LINES {
@@ -82,7 +102,7 @@ fn chunk_end(lines: &[&str], start: usize, markdown: bool) -> usize {
         let line = lines[at];
         let outer = !line.is_empty() && !line.starts_with([' ', '\t', '}', ')', ']']);
         match (after_blank, outer) {
-            _ if markdown && is_heading(line) => 0,
+            _ if headings.get(at) == Some(&true) => 0,
             (true, true) => 0,
             (true, false) => 12,
             (false, true) => 16,
@@ -154,8 +174,10 @@ fn has_inner_capital(word: &str) -> bool {
 pub fn summary(path: &str, text: &str) -> String {
     let lines = || text.lines().take(200).map(|line| clip(line.trim(), MAX_LINE_BYTES));
     if is_markdown(path)
-        && let Some(heading) = lines().find(|line| is_heading(line))
+        && let lines = lines().collect::<Vec<_>>()
+        && let Some(at) = headings(&lines).iter().position(|heading| *heading)
     {
+        let heading = lines[at];
         return shorten(heading.trim_start_matches('#').trim(), SUMMARY_CHARS);
     }
     if let Some(title) = lines().find_map(|line| {
@@ -292,5 +314,13 @@ mod tests {
         assert_eq!(summary("a.ts", "import x from 'y'\n\nexport const rate = 2"), "export const rate = 2");
         assert_eq!(summary("a.html", "<!doctype html>\n<title>Checkout</title>"), "Checkout");
         assert_eq!(summary("a.txt", ""), "");
+        assert_eq!(summary("a.md", "```sh\n# install it\n```\n# Setup"), "Setup");
+    }
+
+    #[test]
+    fn code_comments_are_not_headings() {
+        let text = format!("# Setup\n\n```sh\n# install it\n```\n{}", "words here\n".repeat(80));
+        let titles: Vec<String> = chunks("a.md", &text, &text).into_iter().map(|chunk| chunk.title).collect();
+        assert!(titles.len() > 1 && titles.iter().all(|title| title == "Setup"), "{titles:?}");
     }
 }

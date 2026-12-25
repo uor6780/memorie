@@ -55,11 +55,13 @@ pub struct SyncReport {
     pub complete: bool,
     /// Unchanged files may still lack links to new ones. A sync with more time adds them.
     pub links_pending: bool,
+    /// Links or notes about files that did not change were brought up to date.
+    pub settled: bool,
 }
 
 impl SyncReport {
     pub fn changed(&self) -> bool {
-        self.updated + self.removed > 0
+        self.updated + self.removed > 0 || self.settled
     }
 
     /// Finishes what needs the whole list of changes, and leaves the notice for the person.
@@ -122,7 +124,11 @@ pub fn sync(store: &Store, budget: Duration) -> Result<SyncReport> {
     store.conn.busy_timeout(budget.min(Duration::from_millis(waited.max(0) as u64)))?;
     let mut report = SyncReport::default();
     let result = sync_until(store, budget, deadline, &mut report);
-    let result = result.and(report.settle(store));
+    // The notice goes first: reading the links of a whole project again can take a while.
+    let result = report.settle(store).and(result).and_then(|files| match files {
+        Some(files) => relink_pending(store, files, budget, &mut report),
+        None => Ok(()),
+    });
     store.conn.busy_timeout(Duration::from_millis(waited.max(0) as u64))?;
     match result {
         Ok(()) => Ok(report),
@@ -135,15 +141,16 @@ pub fn sync(store: &Store, budget: Duration) -> Result<SyncReport> {
     }
 }
 
+/// Returns the files of the project when all of them were visited, and nothing otherwise.
 fn sync_until(
     store: &Store,
     budget: Duration,
     deadline: Instant,
     report: &mut SyncReport,
-) -> Result<()> {
+) -> Result<Option<HashSet<String>>> {
     let known = known_files(store)?;
     if !is_reachable(&store.root, &known) {
-        return Ok(());
+        return Ok(None);
     }
     if !store.was_sent(RULES_KEY.0, RULES_KEY.1)? {
         store.atomic(|| {
@@ -180,7 +187,7 @@ fn sync_until(
     }
 
     if walked && !is_reachable(&store.root, &known) {
-        return Ok(());
+        return Ok(None);
     }
     if walked {
         let gone: Vec<&String> = known
@@ -211,9 +218,9 @@ fn sync_until(
     report.complete = walked;
     if pending.is_empty() {
         if walked {
-            names::settle(store)?;
+            report.settled |= names::settle(store)?;
         }
-        return if walked { relink_pending(store, seen, budget, report) } else { Ok(()) };
+        return Ok(walked.then_some(seen));
     }
 
     let fresh: Vec<String> = pending
@@ -235,12 +242,11 @@ fn sync_until(
         }
     }
     if report.complete {
-        names::settle(store)?;
-        let all = known_files(store)?.into_keys().collect();
-        return relink_pending(store, all, budget, report);
+        report.settled |= names::settle(store)?;
+        return Ok(Some(known_files(store)?.into_keys().collect()));
     }
     report.links_pending = store.was_sent(RELINK_KEY.0, RELINK_KEY.1)?;
-    Ok(())
+    Ok(None)
 }
 
 /// Reads the links of every file again when many new files left that for later.
@@ -260,6 +266,7 @@ fn relink_pending(store: &Store, files: HashSet<String>, budget: Duration, repor
         let links = read_links(store, some.iter().cloned(), &paths);
         store.atomic(|| links.iter().try_for_each(|(source, links)| store.set_links(source, links)))?;
     }
+    report.settled = true;
     Ok(())
 }
 
@@ -339,6 +346,9 @@ fn is_reachable(root: &Path, known: &HashMap<String, Known>) -> bool {
 /// Whether a change at `path` can affect the memory. Judges only the names, so it is cheap and may
 /// say yes for a file that turns out to be ignored.
 pub fn may_matter(root: &Path, path: &Path) -> bool {
+    if path.strip_prefix(root).is_ok_and(|path| path == Path::new(".git/index")) {
+        return select::tracks_others(root);
+    }
     path.strip_prefix(root).is_ok_and(|path| select::may_matter(root, path))
 }
 
@@ -436,8 +446,12 @@ fn read_text(path: &Path) -> Option<(String, String)> {
         return None;
     }
     let hash = blake3::hash(&bytes).to_hex().to_string();
-    let text = String::from_utf8(bytes)
+    let mut text = String::from_utf8(bytes)
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+    // Some editors on Windows put a mark first, which would hide a heading or an import.
+    if text.starts_with('\u{feff}') {
+        text.drain(..'\u{feff}'.len_utf8());
+    }
     Some((hash, text))
 }
 
@@ -520,6 +534,7 @@ fn save(store: &Store, found: &Found, content: &Content, names: &Names) -> Resul
         .execute([path, &indexed.row.hash])?;
     let mut saved = Saved::Updated;
     if is_new {
+        names::remember_gone(store, path)?;
         if store.file_back(path, &indexed.row.hash)? {
             saved = Saved::Restored;
         } else if indexed.row.size > 0
@@ -530,7 +545,7 @@ fn save(store: &Store, found: &Found, content: &Content, names: &Names) -> Resul
         }
     }
     store.index_purposes(path)?;
-    mark_stale(store, path, &indexed.row.hash)?;
+    names::compare_versions(store, path, &indexed.row.hash)?;
     Ok(saved)
 }
 
@@ -554,19 +569,6 @@ fn moved_from(store: &Store, path: &str, hash: &str) -> Result<Option<String>> {
     Ok(if left.len() == 1 { left.pop() } else { None })
 }
 
-/// A finding tied to another version of the file may no longer be true. A decision, a failed attempt or
-/// a task stays true when the code changes, often because of it. `names` covers what other files settle.
-fn mark_stale(store: &Store, path: &str, hash: &str) -> Result<()> {
-    store
-        .conn
-        .prepare_cached(
-            "UPDATE notes SET status = 'stale' WHERE status = 'current' AND kind = 'finding' AND id IN
-               (SELECT note_id FROM note_files WHERE path = ?1 AND hash NOT IN ('', ?2))",
-        )?
-        .execute([path, hash])?;
-    Ok(())
-}
-
 /// Adds the links that unchanged files already had to files that have just appeared.
 fn relink(store: &Store, fresh: &[String], paths: &Paths) -> Result<()> {
     let mut sources = HashSet::new();
@@ -574,7 +576,20 @@ fn relink(store: &Store, fresh: &[String], paths: &Paths) -> Result<()> {
         "SELECT DISTINCT ref FROM chunks WHERE kind = 'file' AND id IN
            (SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?1 LIMIT 200)",
     )?;
+    let mut children = store
+        .conn
+        .prepare_cached("SELECT path FROM files WHERE substr(path, 1, length(?1)) = ?1 AND path LIKE '%.rs' LIMIT 200")?;
     for path in fresh {
+        // Modules refer to the file above them as `crate` or `super`, not by its name.
+        if let Some(module) = path.strip_suffix(".rs") {
+            let folder = match module.rsplit_once('/') {
+                Some((folder, "lib" | "main" | "mod")) => folder,
+                _ => module,
+            };
+            for source in children.query_map([format!("{folder}/")], |row| row.get::<_, String>(0))? {
+                sources.insert(source?);
+            }
+        }
         let mut parts = path.rsplit('/');
         let stem = parts.next().and_then(|name| name.split('.').next()).unwrap_or_default();
         // Files such as index.ts, mod.rs or __init__.py are referred to by their folder.

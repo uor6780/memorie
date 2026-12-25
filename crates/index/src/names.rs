@@ -1,4 +1,5 @@
-//! Finds notes that may be old because a name they quote is no longer anywhere in the project.
+//! Finds notes that may be old: a file they cite has changed, or a name they quote is no longer anywhere in
+//! the project. A mark made here is taken back when its cause goes.
 //!
 //! A finding about `pay_twice` may be settled by a change in any file, so the version of the files it
 //! cites is not enough. When the last place with that name goes, the note is marked as possibly old. If
@@ -14,6 +15,8 @@ use store::Store;
 /// Where the memory keeps `<note> <name>`: names that left a file, and notes marked because of one.
 const LEFT: &str = "memorie-index-left";
 const MARKED: &str = "memorie-index-marked";
+/// Where it keeps the notes marked because a file they cite changed.
+const CHANGED: &str = "memorie-index-changed";
 const KINDS: &str = "('finding', 'todo')";
 const MIN_NAME: usize = 4;
 
@@ -30,7 +33,7 @@ impl Names {
         let mut names: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
         let mut query = store
             .conn
-            .prepare_cached(&format!("SELECT id, ts, text FROM notes WHERE status = 'current' AND kind IN {KINDS}"))?;
+            .prepare_cached(&format!("SELECT id, ts, text FROM notes WHERE status != 'superseded' AND kind IN {KINDS}"))?;
         let notes = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?)))?;
         for note in notes {
             let (id, ts, text) = note?;
@@ -67,20 +70,25 @@ impl Names {
 }
 
 /// Decides on the names written down. The memory has to be up to date with every file, because a name
-/// that left one may be in another.
-pub fn settle(store: &Store) -> Result<()> {
+/// that left one may be in another. Returns whether any note changed.
+pub fn settle(store: &Store) -> Result<bool> {
     let (left, marked) = (items(store, LEFT)?, items(store, MARKED)?);
     if left.is_empty() && marked.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     store.atomic(|| {
+        let mut settled = false;
         for (id, name) in &left {
             if !is_present(store, name)? {
                 let changed = store
                     .conn
-                    .prepare_cached("UPDATE notes SET status = 'stale' WHERE id = ?1 AND status = 'current'")?
-                    .execute([id])?;
+                    .prepare_cached(
+                        "UPDATE notes SET status = 'stale' WHERE id = ?1 AND (status = 'current' OR
+                           status = 'stale' AND EXISTS (SELECT 1 FROM sent WHERE session = ?2 AND item = CAST(?1 AS TEXT)))",
+                    )?
+                    .execute(params![id, CHANGED])?;
                 if changed > 0 {
+                    settled = true;
                     store.mark_sent(MARKED, &format!("{id} {name}"))?;
                 }
             }
@@ -89,7 +97,7 @@ pub fn settle(store: &Store) -> Result<()> {
         for (id, name) in &marked {
             if is_present(store, name)? {
                 // A finding about another version of its file stays marked for that.
-                store
+                let changed = store
                     .conn
                     .prepare_cached(
                         "UPDATE notes SET status = 'current' WHERE id = ?1 AND status = 'stale' AND NOT
@@ -97,11 +105,63 @@ pub fn settle(store: &Store) -> Result<()> {
                              WHERE note_id = ?1 AND note_files.hash NOT IN ('', files.hash)))",
                     )?
                     .execute([id])?;
+                settled |= changed > 0;
                 forget(store, MARKED, *id, name)?;
             }
         }
-        Ok(())
+        Ok(settled)
     })
+}
+
+/// A finding tied to another version of the file may no longer be true, until the file is as it was: a
+/// branch may come and go. A decision, a failed attempt or a task stays true when the code changes, often
+/// because of it. Call it once the file is saved.
+pub fn compare_versions(store: &Store, path: &str, hash: &str) -> Result<()> {
+    let mut query = store.conn.prepare_cached(
+        "SELECT note_id FROM note_files JOIN notes ON id = note_id
+         WHERE path = ?1 AND hash NOT IN ('', ?2) AND kind = 'finding' AND (status = 'current' OR
+           status = 'stale' AND EXISTS (SELECT 1 FROM sent WHERE session = ?3 AND item LIKE note_id || ' %'))",
+    )?;
+    let marked: Vec<i64> = query.query_map(params![path, hash, MARKED], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+    for id in marked {
+        store.note_set_status(id, "stale")?;
+        store.mark_sent(CHANGED, &id.to_string())?;
+    }
+    let mut query = store.conn.prepare_cached(
+        "SELECT note_id FROM note_files WHERE path = ?1 AND hash = ?2
+           AND EXISTS (SELECT 1 FROM sent WHERE session = ?3 AND item = CAST(note_id AS TEXT))
+           AND NOT EXISTS (SELECT 1 FROM note_files other LEFT JOIN files USING (path)
+             WHERE other.note_id = note_files.note_id AND other.hash NOT IN ('', COALESCE(files.hash, '')))",
+    )?;
+    let as_before: Vec<i64> = query.query_map(params![path, hash, CHANGED], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+    for id in as_before {
+        // One marked for a name too waits for that name.
+        store
+            .conn
+            .prepare_cached(
+                "UPDATE notes SET status = 'current' WHERE id = ?1 AND status = 'stale'
+                   AND NOT EXISTS (SELECT 1 FROM sent WHERE session = ?2 AND item LIKE ?1 || ' %')",
+            )?
+            .execute(params![id, MARKED])?;
+        store
+            .conn
+            .prepare_cached("DELETE FROM sent WHERE session = ?1 AND item = ?2")?
+            .execute(params![CHANGED, id.to_string()])?;
+    }
+    Ok(())
+}
+
+/// Keeps which notes were marked when the file at `path` left, because the memory forgets it as soon as
+/// the file is back. Call it before.
+pub fn remember_gone(store: &Store, path: &str) -> Result<()> {
+    store
+        .conn
+        .prepare_cached(
+            "INSERT OR IGNORE INTO sent (session, item)
+             SELECT ?1, CAST(each.value AS TEXT) FROM gone, json_each(gone.staled) each WHERE gone.path = ?2",
+        )?
+        .execute([CHANGED, path])?;
+    Ok(())
 }
 
 fn items(store: &Store, list: &str) -> Result<Vec<(i64, String)>> {

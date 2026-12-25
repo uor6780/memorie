@@ -146,6 +146,11 @@ pub fn sizes(root: &Path) -> std::collections::BTreeMap<String, u64> {
     sizes
 }
 
+/// Whether Git has started or stopped tracking files in folders of output since the last look.
+pub fn tracks_others(root: &Path) -> bool {
+    Tracked::changed(root, is_output, is_foreign)
+}
+
 /// `path` is relative to `root`. It may be a folder, or be gone already.
 pub fn may_matter(root: &Path, path: &Path) -> bool {
     let mut names = path.iter().map(|name| name.to_string_lossy().to_lowercase()).peekable();

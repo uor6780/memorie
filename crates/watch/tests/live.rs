@@ -136,8 +136,16 @@ fn follows_real_files() {
     write(&live.root.join("late.md"), "late\n");
     live.right("new file after the root came back", |store| store.file("late.md").unwrap().is_some());
 
+    // The documents in this folder belong to the project once Git tracks them, and `git add` is the only sign.
+    write(&live.root.join("docs/build/plan.md"), "plan\n");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!live.has("docs/build/plan.md"));
+    live.git(&["add", "docs/build/plan.md"]);
+    live.right("git add in a build folder", |store| store.file("docs/build/plan.md").unwrap().is_some());
+
     std::thread::sleep(Duration::from_millis(500));
     while live.reports.try_recv().is_ok() {}
+    live.git(&["status"]);
     write(&live.root.join("node_modules/x/y.js"), "noise");
     assert!(live.reports.recv_timeout(Duration::from_millis(500)).is_err());
 

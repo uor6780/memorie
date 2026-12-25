@@ -48,6 +48,13 @@ impl Tracked {
         tracked
     }
 
+    /// Reads the list again and tells whether it differs from the last one read.
+    pub fn changed(root: &Path, ambiguous: fn(&str) -> bool, never: fn(&str) -> bool) -> bool {
+        let before = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(root).map(|(_, tracked)| tracked.clone());
+        let before = before.unwrap_or_default();
+        Self::of(root, ambiguous, never).files != before.files
+    }
+
     fn pick<'a>(paths: impl Iterator<Item = &'a str>, ambiguous: fn(&str) -> bool, never: fn(&str) -> bool) -> Self {
         let mut groups: HashMap<&str, Vec<&str>> = HashMap::new();
         for path in paths {
