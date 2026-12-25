@@ -25,6 +25,8 @@ pub const HANDED_BACK: &str = "NEEDS_FULL_AGENT:";
 /// Beginnings of the texts Memorie's hooks add to a chat.
 const OWN_TEXTS: [&str; 3] = ["<memorie>", "Memorie: ", "Each turn resends the whole conversation"];
 const OWN_TOOLS: &str = "mcp__memorie__";
+/// What the hook writes at the end of an output it shortened.
+const SHORTENED: &str = "[shortened by Memorie; full output: memorie show ";
 
 /// One model call, with the usage the provider reported.
 #[derive(Debug, Default, Clone)]
@@ -54,6 +56,12 @@ pub struct Call {
     /// Characters Memorie added since the previous call: what its hooks said,
     /// what its tools answered and how its tools and skills are listed.
     pub own_chars: usize,
+    /// Characters this call wrote to use Memorie.
+    pub own_input: usize,
+    /// It did nothing but use Memorie, so without it there would be no call.
+    pub only_own: bool,
+    /// Characters of each command output that Memorie shortened, as shown.
+    pub shortened: Vec<usize>,
     /// Not counted: already seen in another transcript, or older than the days
     /// asked for. It stays because later calls carry its context.
     pub skipped: bool,
@@ -87,6 +95,8 @@ pub struct Session {
     pub launched: Vec<String>,
     /// Characters of the definitions of Memorie's tools, sent with every call.
     pub own_tools: usize,
+    /// Id of the chat, also in the transcripts of its subagents.
+    pub chat: String,
 }
 
 impl Session {
@@ -117,6 +127,8 @@ struct Line {
     attachment: Value,
     #[serde(default)]
     shape: Value,
+    #[serde(default, rename = "sessionId")]
+    chat: Value,
 }
 
 /// Folder name Claude Code gives to a project path.
@@ -280,6 +292,7 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
     let mut out = Session::default();
     let mut names = std::collections::HashMap::<String, String>::new();
     let mut place = std::collections::HashMap::<String, usize>::new();
+    let mut own = HashSet::<String>::new();
     let mut next = Call::default();
     let mut bad = 0;
     let mut buffer = Vec::new();
@@ -296,6 +309,9 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
             bad += 1;
             continue;
         };
+        if out.chat.is_empty() && let Some(chat) = line.chat.as_str() {
+            out.chat = chat.to_string();
+        }
         if line.subtype == "compact_boundary" {
             next.compacted = true;
         }
@@ -326,6 +342,7 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
                 let mut call = std::mem::take(&mut next);
                 call.id = id.to_string();
                 call.read_only = true;
+                call.only_own = true;
                 out.calls.push(call);
                 out.calls.len() - 1
             });
@@ -359,6 +376,13 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
                         out.handed_back |= name == "StructuredOutput"
                             && input["needs_full"].as_str().is_some_and(|why| !why.is_empty());
                         call.read_only &= only_reads(name, input);
+                        let mine = uses_memorie(name, input);
+                        // Reading code through Memorie stands in for reading it another way.
+                        call.only_own &= mine && !name.ends_with("memory_gather");
+                        if mine {
+                            call.own_input += input.to_string().chars().count();
+                            own.extend(block["id"].as_str().map(str::to_string));
+                        }
                         call.tools
                             .push((name.to_string(), input.to_string().chars().count()));
                     }
@@ -381,14 +405,13 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
                 Some(Value::Array(blocks)) => {
                     for block in blocks {
                         if block.get("type").and_then(Value::as_str) == Some("tool_result") {
-                            let name = block
-                                .get("tool_use_id")
-                                .and_then(Value::as_str)
-                                .and_then(|id| names.get(id))
-                                .map_or("?", String::as_str);
+                            let id = block.get("tool_use_id").and_then(Value::as_str).unwrap_or_default();
+                            let name = names.get(id).map_or("?", String::as_str);
                             let size = block.get("content").map_or(0, chars);
-                            if name.starts_with(OWN_TOOLS) {
+                            if own.contains(id) {
                                 next.own_chars += size;
+                            } else if name == "Bash" {
+                                next.shortened.extend(block.get("content").and_then(shown));
                             }
                             next.results.push((name.to_string(), size));
                         } else {
@@ -408,10 +431,12 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
         call.results.splice(0..0, held.results.drain(..));
         call.user_chars += std::mem::take(&mut held.user_chars);
         call.own_chars += std::mem::take(&mut held.own_chars);
+        call.shortened.append(&mut held.shortened);
         call.compacted |= std::mem::take(&mut held.compacted);
         call.attached |= std::mem::take(&mut held.attached);
         if call.context() > 0.0 {
             call.read_only &= !call.tools.is_empty();
+            call.only_own &= !call.tools.is_empty();
             calls.push(call);
         } else {
             held = call;
@@ -423,6 +448,31 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
 
 fn list(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
+}
+
+/// Characters of an output that Memorie shortened, up to its mark. Claude Code may add a line after it.
+fn shown(content: &Value) -> Option<usize> {
+    let text = match content {
+        Value::String(text) => text.as_str(),
+        _ => list(content).find_map(|block| block["text"].as_str())?,
+    };
+    let mark = text.rfind(SHORTENED)?;
+    let (id, after) = text[mark + SHORTENED.len()..].split_once(']')?;
+    // A file or a search that shows that mark was not shortened itself.
+    let ends = !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit());
+    (ends && after.trim().lines().count() <= 1).then(|| text[..text.len() - after.len()].chars().count())
+}
+
+/// Whether a tool call goes to Memorie: its tools, loading them, or its command line.
+fn uses_memorie(name: &str, input: &Value) -> bool {
+    const ASKS: [&str; 9] = ["show", "learn", "note", "notes", "search", "map", "guide", "errors", "gather"];
+    name.starts_with(OWN_TOOLS)
+        || name == "ToolSearch" && input["query"].as_str().is_some_and(|query| query.contains(OWN_TOOLS))
+        || name == "Bash"
+            && input["command"].as_str().is_some_and(|command| {
+                let mut words = command.split_whitespace();
+                words.next() == Some("memorie") && words.next().is_some_and(|word| ASKS.contains(&word))
+            })
 }
 
 fn holds(value: &Value, text: &str) -> bool {

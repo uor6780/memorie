@@ -393,7 +393,7 @@ fn savings_come_only_from_real_starts() {
     let data = tempfile::tempdir().unwrap();
     let look = || savings::measure(home.path(), Some(data.path())).of(None);
     assert_eq!(look(), Savings::default());
-    assert!(savings::text(&look()).unwrap().contains("Not enough data: no light agent"));
+    assert!(savings::text(&look()).unwrap().contains("nothing to count"));
 
     for n in 0..MIN_RUNS - 1 {
         agent(home.path(), &format!("o{n}"), "general-purpose", 50_000);
@@ -424,7 +424,7 @@ fn savings_come_only_from_real_starts() {
     // A light agent that starts larger is counted against.
     agent(home.path(), "worse", "plugin:memorie-explorer", 100_000);
     close(look().net_tokens.unwrap(), 80_000.0 - 100_000.0);
-    assert!(savings::text(&look()).unwrap().contains("Net saving: -20k tokens"));
+    assert!(savings::text(&look()).unwrap().contains("No saving yet: Memorie has added 20k more than it saved."));
 
     for n in 0..MIN_RUNS {
         agent(home.path(), &format!("l{n}"), "light", 10_000);
@@ -568,12 +568,13 @@ fn what_memorie_adds_is_taken_off_for_every_call_that_carried_it() {
     let whole = json!({"name": "mcp__memorie__memory_map"}).to_string().len() as f64 / 2.2;
     add_line(&session, &shape.to_string());
     let found = savings::measure(home.path(), None).of(None);
-    // The hook's text went with two calls, the answer with one, the tool with three.
-    let added = 1_000.0 * 2.0 + 2_000.0 + whole * 3.0;
+    // The call that only asked for the map counts whole. The next one carried the hook's text, the answer and
+    // the question, and the tool went with the first and the last.
+    let added = 101_000.0 + 1_000.0 + 2_000.0 + 2.0 / 2.2 + whole * 2.0;
     close(found.parts.added.sent, added);
     close(found.net_tokens.unwrap(), 80_000.0 - added);
-    let by_folder = savings::measure(home.path(), None).by_folder();
-    close(by_folder["p"], 80_000.0 - added);
+    let by_folder = savings::measure(home.path(), None).totals_by_folder();
+    assert_eq!(by_folder["p"].saved, (80_000.0 - added).round() as i64);
 
     // A project that only paid counts too, or all of them together would claim more than was saved.
     let project = home.path().join("projects/only-paid");
@@ -581,9 +582,11 @@ fn what_memorie_adds_is_taken_off_for_every_call_that_carried_it() {
     let other = std::fs::read_to_string(&session).unwrap().replace("\"id\":\"", "\"id\":\"other-");
     std::fs::write(project.join("s.jsonl"), other).unwrap();
     let found = savings::measure(home.path(), None);
-    let by_folder = found.by_folder();
-    assert!(by_folder["only-paid"] < 0.0, "{by_folder:?}");
-    close(by_folder.values().sum(), found.of(None).net_tokens.unwrap());
+    let by_folder = found.totals_by_folder();
+    assert!(by_folder["only-paid"].saved < 0, "{by_folder:?}");
+    let all = found.totals(None).unwrap();
+    assert!((by_folder.values().map(|one| one.saved).sum::<i64>() - all.saved).abs() <= 1);
+    assert_eq!(by_folder.values().map(|one| one.spent).sum::<u64>(), all.spent);
 }
 
 #[test]
@@ -636,7 +639,7 @@ fn savings_and_costs_count_from_the_same_moment() {
     close(found.parts.added_before.sent, 2_000.0);
     close(found.net_tokens.unwrap(), 79_000.0);
     let text = savings::text(&found).unwrap();
-    assert!(text.contains("Before, Memorie added 2k that are not in these figures"), "{text}");
+    assert!(text.contains("Before that day, Memorie added 2k that are not in these figures"), "{text}");
     // A note from a version without the time: when it was written.
     note(json!({"keys": {}}));
     assert!(look().since.is_some_and(|since| since > 1_700_000_000.0));
@@ -736,4 +739,137 @@ fn the_usual_start_needs_real_sessions() {
     assert_eq!(usual_start(home.path(), 7), None);
     write("q", "fifth", 50_000, 3);
     assert_eq!(usual_start(home.path(), 7), Some(30_000));
+}
+
+/// The memory of a project where the hook noted the sizes of these outputs.
+fn note_cuts(data: &Path, chat: &str, sizes: &[(i64, i64)]) {
+    let dir = data.join("projects/one");
+    std::fs::create_dir_all(&dir).unwrap();
+    let memory = rusqlite::Connection::open(dir.join("memory.db")).unwrap();
+    memory.execute_batch("CREATE TABLE IF NOT EXISTS usage (ts INTEGER, session TEXT, kind TEXT, chars_in INTEGER, chars_out INTEGER)").unwrap();
+    for (whole, shown) in sizes {
+        memory.execute("INSERT INTO usage VALUES (1, ?1, 'condense', ?2, ?3)", rusqlite::params![chat, whole, shown]).unwrap();
+    }
+}
+
+fn shortened(chars: usize) -> String {
+    let mark = "\n[shortened by Memorie; full output: memorie show 7]";
+    format!("{}{mark}", "x".repeat(chars - mark.len()))
+}
+
+#[test]
+fn a_shortened_output_saves_on_every_call_until_the_chat_is_compacted() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let dir = home.path().join("projects/p");
+    std::fs::create_dir_all(&dir).unwrap();
+    // The same shown length in another chat, one that Claude Code would have cut itself, and two alike.
+    note_cuts(data.path(), "other", &[(900_000, 1_000)]);
+    note_cuts(data.path(), "chat", &[(9_000, 1_000), (30_000, 2_000), (7_000, 3_000), (5_000, 3_000)]);
+    let bash = |id: &str| tool(id, "Bash", json!({"command": "cargo test"}));
+    let compacted = json!({"type": "system", "subtype": "compact_boundary"}).to_string();
+    let lines = [
+        json!({"type": "user", "sessionId": "chat", "message": {"content": "go"}}).to_string(),
+        said("a", [0, 50_000, 0, 10], bash("1")),
+        result("1", &format!("{}\nShell cwd was reset to /x", shortened(1_000))),
+        said("b", [0, 1_000, 50_000, 10], bash("2")),
+        result("2", &shortened(2_000)),
+        said("c", [0, 1_000, 51_000, 10], bash("3")),
+        result("3", &shortened(4_000)),
+        said("d", [0, 1_000, 52_000, 10], json!([])),
+        compacted,
+        said("e", [0, 9_000, 0, 10], bash("4")),
+        result("4", &shortened(3_000)),
+        said("f", [0, 1_000, 9_000, 10], bash("5")),
+        result("5", &format!("{}\nline\nline", shortened(1_000))),
+        said("g", [0, 1_000, 10_000, 10], json!([])),
+    ];
+    std::fs::write(dir.join("chat.jsonl"), lines.join("\n")).unwrap();
+    let found = savings::measure(home.path(), Some(data.path())).of(None);
+    // 8,000 characters on b, c and d. After compacting, the smaller of two alike, 2,000 on f and g.
+    assert_eq!(found.parts.shortened_outputs, 2);
+    close(found.parts.shortened.sent, 2_000.0 * 3.0 + 500.0 * 2.0);
+    let totals = found.totals();
+    assert_eq!(totals.saved, 7_000);
+    assert_eq!(found.percent, totals.percent());
+    let text = savings::text(&found).unwrap();
+    assert!(text.contains("7k not sent because long command outputs were shortened, 2 of them"), "{text}");
+}
+
+#[test]
+fn spent_counts_each_call_once_and_from_the_install() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let write = |file: &str, lines: &[String]| {
+        let file = home.path().join("projects").join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, lines.join("\n")).unwrap();
+    };
+    let at = |line: String, hour: u32| line.replacen('{', &format!("{{\"timestamp\":\"2030-01-01T{hour:02}:00:00Z\","), 1);
+    let turn = |id: &str, hour: u32, usage| at(said(id, usage, json!([])), hour);
+    let notes = json!({home.path().join("settings.json").to_str().unwrap(): {"since": read::seconds("2030-01-01T05:00:00Z")}});
+    std::fs::write(data.path().join("savings.json"), notes.to_string()).unwrap();
+    let start = [turn("old", 1, [1, 1, 1, 1]), turn("a", 6, [1, 0, 0, 1]), turn("a", 6, [1, 20, 300, 4_000])];
+    // Two forks share the beginning and go on differently.
+    write("p/one.jsonl", &[&start[..], &[turn("b", 7, [0, 0, 10_000, 0]), turn("b2", 7, [0, 0, 10_000, 0])]].concat());
+    write("p/two.jsonl", &[&start[..], &[turn("c", 8, [0, 0, 200_000, 0])]].concat());
+    write("p/one/subagents/workflows/w/s.jsonl", &[turn("s", 8, [0, 0, 3_000_000, 0])]);
+    std::fs::write(home.path().join("projects/p/one/subagents/workflows/w/s.meta.json"), r#"{"agentType":"x"}"#).unwrap();
+    write("q/moved.jsonl", &[turn("old", 1, [1, 1, 1, 1]), turn("d", 9, [0, 0, 50_000_000, 0])]);
+    write("-private-tmp-x/t.jsonl", &[turn("t", 9, [0, 0, 900_000_000, 0])]);
+    let measured = savings::measure(home.path(), Some(data.path()));
+    let folders = measured.totals_by_folder();
+    assert_eq!((folders["p"].spent, folders["q"].spent, folders.len()), (3_224_321, 50_000_000, 2));
+    assert_eq!(measured.totals(None).unwrap().spent, 53_224_321);
+    // The same from the cache.
+    assert_eq!(savings::measure(home.path(), Some(data.path())).totals_by_folder(), folders);
+}
+
+#[test]
+fn without_the_savings_a_chat_counts_once_memorie_is_in_it() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("projects/p");
+    std::fs::create_dir_all(&dir).unwrap();
+    let hook = json!({"type": "attachment", "attachment": {"type": "hook_additional_context", "content": ["<memorie>hello"]}}).to_string();
+    let lines = [said("a", [0, 0, 10, 0], json!([])), hook, said("b", [0, 0, 500, 1], json!([])), said("c", [0, 0, 600, 0], json!([]))];
+    std::fs::write(dir.join("with.jsonl"), lines.join("\n")).unwrap();
+    std::fs::write(dir.join("without.jsonl"), said("x", [0, 0, 9_000, 0], json!([]))).unwrap();
+    let found = savings::measure(home.path(), None);
+    assert_eq!(found.totals(None).unwrap().spent, 1_101);
+    assert!(found.totals(None).unwrap().saved < 0);
+    assert_eq!(found.totals(Some(Path::new("/none"))), None);
+}
+
+#[test]
+fn calls_that_only_use_memorie_are_a_cost() {
+    let lines = |name: &str, input: Value| [said("a", [0, 0, 1_000, 50], tool("t", name, input))].join("\n");
+    let only = |name, input| read::session(Cursor::new(lines(name, input))).0.calls[0].only_own;
+    for (name, input) in [
+        ("mcp__memorie__memory_learn", json!({})),
+        ("ToolSearch", json!({"query": "select:mcp__memorie__memory_map"})),
+        ("Bash", json!({"command": "memorie show 12"})),
+    ] {
+        assert!(only(name, input), "{name}");
+    }
+    for (name, input) in [
+        ("mcp__memorie__memory_gather", json!({})),
+        ("ToolSearch", json!({"query": "select:WebFetch"})),
+        ("Bash", json!({"command": "memorie --version"})),
+        ("Bash", json!({"command": "cargo test -p memorie"})),
+        ("Read", json!({})),
+    ] {
+        assert!(!only(name, input), "{name}");
+    }
+}
+
+#[test]
+fn the_line_never_calls_a_loss_a_saving() {
+    for (spent, saved, text) in [
+        (97_000_000, 3_000_000, "Spent 97.0M tokens, saved about 3.0M (3.0%, estimated)."),
+        (1_000_000_000, 1_000, "Spent 1.00B tokens, saved about 1k (under 0.1%, estimated)."),
+        (5_000, 0, "Spent 5k tokens. No saving yet."),
+        (5_000, -2_000, "Spent 5k tokens. No saving yet: Memorie has added 2k more than it saved."),
+    ] {
+        assert_eq!(line(&Totals { spent, saved }), text);
+    }
 }

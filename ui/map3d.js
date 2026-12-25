@@ -97,12 +97,12 @@ function mount(host, scene, on = {}, from = null) {
   const pen = document.createElement('canvas').getContext('2d');
   const wide = (s,f) => { pen.font = f; return pen.measureText(s).width; };
   const isFile = n => n.kind === 'file', card = n => (n.kind === 'idea' || n.kind === 'chat') && n.w > 40;
-  const nameFont = n => n.kind === 'folder' ? `600 13px ${FONT}` : `500 ${n.w > 50 ? 11.6 : 10.8}px ${FONT}`;
+  const letter = n => n.kind === 'folder' ? n.type || 13 : n.type > 12 ? n.type : n.w > 50 ? 11.6 : 10.8, nameFont = n => `${n.kind === 'folder' ? 600 : 500} ${letter(n)}px ${FONT}`;
   function rr(g,x,y,w,h,r) { g.beginPath(); g.roundRect(x,y,w,h,r); }
   function drawNode(g,n) { /* g is centred on the node, one unit is one map unit */
     const w = n.w/2, h = n.h/2, shade = on => { g.shadowColor = on ? C.cast : 'transparent'; g.shadowBlur = on ? 7*g.k : 0; g.shadowOffsetY = on ? 2.5*g.k : 0; };
     g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
-    if (n.kind === 'core') { shade(1); g.fillStyle = C.root; rr(g,-w,-h,2*w,2*h,13); g.fill(); shade(0); g.fillStyle = C.rootInk; g.font = `650 21px ${FONT}`; g.fillText(n.name,0,1,2*w-16); return; }
+    if (n.kind === 'core') { shade(1); g.fillStyle = C.root; rr(g,-w,-h,2*w,2*h,13); g.fill(); shade(0); g.fillStyle = C.rootInk; g.font = `650 ${n.type || 21}px ${FONT}`; g.fillText(n.name,0,1,2*w-16); return; }
     if (n.kind === 'folder') { const a = 20, y = -4; shade(1); g.fillStyle = C.dir2; g.beginPath(); g.moveTo(-a,y+13); g.lineTo(-a,y-13); g.quadraticCurveTo(-a,y-16,-a+3,y-16); g.lineTo(-5,y-16); g.lineTo(-1,y-11.500); g.lineTo(a-3,y-11.5); g.quadraticCurveTo(a,y-11.5,a,y-8.5); g.lineTo(a,y+13); g.closePath(); g.fill(); shade(0);
       const f = g.createLinearGradient(0,y-8,0,y+15); f.addColorStop(0,C.dir); f.addColorStop(1,C.dir2); g.fillStyle = f; rr(g,-a,y-7.5,2*a,22,3); g.fill(); g.strokeStyle = theme === 'dark' ? 'rgba(255,255,255,.3)' : 'rgba(255,255,255,.45)'; g.lineWidth = .7; g.beginPath(); g.moveTo(-a+3,y-7.2); g.lineTo(a-3,y-7.2); g.stroke(); return; }
     if (isFile(n)) { const s = n.w/40, k = 10*s, r = 3.2*s; shade(1); g.beginPath(); g.moveTo(-w+k,-h); g.lineTo(w-r,-h); g.quadraticCurveTo(w,-h,w,-h+r); g.lineTo(w,h-r); g.quadraticCurveTo(w,h,w-r,h); g.lineTo(-w+r,h); g.quadraticCurveTo(-w,h,-w,h-r); g.lineTo(-w,-h+k); g.closePath();
@@ -111,7 +111,7 @@ function mount(host, scene, on = {}, from = null) {
       const im = imgs[n.icon], i = 18.5*s; if (im) g.drawImage(im,w-i-4.500*s,-h+4.5*s,i,i);
       if (n.size) { g.fillStyle = C.size; g.font = `650 ${11*s}px ${FONT}`; g.fillText(n.size,0,h-10.5*s,2*w-5*s); }
       if (n.err) { g.fillStyle = C.bg; g.beginPath(); g.arc(-w+1,-h+1,9.6,0,7); g.fill(); g.fillStyle = C.err; g.beginPath(); g.arc(-w+1,-h+1,8.2,0,7); g.fill(); g.fillStyle = C.errInk; g.font = `750 11px ${FONT}`; g.fillText(n.err,-w+1,-h+1.6); } return; }
-    if (card(n)) { shade(1); g.fillStyle = C.note; rr(g,-w,-h,2*w,2*h,6); g.fill(); shade(0); g.strokeStyle = C.edge; g.lineWidth = .9; g.stroke(); g.fillStyle = C.noteInk; let L, f, px = 11;
+    if (card(n)) { shade(1); g.fillStyle = C.note; rr(g,-w,-h,2*w,2*h,6); g.fill(); shade(0); g.strokeStyle = C.edge; g.lineWidth = .9; g.stroke(); g.fillStyle = C.noteInk; let L, f, px = (n.type || 11.5)*.957;
       for (; px >= 7; px -= .5) { f = `600 ${px}px ${FONT}`; L = ['']; for (const t of String(n.text || n.name).split(/\s+/)) { const m = (L[L.length-1]+' '+t).trim(); if (wide(m,f) > n.w-10 && L[L.length-1]) L.push(t); else L[L.length-1] = m; } if (L.length*px*1.22 <= n.h-5) break; }
       g.font = f; L.forEach((t,i) => g.fillText(t,0,(i-(L.length-1)/2)*px*1.22+.5,n.w-8)); return; }
     shade(1); const s = Math.min(n.w,n.h)/17; g.scale(s,s); g.fillStyle = C.note; g.strokeStyle = C.noteInk; g.lineWidth = 1.2; const b = new Path2D('M-5-8H5Q9-8 9-4V1Q9 5 5 5H1L-4 9.5V5H-5Q-9 5-9 1V-4Q-9-8-5-8Z'); g.fill(b); shade(0); g.stroke(b);
@@ -119,7 +119,7 @@ function mount(host, scene, on = {}, from = null) {
   async function raster(mine) { /* in short turns, so the page never stops; what was there stays until all of it is ready */
     const want = [{key:'dot', w:20, h:20, draw:g => { g.fillStyle = '#fff'; g.fillStyle = C.hi; g.beginPath(); g.arc(0,0,8,0,7); g.fill(); }}];
     for (const {n} of nodes) { want.push({key:n.id, w:n.w+PAD*2, h:Math.max(n.h,34)+PAD*2, draw:g => drawNode(g,n)});
-      if (n.kind === 'folder' || isFile(n)) { const f = nameFont(n); want.push({key:n.id+'\n', w:wide(n.name,f)+10, h:20, draw:g => { g.font = f; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'; g.strokeStyle = C.bg; g.lineWidth = 3.4; g.globalAlpha = .85; g.strokeText(n.name,0,0); g.globalAlpha = 1; g.fillStyle = C.name; g.fillText(n.name,0,0); }}); } }
+      if (n.kind === 'folder' || isFile(n)) { const f = nameFont(n); want.push({key:n.id+'\n', w:wide(n.name,f)+10, h:Math.max(20,letter(n)*1.6), draw:g => { g.font = f; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'; g.strokeStyle = C.bg; g.lineWidth = 3.4; g.globalAlpha = .85; g.strokeText(n.name,0,0); g.globalAlpha = 1; g.fillStyle = C.name; g.fillText(n.name,0,0); }}); } }
     want.sort((a,b) => b.h-a.h); const aw = Math.min(4096,gl.getParameter(gl.MAX_TEXTURE_SIZE)); let ah = 1, k = 6.5;
     for (;; k *= .95) { let x = 0, y = 0, row = 0; for (const c of want) { const w = Math.ceil(c.w*k)+4, h = Math.ceil(c.h*k)+4; if (x+w > aw) { x = 0; y += row; row = 0; } c.x = x; c.y = y; c.pw = w; c.ph = h; x += w; row = Math.max(row,h); } ah = y+row; if (ah <= aw) break; }
     const cv = document.createElement('canvas'), g = cv.getContext('2d'); cv.width = aw; cv.height = ah; g.k = k; g.imageSmoothingQuality = 'high';
@@ -211,7 +211,7 @@ function mount(host, scene, on = {}, from = null) {
       if (m.id === state.selected || m.big > .4) put(m.x,m.y,m.z,s*(1+3.2/Math.max(m.n.w,m.n.h)),c,-2,m.id === state.selected ? 1 : .55*m.big);
       if (m.n.kind !== 'folder') put(m.x+1.1,m.y-1.300,m.z-6,s,c,-(.25+.75*m.l),m.a);
       put(m.x,m.y,m.z,s,c,b,m.a);
-      const t = cells.get(m.id+'\n'); if (t && m.name > .01) { const y = m.n.kind === 'folder' ? 20 : m.n.h/2*s+9.5; put(m.x-up[0]*y,m.y-up[1]*y,m.z-up[2]*y,1,t,1,m.a*m.name*(.22+.78*m.l)); } }
+      const t = cells.get(m.id+'\n'); if (t && m.name > .01) { const px1 = letter(m.n), near = Math.min(1,(m.n.kind === 'folder' ? 16 : 14)/(px1*Math.max(.01,vh/2/TAN/Math.max(60,-far(m))))), y = m.n.kind === 'folder' ? 11+px1*.7*near : m.n.h/2*s+px1*.88*near; /* near enough to be read, a name grows no more */ put(m.x-up[0]*y,m.y-up[1]*y,m.z-up[2]*y,near,t,1,m.a*m.name*(.22+.78*m.l)); } }
     gl.viewport(0,0,canvas.width,canvas.height); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
     const F = [vh/vw/TAN,1/TAN], M = new Float32Array([0,1,2].flatMap(i => view.R.map(r => r[i])));
     const common = u => { gl.uniformMatrix3fv(u.uR,false,M); gl.uniform3fv(u.uEye,view.eye); gl.uniform2fv(u.uF,F); };

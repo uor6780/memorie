@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
     env,
@@ -7,7 +7,7 @@ use std::{
     fs,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex, PoisonError},
+    sync::{LazyLock, Mutex, PoisonError, atomic::{AtomicU64, Ordering}},
     thread,
     time::{Duration, Instant},
 };
@@ -42,13 +42,28 @@ struct Card {
     failing: Vec<Failure>,
     /// When an agent last used this memory, and which one.
     used: Option<Used>,
-    /// Tokens the chats of this project did not send thanks to Memorie, less those it added, from their real
-    /// usage. Can be negative. Nothing until there is enough to measure it.
-    saved: Option<i64>,
+    #[serde(flatten)]
+    spending: Spending,
     raw: String,
     purposes: Vec<Meaning>,
     relations: Vec<Tie>,
     flows: Vec<Story>,
+}
+
+/// Tokens of the chats of a project, as whole numbers.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Spending {
+    /// What the agent processed. Nothing until it was measured.
+    spent: Option<i64>,
+    /// What it did not process thanks to Memorie, less what Memorie added. Can be negative. Nothing until there
+    /// is enough to measure it.
+    saved: Option<i64>,
+}
+
+impl From<meter::Totals> for Spending {
+    fn from(totals: meter::Totals) -> Self {
+        Self { spent: i64::try_from(totals.spent).ok(), saved: Some(totals.saved) }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -172,10 +187,10 @@ fn has_memory(project: &Project) -> bool {
 }
 
 fn card(project: &Project) -> Result<Card> {
-    fill(project, &Store::open(&project.root)?, saved(&project.root))
+    fill(project, &Store::open(&project.root)?, spending(&project.root))
 }
 
-fn fill(project: &Project, store: &Store, saved: Option<i64>) -> Result<Card> {
+fn fill(project: &Project, store: &Store, spending: Spending) -> Result<Card> {
     Ok(Card {
         id: project.id.clone(),
         kind: if project.root.join(".git").exists() { "repo" } else { "folder" },
@@ -199,7 +214,7 @@ fn fill(project: &Project, store: &Store, saved: Option<i64>) -> Result<Card> {
         used: store
             .last_use()?
             .map(|(ts, by)| Used { minutes: (store::now() - ts).max(0) / 60_000, by }),
-        saved,
+        spending,
         raw: raw(store)?,
         purposes: store
             .purposes()?
@@ -248,29 +263,40 @@ fn sizes(root: &Path) -> BTreeMap<String, u64> {
     sizes
 }
 
-/// What each project saved, by the folder where Claude Code keeps its chats.
-type Totals = HashMap<String, i64>;
+/// What each project spent and saved, by the folder where Claude Code keeps its chats.
+type Totals = HashMap<String, Spending>;
 
-/// The last known savings, and when they were last looked for.
+/// The last known figures, and when they were last looked for.
 #[derive(Default)]
-struct Saved {
+struct Measured {
     totals: Option<Totals>,
     asked: Option<Instant>,
     busy: bool,
 }
 
-/// What a project saved, as last measured. It never waits: when that is old, it is measured again in the
-/// background and the next export has it.
-fn saved(root: &Path) -> Option<i64> {
-    static SAVED: LazyLock<Mutex<Saved>> = LazyLock::new(Mutex::default);
-    if shares_chats(root, &store::registry::list().ok()?) {
-        return None;
-    }
-    let (home, file) = (home()?, store::data_dir().ok()?.join("saved.json"));
-    last_saved(&SAVED, &file, root, move || {
-        let totals = meter::measured(&home).by_folder();
-        totals.into_iter().map(|(folder, net)| (folder, net.round() as i64)).collect()
-    })
+/// Grows each time the figures change, so that the page can get them without waiting for its next look.
+static MEASURED: AtomicU64 = AtomicU64::new(0);
+
+/// A number that changes when what the projects spent or saved does.
+pub fn measured() -> u64 {
+    MEASURED.load(Ordering::Relaxed)
+}
+
+/// What a project spent and saved, as last measured. It never waits: when that is old, it is measured again in
+/// the background and a later export has it.
+fn spending(root: &Path) -> Spending {
+    static KNOWN: LazyLock<Mutex<Measured>> = LazyLock::new(Mutex::default);
+    let ask = || {
+        if shares_chats(root, &store::registry::list().ok()?) {
+            return None;
+        }
+        let (home, file) = (home()?, store::data_dir().ok()?.join("saved.json"));
+        last_known(&KNOWN, &file, root, move || {
+            let totals = meter::measured(&home).totals_by_folder();
+            totals.into_iter().map(|(folder, totals)| (folder, totals.into())).collect()
+        })
+    };
+    ask().unwrap_or_default()
 }
 
 /// Where Claude Code keeps the chats of a project.
@@ -285,38 +311,52 @@ fn shares_chats(root: &Path, projects: &[Project]) -> bool {
     projects.iter().any(|other| other.root != root && chats_folder(&other.root) == folder)
 }
 
-fn last_saved(
-    known: &'static Mutex<Saved>,
+fn last_known(
+    known: &'static Mutex<Measured>,
     file: &Path,
     root: &Path,
     measure: impl FnOnce() -> Totals + Send + 'static,
-) -> Option<i64> {
+) -> Option<Spending> {
     let lock = || known.lock().unwrap_or_else(PoisonError::into_inner);
     let mut now = lock();
+    now.totals.get_or_insert_with(|| read_totals(file));
     if !now.busy && now.asked.is_none_or(|asked| asked.elapsed() >= SAVED_REST) {
         (now.busy, now.asked) = (true, Some(Instant::now()));
         let file = file.to_owned();
         thread::spawn(move || {
-            let totals = catch_unwind(AssertUnwindSafe(measure));
-            if let Ok(totals) = &totals {
-                // Only for the first page after the app opens again.
-                let _ = write_saved(&file, totals);
-            }
+            let totals = catch_unwind(AssertUnwindSafe(measure)).ok();
             let mut now = lock();
             now.busy = false;
             now.asked = Some(Instant::now());
-            if let Ok(totals) = totals {
+            if let Some(totals) = totals.filter(|totals| now.totals.as_ref() != Some(totals)) {
+                // Only for the first page after the app opens again.
+                let _ = write_totals(&file, &totals);
                 now.totals = Some(totals);
+                MEASURED.fetch_add(1, Ordering::Relaxed);
             }
         });
     }
-    let totals = now.totals.get_or_insert_with(|| {
-        fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
-    });
-    totals.get(&chats_folder(root)).copied()
+    now.totals.as_ref()?.get(&chats_folder(root)).copied()
 }
 
-fn write_saved(file: &Path, totals: &Totals) -> Result<()> {
+fn read_totals(file: &Path) -> Totals {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Now(Spending),
+        /// Versions up to 0.1.3 only kept what was saved.
+        Saved(i64),
+    }
+    let entries: HashMap<String, Entry> =
+        fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let spending = |entry| match entry {
+        Entry::Now(spending) => spending,
+        Entry::Saved(saved) => Spending { spent: None, saved: Some(saved) },
+    };
+    entries.into_iter().map(|(folder, entry)| (folder, spending(entry))).collect()
+}
+
+fn write_totals(file: &Path, totals: &Totals) -> Result<()> {
     let draft = file.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&draft, serde_json::to_vec(totals)?)?;
     Ok(fs::rename(draft, file)?)
@@ -533,9 +573,9 @@ fn without_home(text: &str, home: &str) -> String {
 fn bare(command: &str) -> &str {
     let mut rest = command.trim_start();
     loop {
-        let after = if rest.starts_with("cd ") {
-            let end = word_end(&rest[3..]).map(|end| end + 3);
-            end.and_then(|end| rest[end..].trim_start_matches([' ', '\t']).strip_prefix(['&', ';', '\n']))
+        let after = if let Some(folder) = rest.strip_prefix("cd ") {
+            let end = word_end(folder);
+            end.and_then(|end| folder[end..].trim_start_matches([' ', '\t']).strip_prefix(['&', ';', '\n']))
         } else {
             let name = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(0);
             let is_set = name > 0 && !rest.starts_with(|c: char| c.is_ascii_digit()) && rest[name..].starts_with('=');
@@ -754,7 +794,7 @@ mod tests {
             name: "shop".into(),
             last_opened: 0,
         };
-        serde_json::to_value(fill(&project, store, None).unwrap()).unwrap()
+        serde_json::to_value(fill(&project, store, Spending::default()).unwrap()).unwrap()
     }
 
     #[test]
@@ -886,8 +926,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (file, root) = (dir.path().join("saved.json"), dir.path().join("shop"));
         let folder = meter::folder_name(&root);
-        let fresh = || -> &'static Mutex<Saved> { Box::leak(Box::default()) };
-        let settle = |known: &Mutex<Saved>| {
+        let fresh = || -> &'static Mutex<Measured> { Box::leak(Box::default()) };
+        let settle = |known: &Mutex<Measured>| {
             for _ in 0..500 {
                 if !known.lock().unwrap().busy {
                     return;
@@ -897,26 +937,34 @@ mod tests {
             panic!("it never ended");
         };
 
+        let figures = Spending { spent: Some(900), saved: Some(-7) };
         let known = fresh();
         let (open, wait) = std::sync::mpsc::channel::<()>();
-        let totals = Totals::from([(folder.clone(), -7)]);
+        let totals = Totals::from([(folder.clone(), figures)]);
         let measure = move || {
             wait.recv().unwrap();
             totals
         };
         // Nothing is known yet, and it does not wait to know.
-        assert_eq!(last_saved(known, &file, &root, measure), None);
-        assert_eq!(last_saved(known, &file, &root, || panic!("already on it")), None);
+        assert_eq!(last_known(known, &file, &root, measure), None);
+        assert_eq!(last_known(known, &file, &root, || panic!("already on it")), None);
         open.send(()).unwrap();
         settle(known);
-        assert_eq!(last_saved(known, &file, &root, || panic!("too soon")), Some(-7));
-        assert_eq!(last_saved(known, &file, &dir.path().join("other"), || panic!("too soon")), None);
+        assert_eq!(last_known(known, &file, &root, || panic!("too soon")), Some(figures));
+        assert_eq!(last_known(known, &file, &dir.path().join("other"), || panic!("too soon")), None);
 
         // After a restart the last value is there at once, and one that fails keeps it.
         let known = fresh();
-        assert_eq!(last_saved(known, &file, &root, || panic!("cannot measure (expected)")), Some(-7));
+        assert_eq!(last_known(known, &file, &root, || panic!("cannot measure (expected)")), Some(figures));
         settle(known);
-        assert_eq!(last_saved(known, &file, &root, Totals::new), Some(-7));
+        assert_eq!(last_known(known, &file, &root, Totals::new), Some(figures));
+
+        // What 0.1.3 left is shown until it is measured again.
+        fs::write(&file, format!("{{\"{folder}\": 41}}")).unwrap();
+        let old = Spending { spent: None, saved: Some(41) };
+        assert_eq!(last_known(fresh(), &file, &root, || panic!("cannot measure (expected)")), Some(old));
+        fs::write(&file, "damaged").unwrap();
+        assert_eq!(last_known(fresh(), &file, &root, || panic!("cannot measure (expected)")), None);
     }
 
     #[test]
@@ -975,9 +1023,9 @@ mod tests {
             name: "gone".into(),
             last_opened: 0,
         };
-        let card = serde_json::to_value(fill(&project, &store, Some(-5)).unwrap()).unwrap();
+        let card = serde_json::to_value(fill(&project, &store, Spending { spent: Some(90), saved: Some(-5) }).unwrap()).unwrap();
         assert_eq!(card["missing"], true);
-        assert_eq!(card["saved"], -5);
+        assert_eq!((&card["spent"], &card["saved"]), (&90.into(), &(-5).into()));
         assert_eq!(
             card["purposes"][0],
             serde_json::json!({"subject": "file:a.ts", "purpose": "Reads", "author": "cursor", "old": true})

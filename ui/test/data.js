@@ -6,7 +6,7 @@ window.MEMORIE_CONNECT = {agents: (() => { const L = 'memorie', json = (key, ext
     ...[['windsurf','Windsurf (Devin Desktop)'],['cline','Cline'],['roo','Roo Code'],['kilo','Kilo Code'],['junie','Junie'],['amp','Amp'],['goose','Goose'],['qwen','Qwen Code'],['kiro','Kiro'],['continue','Continue'],['warp','Warp'],['droid','Factory Droid'],['antigravity','Antigravity'],['other','Any other agent']].map(a => [...a, false, json('mcpServers')])]
     .map(([id, name, detected, manual]) => ({id, name, detected, installed: false, auto: ['roo','continue'].includes(id) ? '' : `memorie install${id === 'other' ? '' : ' '+id}`, manual})); })()};
 window.MEMORIE = [
-{ id: 'driftmap', kind: 'repo', name: 'driftmap', cut: 62, saved: 48200, root: 'Work/driftmap', connected: {claude: true, codex: false}, sizes: {'': '1.4 MB', src: '620 KB', 'src/sync': '66 KB', server: '48 KB', docs: '22 KB', tests: '340 KB'}, used: {minutes: 12, by: 'codex'},
+{ id: 'driftmap', kind: 'repo', name: 'driftmap', cut: 62, spent: 81800, saved: 48200, root: 'Work/driftmap', connected: {claude: true, codex: false}, sizes: {'': '1.4 MB', src: '620 KB', 'src/sync': '66 KB', server: '48 KB', docs: '22 KB', tests: '340 KB'}, used: {minutes: 12, by: 'codex'},
   failing: [{path: 'src/sync/engine.ts', line: 84, message: 'Type <number> is not assignable to type Date', command: 'npm run check'}, {path: 'src/sync/engine.ts', line: 91, message: 'Object is possibly undefined', command: 'npm run check'}, {path: 'src/ui/Downloads.tsx', line: 12, message: 'Missing prop areaSize', command: 'npm run check'}, {path: 'tests/sync.test.ts', line: 40, message: 'Expected 3 sent changes, received 2', command: 'npm test'}, {path: 'tests/sync.test.ts', line: null, message: 'Batch test fails after a retry', command: 'npm test'}, {path: '', line: null, message: 'Cannot find module db-client', command: 'npm run build'}],
   purposes: [{subject: 'project', purpose: 'Trail map that works without a connection', author: 'claude', old: false}, {subject: 'folder:src/sync', purpose: 'Sends edits when the signal returns', author: 'codex', old: false}, {subject: 'file:src/sync/engine.ts', purpose: 'Decides what to send, and when to try again', author: 'claude', old: false}, {subject: 'file:src/sync/queue.ts', purpose: 'Keeps unsent edits on disk', author: 'cursor', old: true}],
   relations: [{from: 'src/sync/engine.ts', to: 'src/sync/queue.ts', kind: 'uses', why: 'An edit is only sent once it is safe on disk', author: 'codex'}, {from: 'folder:server', to: 'file:src/sync/client.ts', kind: 'related', why: 'Both sides share the same routes', author: 'claude'}],
@@ -109,7 +109,7 @@ scripts/make-pack.ts|5|10 KB|9|C|2000|Builds a pack from one map square|packs.ts
 ~|3|2|X|3100|Import from a watch|Works without time now|gpx.ts ridge.gpx
 ~|3|2|Y|1500|Simplify the side panel|Down to one column|SidePanel.tsx Shell.tsx`},
 
-{ id: 'quietfeed', kind: 'repo', name: 'quietfeed', cut: -4, saved: -1200, root: 'Work/quietfeed', connected: {}, failing: [], sizes: {'': '310 KB'}, used: {minutes: 300, by: 'claude'}, raw: `
+{ id: 'quietfeed', kind: 'repo', name: 'quietfeed', cut: -4, spent: 20000, saved: -1200, root: 'Work/quietfeed', connected: {}, failing: [], sizes: {'': '310 KB'}, used: {minutes: 300, by: 'claude'}, raw: `
 README.md|8|4.3 KB|3|Y|17300|Described the first goal|
 CLAUDE.md|6|6 KB|3|Y|17600|Keep the page free of libraries|
 index.html|13|4.1 KB|6|C|17300|Shows one article at a time|reader.js style.css

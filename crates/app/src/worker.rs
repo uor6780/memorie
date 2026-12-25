@@ -9,7 +9,6 @@ use std::{
     env, fs,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{
         Mutex, OnceLock, PoisonError,
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
@@ -120,6 +119,7 @@ fn work(
     let mut watch = Watch::default();
     let mut live = Live::default();
     let mut refreshed = Instant::now();
+    let mut measured = app::measured();
     let mut listed: Option<HashSet<String>> = None;
     let mut card = Card { on: page.connecting, ..Card::default() };
     match launcher() {
@@ -159,7 +159,7 @@ fn work(
         let mut force = false;
         match job {
             None => {
-                force = refreshed.elapsed() >= FULL_REFRESH;
+                force = refreshed.elapsed() >= FULL_REFRESH || app::measured() != measured;
                 if force && page.visible && !told && is_replaced(started_as.as_ref()) {
                     told = true;
                     run(message(UPDATED));
@@ -231,6 +231,7 @@ fn work(
         if changed || force {
             watch.publish();
             refreshed = Instant::now();
+            measured = app::measured();
             live.follow(&watch.projects, jobs);
             run(update());
             let ids: HashSet<_> = watch.projects.iter().map(|project| project.id.clone()).collect();
@@ -408,36 +409,10 @@ fn launcher() -> Result<PathBuf> {
     Ok(READY.get_or_init(|| launcher).clone())
 }
 
-/// The version agents already use, when it is newer than this app. Looked up once: it runs the command.
-fn newer() -> Option<&'static str> {
-    static NEWER: OnceLock<Option<String>> = OnceLock::new();
-    let look = || {
-        let mut run = Command::new(agent::launcher().ok().filter(|launcher| launcher.is_file())?);
-        run.arg("--version").stdin(Stdio::null()).stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            std::os::windows::process::CommandExt::creation_flags(&mut run, CREATE_NO_WINDOW);
-        }
-        let said = String::from_utf8(run.output().ok()?.stdout).ok()?;
-        let theirs = said.trim().strip_prefix("memorie ")?;
-        (numbers(theirs)? > numbers(OWN)?).then(|| theirs.to_owned())
-    };
-    NEWER.get_or_init(look).as_deref()
-}
-
 const UPDATED: &str = "Memorie was updated. Quit it and open it again to use the new version";
-const OWN: &str = env!("CARGO_PKG_VERSION");
-
-/// `1.2.3` as numbers. Nothing for anything else, which cannot be compared.
-fn numbers(version: &str) -> Option<[u64; 3]> {
-    let parts: Vec<_> = version.split('.').map(|part| part.parse().ok()).collect::<Option<_>>()?;
-    parts.try_into().ok()
-}
-
 fn old_copy() -> Option<String> {
-    let theirs = newer()?;
-    Some(format!("This is an older copy, Memorie {OWN}. Your agents use {theirs}. Open the newer one"))
+    let (theirs, own) = (agent::kept_newer()?, env!("CARGO_PKG_VERSION"));
+    Some(format!("This is an older copy, Memorie {own}. Your agents use {theirs}. Open the newer one"))
 }
 
 /// Tells one build of a file from another that took its place.
@@ -616,15 +591,6 @@ mod tests {
         live.starting.extend(["a", "b", "c"].map(String::from));
         let looks: Vec<_> = ["a", "b", "c"].map(|id| live.started(id.into(), None)).into();
         assert_eq!(looks, [false, false, true]);
-    }
-
-    #[test]
-    fn versions_are_compared_as_numbers() {
-        assert!(numbers("0.1.10") > numbers("0.1.9") && numbers("1.0.0") > numbers("0.9.9"));
-        assert_eq!(numbers(OWN).map(|own| own.map(|n| n.to_string()).join(".")).as_deref(), Some(OWN));
-        for odd in ["", "1.2", "1.2.3.4", "1.2.x", "0.1.2-beta"] {
-            assert_eq!(numbers(odd), None, "{odd}");
-        }
     }
 
     #[test]

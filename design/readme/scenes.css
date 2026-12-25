@@ -15,3 +15,9 @@ html, body, main { overflow:clip!important; }
 [data-scene=every-project] #home { inset:auto!important; left:-24px!important; top:190px!important; width:1000px!important; height:700px!important; overflow:hidden!important; transform-origin:0 0; transform:rotate(-7deg) skewX(4deg) scaleY(.95); }
 [data-scene=every-project] :is(.hc-hello,.hc-find,.hc-saved) { display:none!important; }
 [data-scene=every-project] .hc-col { padding-top:14px!important; }
+.count { white-space:nowrap; text-shadow:0 0 14px var(--paper), 0 0 5px var(--paper); }
+.count b { display:block; font-size:46px; line-height:1; font-weight:690; letter-spacing:-.035em; font-variant-numeric:lining-nums; }
+.count span { display:block; margin-top:6px; font-size:20px; line-height:1.2; color:light-dark(#3d4449,#c3c9ce); }
+.count.most b { font-size:124px; line-height:.86; font-weight:720; letter-spacing:-.055em; margin-left:-.05em; }
+.count.most span { margin-top:14px; font-size:25px; font-weight:620; letter-spacing:-.015em; color:inherit; }
+.count.most span + span { margin-top:4px; font-weight:500; color:light-dark(#50575d,#a9b1b8); }

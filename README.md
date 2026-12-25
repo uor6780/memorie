@@ -7,6 +7,20 @@ One memory per project, shared by all your coding agents. Free, local and writte
   <img src="docs/images/readme/hero-light.webp" alt="Memorie draws a project as a map of folders, files and notes, with one note open: Trees block the signal." width="100%">
 </picture>
 
+<!-- result: written by design/readme/render.mjs -->
+<a href="docs/evaluation.md">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/result-dark.webp">
+  <img src="docs/images/readme/result-light.webp" alt="The same task drawn as two piles of sheets on one scale: 33.5M tokens without Memorie, 17.7M with Memorie. 47% fewer tokens, 15.8M saved." width="100%">
+</picture>
+</a>
+
+**47% fewer tokens in our test:** 33.5M without Memorie, 17.7M with it, 15.8M saved, summed over every run.
+Measured on 54 tickets shared by six subagents, 4 runs each way, with Claude Sonnet 5.5 and Claude Code 2.1.353. Checks passed: 284 of 284, without Memorie 284 of 284. All tokens count, cached ones included. Savings vary with use.
+[How we measured](docs/evaluation.md).
+
+<!-- /result -->
+
 ## Your data is yours
 
 **We keep nobody's data.** You run your own Memorie, on your own computer, and you control it. There is no account, no server and no
@@ -77,7 +91,8 @@ Claude keeps every tool, skill and connector, and so do its general subagents. M
 - **Earlier compaction** of long chats and subagents.
 - **Shorter command output,** with the original kept in the memory.
 
-These are sizes, not a saving on whole tasks, which has not been measured for this version. [Every result, good and bad](docs/evaluation.md).
+What you save depends on your work. The app shows your own tokens spent and saved, [counted from your chats](docs/usage.md#your-own-numbers), and
+[every test, good and bad](docs/evaluation.md) is published.
 
 ## Good to know
 

@@ -1,6 +1,6 @@
 ---
 name: general-purpose
-description: General-purpose worker for research, code search and multi-step tasks. It has every tool, skill, connector and MCP server that this session gives to subagents.
+description: Worker with everything this session gives to subagents - every tool, skill, connector and MCP server. The one for a task that needs, or may need, any of those. For work with files, code, tests, the shell and the web alone, memorie-light does the same for fewer tokens.
 model: inherit
 autoCompactWindow: 233000
 ---

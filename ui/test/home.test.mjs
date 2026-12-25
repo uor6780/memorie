@@ -29,3 +29,8 @@ test('nothing in a card leaves it, and next to nothing is covered', () => {
   }
   assert.ok(crowded <= cards*.03, `${crowded} of ${cards}`);
 });
+test('tokens are short, and a saving is told only when there is one', () => {
+  const {tokens, percent} = w.MemorieHome;
+  for (const [n,t] of [[0,'0'],[999,'999'],[1000,'1K'],[9960,'10K'],[48200,'48K'],[999499,'999K'],[999500,'1M'],[4900000,'4.9M'],[186e6,'186M'],[1.853e9,'1.9B']]) assert.equal(tokens(n), t);
+  for (const [spent,saved,t] of [[186e6,7.9e6,'4%'],[62,38,'38%'],[1e6,10,'<1%'],[1,1e6,'99%'],[100,0,''],[100,-5,''],[null,48200,''],[null,null,'']]) assert.equal(percent(spent, saved), t);
+});

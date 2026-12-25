@@ -1,6 +1,6 @@
 ---
 name: memorie-light
-description: Cheaper worker for tasks that need only files, code, the shell, the web and project memory - reading, searching, editing, fixing, testing, research. The same model as general-purpose, with a much smaller start, so prefer it for that work. It has no skills, browser, connectors, other MCP servers or further agents - when a task needs or may need one, use general-purpose, which has everything.
+description: The usual worker for tasks with files, code, tests, the shell, the web and project memory, long or short - reading, searching, writing, fixing, research. The same model as general-purpose with a much smaller start, which every step pays again, so prefer it for that work. It has no skills, browser, connectors, other MCP servers or further agents - when a task needs or may need one, use general-purpose, which has everything.
 tools: Bash, Read, Edit, Write, Glob, Grep, WebFetch, WebSearch, ToolSearch, SendMessage, ListAgents, Monitor, TaskStop, NotebookEdit, EnterWorktree, ExitWorktree, SubagentHandback, StructuredOutput, mcp__ccd_turn__*, mcp__memorie__*
 model: inherit
 autoCompactWindow: 233000

@@ -1,0 +1,169 @@
+{
+ "version": "0.1.4",
+ "date": "2026-12-25",
+ "model": "claude-sonnet-5-5",
+ "agent": "Claude Code 2.1.353",
+ "task": "54 tickets shared by six subagents",
+ "without": {
+  "runs": 4,
+  "tokens": 33508007,
+  "passed": 284,
+  "checks": 284
+ },
+ "with": {
+  "runs": 4,
+  "tokens": 17703803,
+  "passed": 284,
+  "checks": 284
+ },
+ "saved": 15804204,
+ "percent": 47,
+ "price_percent": 28,
+ "seconds_per_run": {
+  "without": 162,
+  "with": 151
+ },
+ "method": "docs/evaluation.md",
+ "each": {
+  "without": [
+   {
+    "tokens": 8604034,
+    "new_input": 258,
+    "cache_writes": 452074,
+    "cache_reads": 8040998,
+    "output": 110704,
+    "price_weighted": 1948897,
+    "seconds": 172,
+    "passed": 71,
+    "checks": 71,
+    "failed": [],
+    "ended": "finished",
+    "subagents": {
+     "general-purpose": 6
+    },
+    "calls": 125
+   },
+   {
+    "tokens": 7888761,
+    "new_input": 244,
+    "cache_writes": 440528,
+    "cache_reads": 7343012,
+    "output": 104977,
+    "price_weighted": 1836017,
+    "seconds": 154,
+    "passed": 71,
+    "checks": 71,
+    "failed": [],
+    "ended": "finished",
+    "subagents": {
+     "general-purpose": 6
+    },
+    "calls": 116
+   },
+   {
+    "tokens": 8896774,
+    "new_input": 272,
+    "cache_writes": 447992,
+    "cache_reads": 8343560,
+    "output": 104950,
+    "price_weighted": 1945295,
+    "seconds": 151,
+    "passed": 71,
+    "checks": 71,
+    "failed": [],
+    "ended": "finished",
+    "subagents": {
+     "general-purpose": 6
+    },
+    "calls": 130
+   },
+   {
+    "tokens": 8118438,
+    "new_input": 248,
+    "cache_writes": 455572,
+    "cache_reads": 7548529,
+    "output": 114089,
+    "price_weighted": 1920938,
+    "seconds": 169,
+    "passed": 71,
+    "checks": 71,
+    "failed": [],
+    "ended": "finished",
+    "subagents": {
+     "general-purpose": 6
+    },
+    "calls": 118
+   }
+  ],
+  "with": [
+   {
+    "tokens": 4579984,
+    "new_input": 248,
+    "cache_writes": 331500,
+    "cache_reads": 4133202,
+    "output": 115034,
+    "price_weighted": 1429040,
+    "seconds": 154,
+    "passed": 71,
+    "checks": 71,
+    "failed": [],
+    "ended": "finished",
+    "subagents": {
+     "memorie-light": 6
+    },
+    "calls": 118
+   },
+   {
+    "tokens": 4514340,
+    "new_input": 242,
+    "cache_writes": 327992,
+    "cache_reads": 4070493,
+    "output": 115613,
+    "price_weighted": 1421273,
+    "seconds": 156,
+    "passed": 71,
+    "checks": 71,
+    "failed": [],
+    "ended": "finished",
+    "subagents": {
+     "memorie-light": 6
+    },
+    "calls": 116
+   },
+   {
+    "tokens": 4115384,
+    "new_input": 228,
+    "cache_writes": 317491,
+    "cache_reads": 3693482,
+    "output": 104183,
+    "price_weighted": 1313282,
+    "seconds": 144,
+    "passed": 71,
+    "checks": 71,
+    "failed": [],
+    "ended": "finished",
+    "subagents": {
+     "memorie-light": 6
+    },
+    "calls": 110
+   },
+   {
+    "tokens": 4494095,
+    "new_input": 248,
+    "cache_writes": 318828,
+    "cache_reads": 4067624,
+    "output": 107395,
+    "price_weighted": 1368447,
+    "seconds": 150,
+    "passed": 71,
+    "checks": 71,
+    "failed": [],
+    "ended": "finished",
+    "subagents": {
+     "memorie-light": 6
+    },
+    "calls": 118
+   }
+  ]
+ }
+}

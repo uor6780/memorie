@@ -85,8 +85,8 @@ const near = n => links.filter(e => e.kind && (e.a === n || e.b === n)), tie = (
 /* the second frame: the whole memory as one piece, the agents plugged into it, and what one of them carries when it starts */
 const AGENT = 5, HUB = nodes.find(n => n.kind === CORE), MID = [0,1].map(i => { const v = nodes.map(n => i ? n.y : n.x); return (Math.min(...v)+Math.max(...v))/2; });
 const agents = [['claude','Claude Code'],['agents','Codex'],['cursor','Cursor'],['gemini','Gemini']].map(([icon,name],i) => ({kind:AGENT, i:icon, icon, name, w:54, h:54, l:1, big:0, hot:0, say:1, grow:0, v:0, p:[0,0,0], phase:i}));
-/* long output and its condensed version, in sheets: an illustration, not a measurement */
-const SHEETS = [95,16];
+/* two heights to one scale: the tokens of the published test without Memorie and with it, or an illustration while there is none (tools/figures.mjs) */
+const SHEETS = document.querySelector('.pile').dataset.sheets.split(' ').map(Number);
 /* in the last frame every folder, note and open error stays, with the files that say most: those with errors, notes or more links */
 const parent = new Map(MAP.links.filter(l => l[2] < 3).map(l => [nodes[l[1]],nodes[l[0]]])), worth = n => (n.err ? 100 : 0)+links.reduce((a,e) => a+(e.a !== n && e.b !== n ? 0 : e.a.card || e.b.card ? 40 : e.kind === 3 ? 1 : 0),0);
 const peers = new Map(); for (const n of nodes) if (n.kind === FILE) { const f = parent.get(n) || HUB; if (!peers.has(f)) peers.set(f,[]); peers.get(f).push(n); } for (const l of peers.values()) l.map(n => [worth(n),n]).sort((a,b) => b[0]-a[0]).forEach(([,n],i) => n.rank = i);
@@ -201,10 +201,10 @@ function grid() { const nx = Math.min(260,Math.ceil(vw/7)), ny = Math.min(200,Ma
 function span() { const all = [-1.36,-1.48,1.36,1.12]; if (whole < 1) return all; const x = [], y = []; for (let i = 0; i < 48; i++) { const a = i/24*Math.PI, c = Math.cos(a), s = Math.sin(a), r = UNIT/Math.cbrt(Math.abs(c)**3+Math.abs(s)**3); for (const h of [-90,90]) { const q = project([MID[0]+RIM[0]*c*r,MID[1]+RIM[1]*s*r,FLOOR+h]); x.push(q[0]/vw*2-1); y.push(1-q[1]/vh*2); } }
   return [Math.max(all[0],Math.min(...x)),Math.max(all[1],Math.min(...y)),Math.min(all[2],Math.max(...x)),Math.min(all[3],Math.max(...y))]; }
 
-/* the words beside the pile: the old height keeps its own, the others come down with the sheets that are left */
-const [WAS,IS] = document.querySelectorAll('.pile > *'); let tag = null;
+/* the figures beside the pile: the old height keeps its own, the others come down with the sheets that are left. On a phone the percentage stands between them */
+const [WAS,IS] = document.querySelectorAll('.pile > *'), BIG = document.querySelector('.big'); let tag = null;
 function label(v,shed,ends,level) { const [all,few] = SHEETS, x = Math.max(...ends.map(e => e[0]))+tag.gap, left = Math.round(mix(all,few,shed)), low = Math.max(...ends.map(e => e[1])), top = Math.min(...ends.map(e => e[1]));
-  WAS.style.opacity = v; WAS.style.transform = `translate(${x}px,${top}px)`; const y = Math.min(level((left-1)*end.sheet),low-tag.h); IS.style.opacity = v*step(.3,.5,shed); IS.style.transform = `translate(${x}px,${Math.max(y,top+tag.was+4)}px)`; }
+  WAS.style.opacity = v; WAS.style.transform = `translate(${x}px,${top}px)`; const y = tall.matches ? low-tag.h : Math.min(level((left-1)*end.sheet),low-tag.h), on = step(.3,.5,shed); IS.style.opacity = v*on; IS.style.transform = `translate(${x}px,${Math.max(y,top+tag.was+8)}px)`; if (BIG) BIG.style.opacity = on; if (BIG) BIG.style.transform = tall.matches ? `translate(${x}px,${(top+tag.was+low-tag.h-tag.big)/2}px)` : ''; }
 /* ---- one frame ---- */
 const add = (o,a,p,x,y) => { for (let i = 0; i < 3; i++) ld[o+i] = p[i]+view.X[i]*x+view.Y[i]*y; };
 /* a link leaves from the edge of its card, whichever way the camera is turned */
@@ -270,7 +270,7 @@ function wake() { if (!raf && ready) raf = requestAnimationFrame(frame); }
 function stir() { until = performance.now()+REST; settle = performance.now()+600; wake(); }
 function tidings(dt) { news.t += dt; const c = NEWS[news.c]; if (news.i < 0) { if (news.t > 0) { news.i = 0; news.t = 0; c[0].hot = 1; } return; } if (news.t < .55) return;
   if (news.i < c.length-1) { const a = c[news.i], b = c[news.i+1], e = tie(a,b); if (e && !e.lap) { e.from = e.a === a ? 0 : 1; e.g = 0; e.run = 1; e.lap = 1; } if (news.t > 1.25) { if (e) e.lap = 0; b.hot = 1; news.i++; news.t = 0; } } else if (news.t > 2.6) { news = {c:(news.c+1)%NEWS.length, i:-1, t:-1}; } }
-function measure(force) { const w = stage.clientWidth || 1, h = stage.clientHeight || 1, r = Math.min(devicePixelRatio || 1,cap,Math.sqrt(9e6/(w*h))); if (!force && w === vw && h === vh && r === px) return; vw = w; vh = h; px = r; words = document.querySelector('.two .words').offsetHeight/h; tag = {h:IS.offsetHeight, was:WAS.offsetHeight, gap:clamp(w*.012,10,20)}; canvas.width = Math.round(w*r); canvas.height = Math.round(h*r); if (ready) { if (land) { gl.bindVertexArray(null); } grid(); place(); draw(.001); } stir(); }
+function measure(force) { const w = stage.clientWidth || 1, h = stage.clientHeight || 1, r = Math.min(devicePixelRatio || 1,cap,Math.sqrt(9e6/(w*h))); if (!force && w === vw && h === vh && r === px) return; vw = w; vh = h; px = r; words = document.querySelector('.two .words').offsetHeight/h; tag = {h:IS.offsetHeight, was:WAS.offsetHeight, big:BIG ? BIG.offsetHeight : 0, gap:clamp(w*.012,10,20)}; canvas.width = Math.round(w*r); canvas.height = Math.round(h*r); if (ready) { if (land) { gl.bindVertexArray(null); } grid(); place(); draw(.001); } stir(); }
 
 /* ---- the reader ---- */
 function pick(x,y) { let best = null, z = 1e9; if (!view) return best; for (const n of nodes) { const s = project(n.p); if (s[3] < 190 || y/vh < 1-view.sky[1]+.1) continue; if (Math.abs(x-s[0]) < n.w/2*s[2]+2 && Math.abs(y-s[1]) < n.h/2*s[2]+2 && s[3] < z) { z = s[3]; best = n; } } return best && best.kind > FOLDER ? best : null; }

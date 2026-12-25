@@ -489,26 +489,76 @@
   }
 
   var resting = 40; /* the light goes on from where the last view left it */
-  var broken = false, greeted = false, left = { time: -1e9 }, counted = null, savings = {};
-  /* tokens saved in every project, not only in those listed now; an estimate that already has its cost taken off */
-  function total(projects) {
-    projects.forEach(function (p) { savings[p.id] = p.saved; });
-    return (window.MEMORIE || projects).reduce(function (n, p) { var s = p.id in savings ? savings[p.id] : p.saved; return n + (Number.isFinite(s) ? s : 0); }, 0);
+  var broken = false, greeted = false, left = { time: -1e9 }, counted = null;
+  /* 530, 8.1K, 12K, 8.1M, 530M, 1.2B */
+  function tokens(n) {
+    var units = ['', 'K', 'M', 'B', 'T'], u = 0; n = Math.round(Math.abs(n) || 0);
+    while (n >= (u ? 999.5 : 1000) && u < 4) { n /= 1000; u++; }
+    return (u && n < 9.95 ? String(+n.toFixed(1)) : String(Math.round(n))) + units[u];
   }
-  /* the number turns like a counter, from what it last showed to what it is now */
-  function tally(n, first) {
-    var box = el('p', 'hc-saved'), was = counted; n = Math.round(n); counted = n;
-    if (!(n > 0)) { box.textContent = 'No tokens saved yet'; return { box: box, go: function () {} }; }
-    var text = n.toLocaleString('en-US'), old = was > 0 ? was.toLocaleString('en-US') : '', turn = first || was !== null && was !== n, num = el('span', 'hc-num'), wheels = [];
-    num.setAttribute('aria-hidden', 'true');
-    text.split('').forEach(function (ch, i) {
-      if (ch < '0' || ch > '9') return void num.append(el('span', 'hc-comma'));
-      var o = old[old.length - text.length + i], w = el('span', 'hc-wheel'), reel = el('span');
-      reel.style.transform = 'translateY(' + -(turn ? +o || 0 : +ch) * 10 + '%)'; reel.style.transitionDelay = (text.length - i) * 18 + 'ms';
-      w.append(reel); num.append(w); wheels.push([reel, ch]);
-    });
-    box.append(el('span', 'hc-read', text + ' '), num, el('span', 'hc-unit', 'tokens saved'));
-    return { box: box, go: function () { if (!turn) return; box.offsetWidth; wheels.forEach(function (w) { w[0].style.transform = 'translateY(' + -w[1] * 10 + '%)'; }); } };
+  /* the part of all tokens that Memorie spared, or nothing when there is no saving to tell */
+  function share(spent, saved) { return Number.isFinite(spent) && Number.isFinite(saved) && spent >= 0 && saved > 0 ? saved / (spent + saved) : 0; }
+  function percent(spent, saved) {
+    var p = share(spent, saved) * 100;
+    return !p ? '' : p < 1 ? '<1%' : p > 99 && spent > 0 ? '99%' : Math.round(p) + '%';
+  }
+  /* every project counts, not only those listed now, as soon as both of its figures are known */
+  function total() {
+    var all = window.MEMORIE || [], known = all.filter(function (p) { return Number.isFinite(p.spent) && Number.isFinite(p.saved); });
+    function sum(k) { return known.reduce(function (n, p) { return n + p[k]; }, 0); }
+    return { spent: sum('spent'), saved: sum('saved'), of: all.length, in: known.length, soon: !known.length && all.some(function (p) { return Number.isFinite(p.saved); }) };
+  }
+  /* the bar is every token there would have been; the part that stands out is what Memorie spared */
+  function bar(spent, saved) {
+    var b = el('span', 'hc-bar'), part = el('span', 'hc-part'); b.setAttribute('aria-hidden', 'true');
+    part.style.width = share(spent, saved) * 100 + '%'; if (saved > 0) b.append(part);
+    return { box: b, part: part };
+  }
+  /* what is saved, over its part of the whole. News turn its digits like a counter; nothing moves on arriving. Pressing it
+     says what counts */
+  var showed = 0, OF = ' of all tokens, cached ones included';
+  function tally(t) {
+    var box = el('div', 'hc-saved'), was = counted, cut = percent(t.spent, t.saved), win = !!cut, said = win ? tokens(t.saved) : ''; counted = win ? said : '';
+    if (!(t.spent > 0)) { box.append(el('p', 'hc-quiet', t.soon ? 'Measuring tokens' : 'No tokens measured yet')); return { box: box, go: function () {}, stop: function () {} }; }
+    var old = was || '', turn = win && was !== null && was !== counted, wheels = [], line = bar(t.spent, t.saved);
+    var press = el('button', 'hc-sum'), tip = el('p', 'hc-tip'), head = el('span', 'hc-line'), num = el('span', 'hc-num'); press.type = 'button';
+    press.setAttribute('aria-expanded', 'false'); press.setAttribute('aria-describedby', 'hc-tip'); tip.id = 'hc-tip';
+    press.setAttribute('aria-label', (win ? said + ' tokens saved, estimated, ' + cut.replace('<', 'less than ') + OF + ', ' : 'No savings yet, ') + tokens(t.spent) + ' tokens spent');
+    if (win) {
+      said.split('').forEach(function (ch, i) {
+        if (ch < '0' || ch > '9') return void num.append(el('span', '', ch));
+        var o = old[old.length - said.length + i], w = el('span', 'hc-wheel'), reel = el('span');
+        reel.style.transform = 'translateY(' + -(turn ? +o || 0 : +ch) * 10 + '%)'; reel.style.transitionDelay = (said.length - i) * 18 + 'ms';
+        w.append(reel); num.append(w); wheels.push([reel, ch]);
+      });
+      head.append(num, el('span', 'hc-unit', 'tokens saved, estimated'));
+    }
+    head.append(el('span', win ? 'hc-spent' : 'hc-quiet', (win ? '' : 'No savings yet, ') + tokens(t.spent) + (win ? ' spent' : ' tokens spent'))); press.append(head);
+    if (win) {
+      var note = el('span', 'hc-cut'); note.append(el('b', '', cut), OF); press.append(line.box, note);
+      if (turn) line.part.style.width = (showed || 0) * 100 + '%';
+    } else press.append(el('span', 'hc-cut', 'All tokens count, cached ones included')), box.classList.add('none');
+    showed = share(t.spent, t.saved);
+    tip.textContent = 'Spent is every token Claude Code processed since Memorie was installed, in the chats of these projects still on this computer. Saved is an estimate: what Memorie avoided, minus what it added.'
+      + (t.in < t.of ? ' Counted in ' + t.in + ' of ' + t.of + ' projects; nothing is known yet of the others.' : '');
+    function show(on) { press.setAttribute('aria-expanded', String(on)); }
+    function away(e) { if (!box.contains(e.target)) show(false); }
+    press.addEventListener('click', function () { show(press.getAttribute('aria-expanded') !== 'true'); });
+    press.addEventListener('blur', function () { show(false); });
+    press.addEventListener('keydown', function (e) { if (e.key === 'Escape') show(false); });
+    document.addEventListener('pointerdown', away);
+    box.append(press, tip);
+    return {
+      box: box, stop: function () { document.removeEventListener('pointerdown', away); },
+      go: function () { if (!turn) return; box.offsetWidth; line.part.style.width = share(t.spent, t.saved) * 100 + '%'; wheels.forEach(function (w) { w[0].style.transform = 'translateY(' + -w[1] * 10 + '%)'; }); }
+    };
+  }
+  /* the same for one project, at the foot of its card, only when there is a saving to tell */
+  function own(src) {
+    if (!src || !percent(src.spent, src.saved)) return null;
+    var box = el('span', 'hc-own'), line = bar(src.spent, src.saved);
+    box.append(line.box, el('span', 'hc-win', tokens(src.saved) + ' saved, ' + percent(src.spent, src.saved)), el('span', '', tokens(src.spent) + ' spent'));
+    return box;
   }
 
   /* a graphics driver that cannot run the drawings must not take Home with it: it is shown without them */
@@ -524,7 +574,7 @@
     var calm = matchMedia('(prefers-reduced-motion: reduce)'), first = !greeted && !calm.matches; greeted = true;
     canvas.setAttribute('aria-hidden', 'true'); opts = opts || {};
     var user = typeof window.MEMORIE_USER === 'string' ? window.MEMORIE_USER.trim() : '', hello = el('h1', 'hc-hello', user ? 'Welcome ' + user : 'Welcome');
-    var field = el('label', 'hc-find'), input = el('input'), none = el('p', 'hc-none', 'No projects found'), stat = tally(total(projects), first), count = el('p', 'hc-read'), where = places(projects);
+    var field = el('label', 'hc-find'), input = el('input'), none = el('p', 'hc-none', 'No projects found'), stat = tally(total()), count = el('p', 'hc-read'), where = places(projects);
     field.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="m10.6 10.6 3.4 3.4"/></svg>';
     input.type = 'text'; input.placeholder = 'Search projects'; input.spellcheck = false; input.autocomplete = 'off'; input.setAttribute('aria-label', 'Search projects by name');
     field.append(input); none.hidden = true; none.setAttribute('aria-hidden', 'true'); count.setAttribute('role', 'status');
@@ -536,13 +586,14 @@
       if (src && src.missing) side.append(el('span', 'hc-gone', 'Folder not found'));
       else if (p.errors > 0) side.append(el('span', 'hc-err', p.errors + (p.errors === 1 ? ' error' : ' errors')));
       if (p.size && !(src && src.missing)) side.append(el('span', 'hc-size', p.size));
+      var row = own(src); if (row) foot.append(row);
       a.addEventListener('pointerenter', function () { a.title = name.scrollWidth > name.clientWidth ? p.name : ''; });
       a.append(view, foot); li.append(a); grid.append(li);
-      return { p: p, li: li, a: a, view: view, kind: family(p.id), mx: 0, my: 0, yaw: 0, pitch: 0, near: 0, dx: 0, dy: 0, vy: 0, vp: 0, vn: 0, ty: 0, tp: 0, tn: 0 };
+      return { p: p, li: li, a: a, view: view, kind: family(p.id), mx: 0, my: 0, yaw: 0, pitch: 0, near: 0, foot: row ? 78 : 54, dx: 0, dy: 0, vy: 0, vp: 0, vn: 0, ty: 0, tp: 0, tn: 0 };
     });
     col.append(hello, field, count, stat.box, none, grid); root.append(canvas, col); host.append(root);
 
-    var W = 0, H = 0, long = 0, FOOT = 54;
+    var W = 0, H = 0, long = 0;
     /* gives every card its place; true when the area has changed */
     function arrange() {
       var w = host.clientWidth, h = pane.clientHeight;
@@ -595,7 +646,7 @@
         var c = queue.shift(); if (!c) return;
         c.view.innerHTML = opts.flat ? opts.flat(c.p.id) : ''; turn = setTimeout(flat);
       }), sizes = new ResizeObserver(arrange); sizes.observe(pane); stat.go();
-      return function () { keep(); clearTimeout(turn); sizes.disconnect(); root.remove(); };
+      return function () { keep(); clearTimeout(turn); sizes.disconnect(); stat.stop(); root.remove(); };
     }
 
     var off = [], dead = false, raf = 0, last = 0, clock = resting, shown = true, dirty = true, late = 0, prog = had && had.prog, colors, quads = had && had.quads, air = had && had.air, dark, atlas = had ? had.atlas : {}, ratio = 1, cap = opts.maxScale || 2;
@@ -647,7 +698,7 @@
     function prepare(c) {
       var w = c.at[2], h = c.at[3], old = c.scene;
       if (!old || !late && (old.w !== w || old.h !== h)) {
-        var s = grow(c.p, w, h, FOOT);
+        var s = grow(c.p, w, h, c.foot);
         if (old && !calm.matches) {
           var was = {}, k = old.unit / s.unit;
           old.nodes.forEach(function (n) { was[n.key] = n.q; });
@@ -745,7 +796,7 @@
         gl.viewport(b[0], b[1], b[2], b[3]); gl.scissor(b[0], b[1], b[2], b[3]);
         gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, atlas[dark ? 'dark' : 'light']);
         gl.useProgram(prog.air.p); gl.bindVertexArray(air);
-        light(gl, prog.air, { box: b, px: ratio, unit: unit, time: clock, dark: dark, base: colors.bg, round: 11 * ratio, kind: c.kind, sources: src, pointer: [c.mx * ux, c.my * uy, c.near], lean: [yaw, -pit], foot: FOOT * ratio / b[3] });
+        light(gl, prog.air, { box: b, px: ratio, unit: unit, time: clock, dark: dark, base: colors.bg, round: 11 * ratio, kind: c.kind, sources: src, pointer: [c.mx * ux, c.my * uy, c.near], lean: [yaw, -pit], foot: c.foot * ratio / b[3] });
         /* far pages first, so every edge can blend; the names over them all */
         s.nodes.map(function (p) { return [p.kind > 2 ? -1 : m[3] * p.q[0] + m[7] * p.q[1] + m[11] * p.q[2] + 99, p]; }).sort(function (a, b) { return b[0] - a[0]; }).forEach(function (e, j) {
           var p = e[1]; s.sorted.set([p.q[0], p.q[1], p.q[2], p.s * (p.grow ? Math.max(.001, p.k || 0) : 1), p.bad ? 1 : 0, p.turn, p.kind, p.cell], j * 8);
@@ -841,7 +892,7 @@
     var mo = new MutationObserver(function () { theme(); if (!raf) now(); });
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
 
-    function stop() { dead = true; cancelAnimationFrame(raf); clearTimeout(late); off.forEach(function (f) { f(); }); ro.disconnect(); io.disconnect(); mo.disconnect(); }
+    function stop() { dead = true; stat.stop(); cancelAnimationFrame(raf); clearTimeout(late); off.forEach(function (f) { f(); }); ro.disconnect(); io.disconnect(); mo.disconnect(); }
     try { build(); theme(); draw(); } catch (e) { stop(); release(gl); throw e; }
     run(); if (!raf) finish(); stat.go();
 
@@ -891,6 +942,6 @@
     };
   }
 
-  window.MemorieHome = { mount: mount, ago: ago };
+  window.MemorieHome = { mount: mount, ago: ago, tokens: tokens, percent: percent };
   window.MemorieAir = { mount: airMount };
 })();

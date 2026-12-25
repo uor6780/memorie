@@ -72,14 +72,20 @@ h2 span{display:block}
 .two .words{padding-top:clamp(26px,6.4vh,64px)}
 .two p.more{margin-top:clamp(8px,1.6vh,16px);font-size:clamp(17px,1.5vw,22px);color:var(--soft);letter-spacing:-.008em}
 .two .more a{text-underline-offset:4px;text-decoration-thickness:1px;padding:8px 0}
-.told .two .more a,.flat .two .more a{pointer-events:auto}
-/* the words beside the pile: placed over the still picture here (its height, then shares of it), and by the scene when it is live */
-.pile{--h:100lvh;--u:var(--h);--x:.615;--a:.348;--b:.759}
-.pile>*{position:absolute;left:calc(50% + var(--x)*var(--u));top:calc(var(--h) - (1 - var(--a))*var(--u));white-space:nowrap;font-size:clamp(14px,1.15vw,19px);line-height:1.2;color:var(--soft);letter-spacing:-.008em}
+.told .two .words a,.flat .two .words a{pointer-events:auto}
+/* the measured figures: the percentage beside the title, and what each pile holds beside it. They are placed over the still picture here (its height, then shares of it), and by the scene when it is live */
+.big{line-height:1.2;font-size:clamp(18px,1.7vw,32px);letter-spacing:-.015em;font-weight:620}
+.big>*{display:block}.big b{font-size:clamp(64px,min(11.4vw,20vh),230px);line-height:.86;font-weight:720;letter-spacing:-.055em;margin:0 0 .05em -.05em;font-variant-numeric:lining-nums}
+.big .saved{color:var(--soft);font-weight:500}
+.proof{color:var(--soft);font-size:13.5px;line-height:1.4;text-wrap:pretty}
+.proof a{text-underline-offset:3px;text-decoration-thickness:1px;padding:6px 0}
+@media (min-aspect-ratio:4/5){.big,.proof{position:absolute;left:calc(100% - var(--edge) - var(--w));width:var(--w);--w:clamp(196px,25vw,500px)}.big{top:clamp(26px,6.4vh,64px)}.proof{top:calc(100svh - clamp(14px,3.6vh,40px));transform:translateY(-100%)}}
+.two{--h:100lvh;--u:var(--h);--x:.615;--a:.348;--b:.759}
+.pile>*{position:absolute;left:calc(50% + var(--x)*var(--u));top:calc(var(--h) - (1 - var(--a))*var(--u));white-space:nowrap;font-size:clamp(13px,1.1vw,19px);line-height:1.2;color:var(--soft);letter-spacing:-.008em}
 .pile>* *{display:block}
-.pile b{font-weight:650}
+.pile b{font-size:clamp(24px,min(2.5vw,4.8vh),50px);line-height:1;font-weight:690;letter-spacing:-.035em}
 .pile>:last-child{top:calc(var(--h) - (1 - var(--b))*var(--u));transform:translateY(-100%);color:var(--ink);font-weight:550}
-.pile>:last-child b{font-size:clamp(15px,min(1.55vw,3.4vh),34px);line-height:1.12;font-weight:690;letter-spacing:-.025em}
+.drawn b{font-size:1em;font-weight:650;letter-spacing:inherit;line-height:1.2}.drawn>:last-child b{font-size:clamp(15px,min(1.55vw,3.4vh),34px);line-height:1.12;letter-spacing:-.025em}
 .js:not(.flat) .pile>*{opacity:0;left:0;top:0}
 .js .stage{position:fixed}
 .js .two{margin-top:150vh}
@@ -98,15 +104,20 @@ h2 span{display:block}
   .one .words::before{content:"";position:absolute;z-index:-1;inset:0 0 -96px;background:linear-gradient(var(--paper) calc(100% - 104px),var(--clear))}
   h1{font-size:clamp(35px,min(9.8vw,6vh),84px)}
   h2{font-size:clamp(32px,min(8.6vw,5.4vh),76px)}.two h2 span{display:inline}
-  .pile{--x:.024;--a:.784;--b:.976}.pile>*{font-size:clamp(15px,2vh,21px)}.pile>:last-child b{font-size:clamp(20px,min(6vw,3.4vh),42px)}
+  /* on a phone the percentage stands beside the pile, between its two heights */
+  .proof{margin-top:6px;font-size:13px}.big{position:absolute;left:calc(50% + var(--x)*var(--u));top:calc(var(--h) - .118*var(--u));transform:translateY(-50%);font-size:clamp(12.5px,min(3.6vw,1.75vh),21px);white-space:nowrap}.big b{font-size:clamp(38px,min(17vw,7.4vh),110px)}.js:not(.flat) .big{left:0;top:0}
+  .two{--x:.024;--a:.784;--b:.976}.pile>*{font-size:clamp(14px,1.8vh,20px)}.pile:not(.drawn)>* *{display:inline}.pile:not(.drawn) b{font-size:1.25em;letter-spacing:-.02em}.drawn>:last-child b{font-size:clamp(20px,min(6vw,3.4vh),42px)}
 }
-@media (max-height:480px) and (min-aspect-ratio:4/5){.run{height:52px}.act .note{flex-basis:auto;max-width:19em}#copy{height:40px}.two p.more{font-size:15px}.act{flex-direction:column;align-items:flex-start}}
+@media (max-height:480px) and (min-aspect-ratio:4/5){.run{height:52px}.act .note{flex-basis:auto;max-width:19em}#copy{height:40px}.two p.more{font-size:15px}.proof{font-size:10.8px;letter-spacing:-.012em;line-height:1.32;left:var(--edge);width:min(15vw,124px);top:calc(100svh - 12px)}.act{flex-direction:column;align-items:flex-start}}
+@media (max-height:480px) and (min-aspect-ratio:4/5) and (max-width:780px){.two:has(.proof) .words{padding-top:14px;padding-bottom:6px}.two .proof{position:static;transform:none;width:58vw;margin-top:8px}.two:has(.proof) p.more{font-size:13px;width:58vw;margin-top:5px}}
 /* without the live scene, the picture shrinks towards the bottom where the words or the sides need the room */
 .two .stage img{top:auto;bottom:0}
-@media (min-aspect-ratio:4/5) and (max-aspect-ratio:79/50){.pile{--u:calc(100vw/1.58)}.two .stage img{height:calc(100vw/1.58)}}
-@media (max-height:700px) and (max-aspect-ratio:4/5){.two .words{padding-top:16px}.pile{--u:calc(100lvh - 40px)}.two .stage img{height:calc(100% - 40px)}}
-@media (max-height:480px) and (min-aspect-ratio:4/5){.pile{--h:max(100lvh,560px);--u:calc(var(--h) - 64px)}.two .stage{height:max(100lvh,560px)}.two .stage img{height:calc(100% - 64px)}}
-@media (max-width:340px){.logo{width:112px}nav{gap:12px}.code{font-size:13px}h1{font-size:32px}h2{font-size:28px}.pile>*{font-size:13px}.pile>:last-child b{font-size:17px}}
+@media (min-aspect-ratio:4/5) and (max-aspect-ratio:79/50){.two{--u:calc(100vw/1.58)}.two .stage img{height:calc(100vw/1.58)}}
+@media (max-height:700px) and (max-aspect-ratio:4/5){.two .words{padding-top:16px}.two p.more{margin-top:6px}.proof{margin-top:6px;font-size:12.2px;line-height:1.32}.big b{font-size:clamp(30px,5vh,42px)}.big{font-size:12.5px;line-height:1.16}.two{--u:calc(100lvh - 40px)}.two .stage img{height:calc(100% - 40px)}}
+@media (max-aspect-ratio:4/5){.two:has(.proof) .words{padding-bottom:8px}.two:has(.proof){--u:calc(100lvh - 96px)}.two:has(.proof) .stage img{height:calc(100% - 96px)}}
+@media (max-width:340px){.two:has(.proof){--u:calc(100lvh - 130px)}.two:has(.proof) .stage img{height:calc(100% - 130px)}}
+@media (max-height:480px) and (min-aspect-ratio:4/5){.two{--h:max(100lvh,560px);--u:calc(var(--h) - 64px)}.two .stage{height:max(100lvh,560px)}.two .stage img{height:calc(100% - 64px)}}
+@media (max-width:340px){.logo{width:112px}nav{gap:12px}.code{font-size:13px}h1{font-size:32px}h2{font-size:28px}.pile>*{font-size:12px}.two p.proof{font-size:11.5px;letter-spacing:-.012em;margin-top:7px;line-height:1.28}.two:has(.proof) .words{padding-bottom:14px}.two .in p.more{font-size:13.5px}.big{font-size:11px}.big b{font-size:27px}.drawn>:last-child b{font-size:17px}}
 @media (max-width:380px){.two p.more{font-size:15px;letter-spacing:-.022em}}
 @media (max-width:520px){.code{font-size:14px}.run code{font-size:14px;padding:12px 0;margin:0 12px 0 16px}#copy{width:80px}.act{gap:10px 16px}}
 @media (prefers-reduced-motion:reduce){.js .two{margin-top:0}*{transition:none!important}}
@@ -160,10 +171,20 @@ else{g.href=c.href;c.hidden=true;g.removeAttribute('download');g.textContent='se
     <img src="still/two-wide-light.avif" width="2400" height="1000" loading="lazy" decoding="async" alt="">
   </picture></div></noscript>
   <div class="in">
+    <!--measured-->
+    <div class="words"><h2><span>One shared memory,</span> <span>on a map you can see</span></h2>
+    <p class="more"><span>Everyone runs Memorie on their own computer.</span> <span>We keep nobody&rsquo;s data. <a href="privacy">Privacy</a></span></p>
+    <p class="big"><b>{{percent}}%</b> <span>fewer tokens in our test</span> <span class="saved">{{saved}} saved</span></p>
+    <p class="proof">Measured on {{task}}, {{runs}} each way, added up, with {{model}}. Checks passed: {{passed}}, without it {{passedWithout}}. All tokens count, cached ones included. Savings vary with use. <a href="results">The method</a></p></div>
+    <p class="pile" aria-hidden="true" data-sheets="{{sheets}}"><span><b>{{without}}</b> <span>without Memorie</span></span> <span><b>{{with}}</b> <span>with Memorie</span></span></p>
+    <p class="aside">The picture shows the map of a sample project, with its folders, files, notes and open errors. Claude Code, Codex, Cursor and Gemini are all joined to it, and notes go in and come out. Beside Claude Code, a pile of sheets is drawn to scale: {{exactWithout}} tokens without Memorie {{version}}, {{exactWith}} with it.</p>
+    <!--/measured-->
+    <!--unmeasured-->
     <div class="words"><h2><span>One shared memory you can see,</span> <span>built to use fewer tokens</span></h2>
     <p class="more"><span>Everyone runs Memorie on their own computer.</span> <span>We keep nobody&rsquo;s data. <a href="privacy">Privacy</a></span></p></div>
-    <p class="pile" aria-hidden="true"><span><b>Long output</b> <span>kept in memory</span></span> <span><b>Fewer tokens</b> <span>for your agent</span></span></p>
+    <p class="pile drawn" aria-hidden="true" data-sheets="{{sheets}}"><span><b>Long output</b> <span>kept in memory</span></span> <span><b>Fewer tokens</b> <span>for your agent</span></span></p>
     <p class="aside">The picture shows the map of a sample project, with its folders, files, notes and open errors. Claude Code, Codex, Cursor and Gemini are all joined to it, and notes go in and come out. Beside Claude Code, a tall pile of sheets shrinks to a short one: long build output is condensed before the agent reads it, and the original stays in the memory. The pile is an illustration, not a measurement.</p>
+    <!--/unmeasured-->
   </div>
 </section>
 </main>

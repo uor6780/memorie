@@ -788,7 +788,15 @@ fn status(out: &mut impl Write, store: &Store) -> Result<()> {
     writeln!(out, "  notes: {} current, {} stale", stats.notes, stats.stale_notes)?;
     writeln!(out, "  errors: {} open, {} closed", stats.open_errors, stats.closed_errors)?;
     writeln!(out, "  chats: {}", stats.sessions)?;
-    writeln!(out, "  tokens saved: see 'memorie usage --savings'")?;
+    // As last measured, because reading long chats again would keep the person waiting.
+    let known = std::env::home_dir().map(|home| meter::known(&home));
+    match known.as_ref().and_then(|known| known.totals(Some(root))) {
+        Some(totals) => writeln!(out, "  tokens in Claude Code: {} Details: memorie usage --savings --project .", meter::line(&totals))?,
+        None if known.is_some_and(|known| known.totals(None).is_some()) => {
+            writeln!(out, "  tokens in Claude Code: no chats counted in this project yet")?
+        }
+        None => writeln!(out, "  tokens in Claude Code: not counted yet. Count them: memorie usage --savings")?,
+    }
     Ok(())
 }
 

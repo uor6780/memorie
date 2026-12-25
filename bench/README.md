@@ -31,6 +31,8 @@ A variant is a JSON file. For Memorie, with the full path of your build:
 {"name": "default", "memorie_bin": "/path/to/target/release/memorie"}
 ```
 
+- `variants/plain.json` is the side without Memorie. If your own setup has Memorie, it hides its agents, server and skills there and
+  gives `general-purpose` a text like Claude Code's own.
 - `"load": "desktop"` adds nine made-up connectors. Use it on both sides.
 - `"install"` is a list of extra words for `memorie install claude`.
 
@@ -46,4 +48,5 @@ MEMORIE_BIN=/path/to/memorie python3 bench/batch.py /tmp/short A-plain-1 A-memor
 python3 bench/report.py /tmp/short
 ```
 
-Results: [docs/evaluation.md](../docs/evaluation.md).
+Results: [docs/evaluation.md](../docs/evaluation.md). The figures of the site and the README come from the newest file in `results/`,
+which has every run.

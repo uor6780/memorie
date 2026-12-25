@@ -1,6 +1,7 @@
 //! Measures what agents really spend, from their own local transcripts, and
 //! replays those sessions to estimate what a change would save.
 
+mod cuts;
 mod read;
 mod report;
 mod savings;
@@ -12,13 +13,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail, ensure};
 
 pub use read::folder_name;
-pub use savings::{MIN_RUNS, Measured, Parts, Savings, Side, Tokens, measured, savings};
+pub use savings::{MIN_RUNS, Measured, Parts, Savings, Side, Tokens, Totals, known, line, measured, savings};
 
 const HELP: &str = "memorie usage [--days N] [--project DIR] [--simulate | --savings] [--json]
 Reads the local Claude Code transcripts and counts the calls of the last N days (default 7).
 --project DIR  only the sessions of that folder
 --simulate     replay them under each way of saving
---savings      what Memorie saved less what it added, over every transcript still on disk
+--savings      tokens spent and saved since Memorie was installed, over every transcript still on disk
 --json         numbers for a program";
 
 /// Sessions needed before their start is called usual.
@@ -54,7 +55,7 @@ struct Options {
 pub fn command(args: &[String]) -> anyhow::Result<String> {
     let base = match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join(".claude"),
+        _ => std::env::home_dir().context("no home folder found; set HOME")?.join(".claude"),
     };
     run(&base, store::data_dir().ok().as_deref(), args)
 }

@@ -34,7 +34,7 @@ fn a_memory_survives_a_moved_folder_a_damaged_file_and_a_newer_version() {
     drop(store);
     assert_eq!(texts(&Store::open(&moved).unwrap()).len(), 2);
     let roots: Vec<_> = registry::list().unwrap().into_iter().map(|project| project.root).collect();
-    assert_eq!(roots, [moved.clone()]);
+    assert_eq!(roots, std::slice::from_ref(&moved));
     assert_eq!(fs::read_dir(data.join("projects")).unwrap().count(), 1);
 
     // A new folder where the old one was is another project.

@@ -31,5 +31,5 @@ Uninstall. The stored memory stays until its folder is deleted:
 
 ## Optional
 
-- [Results](docs/evaluation.md): token measurements, good and bad, most of them of versions up to 0.1.2
+- [Results](docs/evaluation.md): in one task with six subagents, 47% fewer tokens with 0.1.4 (33.5M without, 17.7M with, 15.8M saved, cached tokens included), with the method, the price and earlier results, good and bad
 - [Third-party software](docs/THIRD_PARTY.md): dependencies and licences

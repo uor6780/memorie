@@ -249,9 +249,8 @@ rewrite the text of notes. The desktop window uses only the plain-code run.
 
 ## Is it worth it?
 
-**For the memory, yes. What this version saves on whole tasks has not been measured.** Up to 0.1.2 a large test with six long subagents
-cost 48% less, because every subagent was light. That also kept skills and connectors from them, so now Claude has both kinds to
-choose from. [All results and limits](evaluation.md).
+Your own numbers tell you: the app shows them on Home, and they are explained [below](#your-own-numbers). What our tests measured, good and
+bad, with the method and its limits, is in [the results](evaluation.md).
 
 `memorie install claude` makes two changes to spend less:
 
@@ -265,21 +264,32 @@ choose from. [All results and limits](evaluation.md).
 
 ### Your own numbers
 
-`memorie usage --savings` reads the usage that Claude Code wrote in your own transcripts. The app shows the same net number.
-Both sides count from the moment the savings were installed; what Memorie added before is shown apart.
+Home shows, for all your projects and for each one, the tokens spent, the tokens saved and the percentage. They come from the usage that
+Claude Code writes in your own chats, read on your computer, since the moment the savings were installed.
 
-- **Light subagent** there means `memorie-light`, and Memorie's `general-purpose` up to 0.1.2. The current `general-purpose` counts as an
-  ordinary one and claims no saving.
-- **What counts:** for each call of a light subagent, the start an ordinary one would have had, minus its own. The ordinary
-  start comes from your own runs, and is lowered when the chat that launched the subagent was itself small.
-- **What is taken off:** agents with every tool that a light one had to start, light runs that had to be done again, and all
-  the text Memorie put in your chats, for every call that carried it. That text is measured in characters, at 2.2 per token,
-  so this part is an estimate.
-- **What is left out:** shortened output, compaction and projects in temporary folders.
+- **Spent** is every token Claude processed: new input, cache writes, cache reads and output, once for each call.
+- **Saved** is what Memorie avoided, minus what it added. It is always shown as estimated, because what would have been sent without Memorie
+  has to be worked out.
+- **The percentage** is saved out of spent and saved together: 2M saved with 6M spent is 25%.
 
-Most of these tokens are cache reads, which cost about a tenth of new ones, so the command also gives the number weighted by
-price. How a subscription counts cache reads is not published, so there is a second reading for that. Without enough runs it
-says "not enough data", and if Memorie added more than it saved, the number is negative.
+All tokens count alike, cached ones included. Most of them are cache reads, which cost about a tenth of new ones, so a percentage of tokens is
+not a percentage of the bill.
+
+| Avoided | How it is worked out |
+| --- | --- |
+| Light subagents | The start an ordinary subagent would have had, less the light one's own, for every call. The ordinary start comes from your own runs, and is lowered when the chat that launched the subagent was itself small. Light ones are `memorie-light` and, up to 0.1.2, Memorie's `general-purpose` |
+| Shortened output | What was left out of a long command output, for every call until the chat was compacted |
+
+| Added, and taken off | How it is worked out |
+| --- | --- |
+| Memorie's own text and calls | All the text it put in your chats, for every call that carried it, at 2.2 characters per token, and the calls that only used Memorie |
+| Work done twice | Agents with every tool that a light one had to start, and light runs that had to be done again |
+
+Earlier compaction is not in these figures. If Memorie has not saved anything yet, the app says "No savings yet". Before there are chats to read,
+it says that no tokens were measured.
+
+`memorie usage --savings` shows the same figures with their parts, and also weighted by price. How a subscription counts cache reads is not
+published, so there is a second reading for that.
 
 `--simulate` counts tokens only. It assumes the agent works the same way after a change, so treat it as an estimate.
 
