@@ -3,8 +3,29 @@
 Please do not open a public issue for a security problem. Report it in private with
 **Security > Report a vulnerability** in this repository. Say what you did, what happened and which version you used.
 
-Only the latest version gets fixes. Memorie keeps its data on your computer, has no server and needs no account;
-[what is stored and where](../docs/usage.md#what-is-stored-and-where).
+## Supported versions
 
-Each download comes with its checksum. To check it, put both files in one folder and run
-`shasum -a 256 -c Memorie.dmg.sha256`.
+Only the latest version gets fixes.
+
+## What to expect
+
+Reports are read and answered in the same private thread. This is a small project, so there is no promised time for an answer or a
+fix, and no reward program. Please agree on a date there before you publish the details.
+
+## Scope
+
+In scope: the `memorie` command, its hooks and MCP server, the macOS app, `install.sh`, the release files and the website. Problems in
+an agent, its provider or a dependency belong to their own projects, unless Memorie makes them worse.
+
+## Threat model
+
+| Threat | What Memorie does | What remains |
+| --- | --- | --- |
+| Prompt injection through the memory. Notes, files and command output can hold text written to steer an agent | Gives it back marked as reference data, not instructions, and stops notes in hook text from closing that mark | An agent can still obey it. Treat the memory as untrusted data |
+| Secrets in the memory | Removes known kinds before saving and skips files that usually hold them | Unknown kinds get through, and the database is not encrypted |
+| A malicious repository | Does not run the project's code. Refuses project settings that are links to places outside, turns off Git's `fsmonitor`, and ignores a `.memorie/` folder until you connect it | Its text is indexed and can reach an agent. `connect` approves the server name `memorie`, so review changes to a shared `.mcp.json` |
+| Other users of the computer | Creates the databases for your user only | An administrator, or any program running as you, can read them |
+| A replaced download | Publishes a SHA-256 and, from 0.1.1, build provenance from GitHub Actions | There is no Apple Developer ID signature. The checksum comes from the same site as the download |
+
+[What Memorie writes and how to check it](../docs/trust.md), [privacy](../docs/PRIVACY.md) and
+[dependencies](../docs/THIRD_PARTY.md).

@@ -397,7 +397,7 @@ fn launcher() -> Result<PathBuf> {
 
 /// Asks for a look as soon as any process changes the list of projects.
 fn watch_registry(dir: &Path, jobs: Sender<Job>) -> Result<notify::RecommendedWatcher> {
-    fs::create_dir_all(dir)?;
+    store::private_dir(dir)?;
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let ours = |path: &PathBuf| path.file_name().is_some_and(|name| name == "registry.json");
         if event.map_or(true, |event| event.need_rescan() || event.paths.iter().any(ours)) {

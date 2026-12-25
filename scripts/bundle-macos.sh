@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds target/Memorie.app with both binaries inside. The bundle is not signed with a developer identity.
+# Builds target/Memorie.app with both binaries inside.
 # Usage: scripts/bundle-macos.sh [debug|release]
+# MEMORIE_SIGN_IDENTITY names a Developer ID certificate to sign with; without it the signature is ad hoc.
 # MEMORIE_TARGETS names the Rust targets to join in one app, such as "aarch64-apple-darwin x86_64-apple-darwin".
 set -eu
 
@@ -78,9 +79,17 @@ cat > "$contents/Info.plist" <<PLIST
 </plist>
 PLIST
 plutil -lint "$contents/Info.plist" >/dev/null
+cp "$root/LICENSE" "$root/docs/THIRD_PARTY.md" "$contents/Resources/"
 
-# An ad hoc signature is needed to run on Apple silicon; it carries no identity.
-codesign --force --deep --sign - "$work/Memorie.app"
+if [ -n "${MEMORIE_SIGN_IDENTITY:-}" ]; then
+  # Notarization needs the hardened runtime and a timestamp; the inner program is signed first.
+  for signed in "$contents/MacOS/memorie" "$work/Memorie.app"; do
+    codesign --force --options runtime --timestamp --sign "$MEMORIE_SIGN_IDENTITY" "$signed"
+  done
+else
+  # An ad hoc signature is needed to run on Apple silicon; it carries no identity.
+  codesign --force --deep --sign - "$work/Memorie.app"
+fi
 
 rm -rf "$bundle"
 mv "$work/Memorie.app" "$bundle"

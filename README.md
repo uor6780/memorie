@@ -24,17 +24,31 @@ One memory per project, shared by all your coding agents. Free, local and writte
 
 ## Start
 
-[**Download Memorie for Mac**](https://getmemorie.pages.dev/Memorie.dmg), free, for macOS 14.5 or later. Drag it to
-Applications and open it. Apple has not signed it, so macOS blocks the first opening: allow it in System Settings, Privacy &
-Security, Open Anyway. You can also [build it from source](docs/usage.md#install-from-source).
-
-Then connect your agent. This one line works for every project:
+For macOS 14.5 or later, in a terminal:
 
 ```sh
-memorie install claude
+curl -fsSL https://getmemorie.pages.dev/install.sh | sh
 ```
 
-Start a new chat in any Git project and it appears in Memorie. `memorie uninstall claude` takes everything back out.
+It checks the download's checksum, puts Memorie in Applications and changes no agent settings. macOS does not mark terminal
+downloads, so the app opens without its warning. Then connect Claude Code, once for every project:
+
+```sh
+/Applications/Memorie.app/Contents/MacOS/memorie install claude
+```
+
+Start a new chat in any Git project and it appears in Memorie. `uninstall claude` in place of `install claude` takes the connection
+back out. To do both steps at once, end the first line with `sh -s -- --connect claude`.
+
+**Or with the disk image:** [download Memorie.dmg](https://getmemorie.pages.dev/Memorie.dmg), drag it to Applications and open it. Apple
+has not signed it, so allow the first opening in System Settings, Privacy & Security, Open Anyway. You can also
+[build it from source](docs/usage.md#install-from-source).
+
+## Is it safe?
+
+Connecting adds hooks that store your prompts and command output on your computer, and it changes Claude Code's settings. Nobody
+independent has audited it yet. You can check it: [what it writes, and the code that proves it](docs/trust.md),
+[privacy](docs/PRIVACY.md), [security](.github/SECURITY.md) and [dependencies](docs/THIRD_PARTY.md).
 
 ## Fewer tokens
 
@@ -44,10 +58,10 @@ estimate 21% to 25% over a real month, and only 6% to 10% over its last week. [E
 
 ## Good to know
 
-- **Early version, 0.1.0.** It has only been run on macOS, and Claude Code is the only agent tried for real. The
+- **Early version.** It has only been run on macOS, and Claude Code is the only agent tried for real. The
   connections for Codex, Cursor, Gemini and others were tested with simulated clients.
-- **Your data stays on your computer.** No accounts, no AI inside, no network calls. What Memorie gives an agent does
-  reach that agent's provider, like the rest of the chat.
+- **Your data stays on your computer.** No accounts, no AI inside, and it opens no connections. What Memorie gives an agent
+  does reach that agent's provider, like the rest of the chat.
 - **Open source** under the [Mozilla Public License 2.0](LICENSE).
 
 [Every command and setting](docs/usage.md), [all agents](docs/agents.md), [how it is built](docs/architecture.md) and

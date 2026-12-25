@@ -9,7 +9,7 @@ mod types;
 
 pub use export::export;
 pub use map::RELATION_KINDS;
-pub use paths::{data_dir, db_path, find_root, holds_secrets, is_off_limits, is_temporary, project_id};
+pub use paths::{data_dir, db_path, find_root, holds_secrets, is_off_limits, is_temporary, private_dir, project_id};
 pub use types::*;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -57,7 +57,7 @@ impl Store {
     pub fn open(root: &Path) -> Result<Self> {
         let db = db_path(root)?;
         let data = data_dir()?;
-        paths::create_private_dir(&data)?;
+        private_dir(&data)?;
         paths::make_private(&data.join("projects"))?;
         paths::make_private(&db)?;
         Self::open_at(&db, root)

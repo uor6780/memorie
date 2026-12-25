@@ -55,6 +55,25 @@ pub fn db_path(root: &Path) -> Result<PathBuf> {
         .join("memory.db"))
 }
 
+/// Creates a folder of Memorie's for this user only, and closes one of the user's that was left open to others.
+pub fn private_dir(dir: &Path) -> Result<()> {
+    create_private_dir(dir)?;
+    if is_mine(dir) { make_private(dir) } else { Ok(()) }
+}
+
+#[cfg(unix)]
+fn is_mine(path: &Path) -> bool {
+    unsafe extern "C" {
+        safe fn geteuid() -> u32;
+    }
+    fs::metadata(path).is_ok_and(|found| std::os::unix::fs::MetadataExt::uid(&found) == geteuid())
+}
+
+#[cfg(not(unix))]
+fn is_mine(_: &Path) -> bool {
+    true
+}
+
 pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);

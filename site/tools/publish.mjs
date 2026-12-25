@@ -9,13 +9,16 @@ const [address, out] = process.argv.slice(2), site = join(import.meta.dirname, '
 if (!/^https:\/\/[a-z0-9.-]+$/.test(address || '') || !out) { console.error('Usage: publish.mjs https://address folder'); process.exit(2); }
 const repo = execFileSync('git', ['-C', root, 'remote', 'get-url', 'origin'], {encoding:'utf8'}).trim().replace(/\.git$/, '');
 if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('The origin is not an https address of GitHub');
-const dmg = join(root, 'dist/Memorie.dmg'), sum = createHash('sha256').update(readFileSync(dmg)).digest('hex');
-if (!readFileSync(dmg+'.sha256', 'utf8').startsWith(sum)) throw new Error('Memorie.dmg does not match its checksum');
+const from = {'Memorie.dmg':'dist/Memorie.dmg', 'Memorie.dmg.sha256':'dist/Memorie.dmg.sha256', 'Memorie.tar.gz':'dist/Memorie.tar.gz', 'Memorie.tar.gz.sha256':'dist/Memorie.tar.gz.sha256', 'install.sh':'scripts/install.sh', 'llms.txt':'llms.txt'};
+const missing = Object.values(from).filter(f => !existsSync(join(root, f)));
+if (missing.length) { console.error(`Nothing was published. Missing: ${missing.join(', ')}`); process.exit(1); }
+const checked = name => { const sum = createHash('sha256').update(readFileSync(join(root, from[name]))).digest('hex'); if (readFileSync(join(root, from[name+'.sha256']), 'utf8').trim().split(/\s+/)[0] !== sum) throw new Error(`${name} does not match its checksum`); return sum; };
+const sums = ['Memorie.dmg', 'Memorie.tar.gz'].map(name => `${checked(name)}  ${name}`);
 
 rmSync(out, {recursive:true, force:true}); mkdirSync(join(out, '.well-known'), {recursive:true});
 for (const f of ['scene.js', 'map.js', 'still', 'social.jpg', 'icon.svg', 'icon.png']) if (existsSync(join(site, f))) cpSync(join(site, f), join(out, f), {recursive:true});
-cpSync(dmg, join(out, 'Memorie.dmg')); cpSync(dmg+'.sha256', join(out, 'Memorie.dmg.sha256'));
-const page = readFileSync(join(site, 'index.html'), 'utf8').replace('content="social.jpg"', `content="${address}/social.jpg"`).replace('<meta property="og:type"', `<link rel="canonical" href="${address}/">\n<meta property="og:url" content="${address}/">\n<meta property="og:type"`);
+for (const [name, file] of Object.entries(from)) cpSync(join(root, file), join(out, name));
+const page = readFileSync(join(site, 'index.html'), 'utf8').replaceAll('https://getmemorie.pages.dev', address).replace('content="social.jpg"', `content="${address}/social.jpg"`).replace('<meta property="og:type"', `<link rel="canonical" href="${address}/">\n<meta property="og:url" content="${address}/">\n<meta property="og:type"`);
 writeFileSync(join(out, 'index.html'), page);
 writeFileSync(join(out, '404.html'), '<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Page not found, Memorie</title><h1>Page not found</h1><p><a href="/">Go to Memorie</a></p></html>\n');
 
@@ -35,7 +38,15 @@ writeFileSync(join(out, '_headers'), `/*
 /Memorie.dmg
   Content-Type: application/x-apple-diskimage
   Content-Disposition: attachment; filename="Memorie.dmg"
+/Memorie.tar.gz
+  Content-Type: application/gzip
+/install.sh
+  Content-Type: text/plain; charset=utf-8
+/llms.txt
+  Content-Type: text/plain; charset=utf-8
 `);
-writeFileSync(join(out, '_redirects'), `/source ${repo} 302\n/results ${repo}/blob/main/docs/evaluation.md 302\n/security ${repo}/security/advisories/new 302\n`);
+writeFileSync(join(out, '_redirects'), `/source ${repo} 302\n/results ${repo}/blob/main/docs/evaluation.md 302\n/security ${repo}/security/advisories/new 302\n/trust ${repo}/blob/main/docs/trust.md 302\n/releases ${repo}/releases 302\n`);
 writeFileSync(join(out, '.well-known/security.txt'), `Contact: ${address}/security\nExpires: ${new Date(Date.now()+360*864e5).toISOString().slice(0, 19)}Z\nPreferred-Languages: en\nCanonical: ${address}/.well-known/security.txt\n`);
-console.log(sum);
+/* Its links are relative to the repository, and the site does not have those files. */
+writeFileSync(join(out, 'llms.txt'), readFileSync(join(root, 'llms.txt'), 'utf8').replace(/\]\((?!https:)/g, `](${repo}/blob/main/`));
+console.log(sums.join('\n'));

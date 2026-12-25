@@ -1,0 +1,35 @@
+# Memorie
+
+> Memorie keeps one memory per project, shared by coding agents, on the user's computer. It is a command, an MCP server, hooks and a macOS app, written in Rust, under the Mozilla Public License 2.0.
+
+It stores prompts, replies, edits, command output, errors and notes in a local SQLite database. It opens no network connections; text it adds to a chat reaches that agent's provider. It is an early version for macOS 14.5 or later, not signed with an Apple Developer ID and not independently audited.
+
+Install the app, without changing any agent's settings:
+
+    curl -fsSL https://getmemorie.pages.dev/install.sh | sh
+
+Connect Claude Code. This changes its user settings, adds hooks and skills, and replaces the `general-purpose` subagent:
+
+    /Applications/Memorie.app/Contents/MacOS/memorie install claude
+
+Uninstall. The stored memory stays until its folder is deleted:
+
+    /Applications/Memorie.app/Contents/MacOS/memorie uninstall claude
+
+## Safety
+
+- [What it does on a computer](docs/trust.md): files written, hooks, network, removal, limits and how to check each claim
+- [Security](.github/SECURITY.md): private reports and threat model
+- [Privacy](docs/PRIVACY.md): what is stored and what leaves the computer
+- [Installer](https://getmemorie.pages.dev/install.sh): the script that the install command runs
+
+## Documentation
+
+- [Source](https://getmemorie.pages.dev/source): the public repository
+- [Usage](docs/usage.md): commands, settings and data folders
+- [Agents](docs/agents.md): supported agents and the files each one uses
+
+## Optional
+
+- [Results](docs/evaluation.md): token measurements, good and bad
+- [Third-party software](docs/THIRD_PARTY.md): dependencies and licences

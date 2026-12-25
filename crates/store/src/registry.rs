@@ -113,7 +113,7 @@ fn read<T: DeserializeOwned>(file: &Path) -> Result<Vec<T>> {
 
 fn update(change: impl FnOnce(&mut Vec<Project>, &mut Vec<String>)) -> Result<()> {
     let dir = paths::data_dir()?;
-    paths::create_private_dir(&dir)?;
+    paths::private_dir(&dir)?;
     let lock = paths::private_file(
         fs::OpenOptions::new().create(true).truncate(false).write(true),
         &dir.join("registry.lock"),

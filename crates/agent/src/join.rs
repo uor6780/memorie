@@ -83,6 +83,9 @@ fn origin(launcher: &Path) -> PathBuf {
 /// copy: an update that was not opened yet, or an app in the bin, must not stop the agents.
 pub fn install_launcher(exe: &Path) -> Result<PathBuf> {
     let launcher = launcher()?;
+    if let Some(base) = launcher.parent().and_then(Path::parent) {
+        store::private_dir(base)?;
+    }
     point(&launcher, exe)?;
     let exe = if is_download(exe) { &launcher } else { exe };
     // Configurations written by earlier versions still name the one in the data folder.
@@ -104,11 +107,7 @@ fn point(launcher: &Path, exe: &Path) -> Result<()> {
         return Ok(());
     }
     let folder = launcher.parent().context("the launcher has no folder")?;
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(folder).with_context(|| format!("cannot create {}", folder.display()))?;
+    store::private_dir(folder)?;
     let draft = folder.join(format!("memorie.{}.tmp", process::id()));
     let _ = fs::remove_file(&draft);
     #[cfg(unix)]

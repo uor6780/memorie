@@ -32,7 +32,7 @@ pub fn turn_on(path: &Path) -> Result<PathBuf> {
     ensure!(!text.contains('\n') && !path.is_dir(), "{} cannot be the list", path.display());
     change(&path, |_| None)?;
     let switch = switch()?;
-    fs::create_dir_all(switch.parent().context("no data folder")?)?;
+    store::private_dir(&store::data_dir()?)?;
     fs::write(switch, format!("{text}\n"))?;
     Ok(path)
 }

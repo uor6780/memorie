@@ -9,7 +9,6 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
-    fs,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -167,7 +166,7 @@ impl Check {
     pub fn picture(&self, name: &str) -> Option<PathBuf> {
         let safe = !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         let folder = store::data_dir().ok().filter(|_| self.tours() && safe)?.join("tour");
-        fs::create_dir_all(&folder).ok()?;
+        store::private_dir(&folder).ok()?;
         Some(folder.join(format!("{name}.png")))
     }
 

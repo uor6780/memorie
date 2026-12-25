@@ -26,6 +26,19 @@ is kept and how to see what you save.
 Search, matching and all automatic steps are plain code. Memorie contains no AI, makes no network calls of its
 own and is not a proxy between the agent and its provider.
 
+## Install
+
+```sh
+curl -fsSL https://getmemorie.pages.dev/install.sh | sh
+```
+
+The [script](../scripts/install.sh) checks the download's checksum and puts `Memorie.app` in `/Applications`, or in `~/Applications` when
+that is not writable. It changes no agent settings. With `sh -s -- --connect claude` at the end it also runs `memorie install claude`.
+Run it again to update, then open the app once.
+
+You can use [Memorie.dmg](https://getmemorie.pages.dev/Memorie.dmg) instead: drag the app to Applications, open it, and allow it in System
+Settings, Privacy & Security, Open Anyway. [What gets written and how to check it](trust.md).
+
 ## Install from source
 
 You need Git and a current stable [Rust toolchain](https://rustup.rs) with support for the 2024 edition. In a
@@ -119,11 +132,16 @@ has been tried as a real agent; the other connections were tested with simulated
 
 Files it creates are added to `.git/info/exclude`, because they contain a path on your computer. If Git already
 tracks one of these files, Memorie writes just `memorie` there, so the command must be on the `PATH`. If you move
-the app, open it once from its new place; the settings use a launcher in Memorie's data folder.
+the app, open it once from its new place; the settings use the launcher
+`~/.memorie/bin/memorie`, or `bin/memorie` inside `MEMORIE_HOME` when that is set.
 
 With a downloaded app that launcher is a copy of the command. After you update the app, open it once: until then
 agents keep the version they had, and `memorie status` says so. If you delete the app, the copy still works;
 run `memorie uninstall <agent>` for each agent first if you want Memorie gone.
+
+`uninstall` leaves the launcher, the `memorie` link in a folder of your `PATH` and your data. To remove them, quit Memorie,
+delete that link if it points to the launcher, then delete `~/.memorie` and the [data folder](#what-is-stored-and-where).
+Deleting the data folder erases every note. [The commands](trust.md#remove-everything).
 
 For other agents it adds only the `memorie` server to the project file listed in [docs/agents.md](agents.md).
 
@@ -160,7 +178,8 @@ If something fails inside a hook, Memorie answers with nothing and the agent car
 | Linux | `$XDG_DATA_HOME/memorie`, or `~/.local/share/memorie` |
 | Windows | `%LOCALAPPDATA%\memorie` |
 
-Set `MEMORIE_HOME` to use another folder. On macOS and Linux, only your user can read it. It holds
+Set `MEMORIE_HOME` to use another folder. On macOS and Linux, Memorie creates it for your user only
+(mode 700), and closes one of yours that was left open to others the next time it writes there. It holds
 `registry.json`, the list of projects, and one SQLite database per project in `projects/<id>/memory.db`. The
 database is not encrypted.
 

@@ -282,7 +282,7 @@ fn project_of(root: &Path, path: &Path) -> String {
 
 fn save(file: &Path, cache: &Cache) -> anyhow::Result<()> {
     if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
+        store::private_dir(dir)?;
     }
     let draft = file.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&draft, serde_json::to_vec(cache)?)?;

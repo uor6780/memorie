@@ -1,7 +1,9 @@
 use mcp::{Server, pump};
 use serde_json::{Value, json};
-use std::fs;
+use std::{env, fs, sync::Once};
 use store::{NewError, NewEvent, Store};
+
+static OWN_DATA: Once = Once::new();
 
 struct Client {
     dir: tempfile::TempDir,
@@ -10,6 +12,9 @@ struct Client {
 
 impl Client {
     fn new() -> Self {
+        // The server runs in this process, and must not see the data or choices of the real account.
+        // SAFETY: every test starts here, so none reads the environment before this is done.
+        OWN_DATA.call_once(|| unsafe { env::set_var("MEMORIE_HOME", concat!(env!("CARGO_TARGET_TMPDIR"), "/mcp-data")) });
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("project")).unwrap();
         fs::write(dir.path().join("project/api.rs"), "fn main() {}\n").unwrap();

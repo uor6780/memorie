@@ -278,3 +278,52 @@ fn a_new_terminal_finds_the_command() {
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
 }
+
+/// With the usual umask, whichever command creates it. Cursor alone writes there only when `MEMORIE_HOME` puts the
+/// launcher in it.
+#[test]
+fn the_data_folder_is_only_for_its_user() {
+    let usual = if cfg!(target_os = "macos") { "Library/Application Support/memorie" } else { ".local/share/memorie" };
+    for (args, chosen) in [
+        (["install", "cursor", ""], Some("data")),
+        (["install", "cursor", ""], None),
+        (["install", "claude", ""], None),
+        (["faults", "--to", "mine/faults.md"], None),
+    ] {
+        let home = Home::new();
+        let run = || {
+            let mut command = Command::new("/bin/sh");
+            command
+                .args(["-c", "umask 022; exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_memorie")])
+                .args(args.iter().filter(|arg| !arg.is_empty()))
+                .current_dir(home.0.path())
+                .env_clear()
+                .env("HOME", home.path(""))
+                .env("PATH", format!("{}:/usr/bin:/bin", home.path("tools").display()));
+            if let Some(chosen) = chosen {
+                command.env("MEMORIE_HOME", home.path(chosen));
+            }
+            let output = command.output().unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        let private = |folder: &Path| {
+            let mode = fs::metadata(folder).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{args:?}: {}", folder.display());
+        };
+        let mut folders = vec![];
+        if args[1] != "cursor" || chosen.is_some() {
+            folders.push(home.path(chosen.unwrap_or(usual)));
+        }
+        if args[0] == "install" && chosen.is_none() {
+            folders.push(home.path(".memorie"));
+        }
+        run();
+        folders.iter().for_each(|folder| private(folder));
+        // One an earlier version left open is closed.
+        for folder in &folders {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        run();
+        folders.iter().for_each(|folder| private(folder));
+    }
+}

@@ -265,7 +265,11 @@ impl Store {
         }
         let before = self.read()?;
         let after = edit(before.as_deref().unwrap_or_default(), change)?;
-        std::fs::create_dir_all(&self.dir)?;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&self.dir)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

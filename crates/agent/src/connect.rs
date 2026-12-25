@@ -635,6 +635,11 @@ pub(crate) fn save_or_remove(root: &Path, file: &str, value: &Value) -> Result<(
 
 /// Replaces the file in one step, keeping its permissions and following a link to it.
 pub(crate) fn write(path: &Path, content: &str) -> Result<()> {
+    if let Ok(data) = store::data_dir()
+        && path.parent() == Some(data.as_path())
+    {
+        store::private_dir(&data)?;
+    }
     if read(path)?.as_deref() == Some(content) {
         return Ok(());
     }
