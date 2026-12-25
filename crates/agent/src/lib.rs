@@ -1,6 +1,9 @@
 //! Connects coding agents to Memorie: their configuration, their hooks and the file bridge.
 
+pub mod carry;
+mod catch_up;
 mod clients;
+mod computer;
 mod connect;
 pub mod faults;
 mod handoff;
@@ -14,11 +17,15 @@ mod path;
 pub mod note;
 mod options;
 mod savings;
+mod slips;
+pub mod state;
 mod tools;
 mod transcript;
+mod warned;
+pub mod words;
 
 pub use clients::{Client, Scope, after_connect, clients, connect, disconnect, manual, status};
-pub use hook::handle;
+pub use hook::{handle, handle_part};
 pub use launch::launch;
 pub use install::{Installed, install, install_with, installed, savings, uninstall};
 pub use savings::Savings;

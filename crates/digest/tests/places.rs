@@ -125,6 +125,14 @@ fn a_whole_suite_that_passes_closes_what_it_covers() {
         ("cargo test -p a", "cd HERE; cargo test --workspace"),
         ("cargo test -p a", "S=/x\ncd HERE || exit 1\ncargo test --workspace"),
         ("(cd crates/a && cargo test cart)", "cd crates/a && cargo test"),
+        ("git diff crates/store && nice cargo clippy -j 5 --workspace --all-targets --locked && date", "cargo clippy --workspace --all-targets --locked"),
+        ("cargo clippy -p a", "cargo clippy --workspace --all-targets"),
+        ("cargo check -p a --tests", "cargo clippy --workspace --all-targets -- -D warnings"),
+        ("cargo clippy -- -D warnings", "cargo clippy --all-targets -- -D warnings"),
+        // Compiled apart, and run from a variable.
+        ("o=$(nice cargo test -j 4 -p a --test cart --no-run 2>&1) && grep Executable <<<\"$o\"; ./cart", "cargo test --workspace --locked"),
+        // The same as versions up to 0.1.4 kept it.
+        ("'o=$(nice' cargo test -j 4 -p a --test cart --no-run 2>&1) && grep Executable '<<'", "cargo test --workspace --locked"),
         ("pytest tests/test_cart.py::test_empty -x", "pytest"),
         ("python -m pytest -k empty", "pytest -q"),
         ("pytest tests/unit/test_cart.py", "pytest tests"),
@@ -136,6 +144,30 @@ fn a_whole_suite_that_passes_closes_what_it_covers() {
     ] {
         assert!(closes(failed, pass, "", Some(true)), "{failed} <- {pass}");
     }
+}
+
+/// Agents write files and check them in one command.
+#[test]
+fn a_check_after_a_file_written_in_the_same_command_is_read() {
+    let write = "cat > src/a.py <<'EOF'\n\"\"\"It's a file; cargo test (not run) \"\"\"\nx = 1 << 3\nEOF\ncat >> t.py <<-\"END\"\n\tcargo test\n\tEND\n";
+    let ran = "Ran 4 tests in 0.000s\n\nOK\n?? src/a.py\n";
+    assert!(!digest::judge(write, ran, Some(true)).is_check, "nothing ran");
+    assert_eq!(digest::run_names(write), (vec![], false));
+
+    let line = format!("{write}python3 run_tests.py export 2>&1 | tail -4; git status --short");
+    assert_eq!(digest::run_names(&line).0, ["python3 run_tests.py export"]);
+    assert_eq!(digest::judge(&line, ran, Some(true)).ok, Some(true));
+    assert_eq!(digest::judge(&line, "?? src/a.py\n", Some(true)).ok, None, "the status is of git");
+    assert_eq!(digest::judge(&format!("{write}npm test"), "", Some(true)).ok, Some(true));
+    let both = format!("{write}python3 build.py; python3 run_tests.py");
+    assert_eq!(digest::judge(&both, ran, Some(true)).ok, None, "one of two");
+    let hidden = format!("{write}cargo test 2>&1 | grep ok; git status");
+    assert_eq!(digest::judge(&hidden, "test result: ok. 3 passed; 0 failed; 0 ignored\n", Some(true)).ok, None);
+
+    let pass = format!("{write}cargo test --workspace");
+    assert!(closes("cargo test -p a", &pass, "", Some(true)));
+    assert!(closes(&format!("{write}cargo test -p a"), "cargo test --workspace", "", Some(true)));
+    assert!(!closes("cargo test -p a", "cargo test --workspace && cat <<$END\nx\n", "", Some(true)), "its end is not known");
 }
 
 #[test]
@@ -164,6 +196,14 @@ fn an_unclear_or_partial_pass_closes_nothing() {
         ("cargo test -p a", "cargo test --workspace | tail -3"),
         ("cargo test -p a", "cargo test --workspace && python3 - <<'E'\nprint()\nE\ntrue"),
         ("cargo test -p a && cargo clippy", "cargo test --workspace"),
+        ("cargo clippy -- -D warnings", "cargo clippy"),
+        ("cargo clippy", "cargo clippy -- -A clippy::all"),
+        ("cargo clippy --all-targets", "cargo clippy"),
+        ("cargo clippy", "cargo clippy --tests"),
+        ("cargo clippy", "cargo check"),
+        ("cargo clippy", "cargo test"),
+        ("cargo test", "cargo clippy --all-targets"),
+        ("o=$(cargo test -p a --no-run) && cargo clippy <<<x", "cargo test --workspace"),
         ("pytest tests/test_cart.py", "pytest -k other"),
         ("pytest", "pytest tests"),
         ("go test ./cart", "go test ./other"),

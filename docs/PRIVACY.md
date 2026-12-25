@@ -13,10 +13,17 @@ no telemetry, and the makers of Memorie receive nothing from the program.
 
 ## What it keeps
 
-- **In the memory:** your prompts, the agent's last replies, file changes, commands with their output, errors, notes, a summary of the state of a chat before it is
-  compacted, and an index of the project's text files. It is [one folder on your computer](usage.md#what-is-stored-and-where).
+- **What was said:** every message you write to a connected agent and its last reply in each turn, whole and word for word except for the
+  secrets that are [recognised and removed](trust.md#redaction). From Claude Code's own record of the
+  chat it also keeps what you typed while the agent worked, your answers to its questions, its list of tasks, and its last words in a chat
+  that was closed in the middle. All of it is kept until you erase the project, so that a new chat can go on where another one ended.
+- **What was done:** file changes, commands with their output, errors, notes, a summary of the state of a chat before it is compacted, and an
+  index of the project's text files.
+- **To know the folder again:** if you move it or clone it anew, its path, its number on the disk, some commit names and a hash of its remote's
+  address.
+- **Where:** all of it in [one folder on your computer](usage.md#what-is-stored-and-where), with one database for each project.
 - **If the app fails:** the last failure, in `app-fault.txt` in the same folder. It is sent to nobody.
-- **What it only reads:** Claude Code's transcripts and settings, to count tokens and see which tools you use, and your first name, which
+- **What it only reads:** the rest of Claude Code's transcripts, and its settings, to count tokens and see which tools you use, and your first name, which
   the window asks the system for to greet you. The name is not saved or given to agents.
 
 ## How it is secured
@@ -31,7 +38,8 @@ no telemetry, and the makers of Memorie receive nothing from the program.
 
 ## When text leaves your computer
 
-1. **Your agent.** What Memorie adds to a chat goes to that agent's provider with the chat. The same happens with your notes if you run
+1. **Your agent.** What Memorie adds to a chat goes to that agent's provider with the chat. That can include what you said in earlier chats of
+   the same project, also when those were with another agent, and so with another provider. The same happens with your notes if you run
    `memorie keeper --run --agent claude`, which asks your own Claude Code.
 2. **A map you share or join.** The project's purposes, links, flows and notes go to its Git repository, and updates follow until
    `memorie share --off`. Whoever can read the repository can read them, and copies stay there. You join a map only if you say yes: your agent

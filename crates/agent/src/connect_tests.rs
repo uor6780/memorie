@@ -145,3 +145,23 @@ fn a_server_named_memorie_in_the_servers_table_is_kept() {
         assert!(add_codex_server(config, "memorie", &[]).is_err(), "{config}");
     }
 }
+
+#[test]
+fn a_first_request_has_a_command_for_each_part_and_all_of_them_go() {
+    let mut settings = json!({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "other hook claude --part two"}]}]}});
+    let before = settings.clone();
+    for _ in 0..2 {
+        add_hooks(&mut settings, Agent::Claude, "/opt/memorie").unwrap();
+    }
+    let commands: Vec<&str> = settings["hooks"]["UserPromptSubmit"][1]["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hook| hook["command"].as_str().unwrap())
+        .collect();
+    assert_eq!(commands.len(), PARTS);
+    assert_eq!((commands[0], commands[1]), ("/opt/memorie hook claude", "/opt/memorie hook claude --part 2"));
+    assert_eq!(settings["hooks"]["SessionStart"][0]["hooks"].as_array().unwrap().len(), 1);
+    remove_hooks(&mut settings, Agent::Claude);
+    assert_eq!(settings, before);
+}

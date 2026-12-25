@@ -11,13 +11,14 @@ const MAX_ITEMS: usize = 1000;
 const MAX_NOTE: usize = 2000;
 const MAX_NAME: usize = 80;
 const MAX_STEPS: usize = 30;
-const LISTS: [&str; 5] = ["folders", "files", "links", "flows", "notes"];
+const LISTS: [&str; 6] = ["folders", "files", "links", "flows", "notes", "fixed"];
+const KEYS: &str = "about, folders, files, links, flows, notes or fixed";
 
 /// Saves a batch written by an agent. Redacts secrets before saving.
 pub fn apply(store: &Store, author: &str, batch: &Value) -> Result<ApplyReport> {
     let batch = batch.get("batch").unwrap_or(batch);
     let Some(fields) = batch.as_object() else {
-        bail!("the batch must be a JSON object with project, folders, files, links, flows or notes");
+        bail!("the batch must be a JSON object with {KEYS}");
     };
     let author = clean_author(author);
     let project = refreshed(store, batch)?;
@@ -28,10 +29,13 @@ pub fn apply(store: &Store, author: &str, batch: &Value) -> Result<ApplyReport> 
             Ok(false) => report.unchanged += 1,
             Err(error) => report.problems.push(Problem { item, fix: error.to_string() }),
         };
-        if let Some(value) = batch.get("project").filter(|value| !value.is_null()) {
-            let purpose = value.get("purpose").unwrap_or(value);
-            count("project".into(), save_purpose(store, "project".into(), purpose, &Value::Null, &author));
+        // `project` is its earlier name.
+        for key in ["project", "about"] {
+            if let Some(value) = batch.get(key).filter(|value| !value.is_null()) {
+                count(key.into(), about(store, value.get("purpose").unwrap_or(value), &author));
+            }
         }
+        let mut closed = Vec::new();
         let mut left = MAX_ITEMS;
         for list in LISTS {
             let Some(value) = batch.get(list).filter(|value| !value.is_null()) else { continue };
@@ -45,6 +49,7 @@ pub fn apply(store: &Store, author: &str, batch: &Value) -> Result<ApplyReport> 
                     "files" => describe(store, &project, "file", item, &author),
                     "links" => link(store, &project, item, &author),
                     "flows" => flow(store, &project, item, &author),
+                    "fixed" => close(store, item, &mut closed),
                     _ => note(store, &project, item, &author),
                 };
                 count(format!("{list}[{index}]"), result);
@@ -54,12 +59,13 @@ pub fn apply(store: &Store, author: &str, batch: &Value) -> Result<ApplyReport> 
             }
             left = left.saturating_sub(items.len());
         }
-        for key in fields.keys().filter(|key| *key != "project" && *key != "author" && !LISTS.contains(&key.as_str())) {
+        for key in fields.keys().filter(|key| !["project", "about", "author"].contains(&key.as_str()) && !LISTS.contains(&key.as_str())) {
             count(
                 digest::clean(key).chars().take(40).collect(),
-                Err(anyhow!("unknown key; use project, folders, files, links, flows or notes")),
+                Err(anyhow!("unknown key; use {KEYS}")),
             );
         }
+        report.closed = closed;
         Ok(())
     })?;
     Ok(report)
@@ -112,6 +118,41 @@ fn describe(store: &Store, project: &Project, kind: &str, item: &Value, author: 
         if is_folder { "folders" } else { "files" }
     );
     save_purpose(store, format!("{kind}:{path}"), &item["purpose"], &item["keywords"], author)
+}
+
+/// The description of the project itself. The word `project` is a path everywhere else, so one may come here.
+fn about(store: &Store, purpose: &Value, author: &str) -> Result<bool> {
+    if let Some(text) = purpose.as_str() {
+        ensure!(
+            !is_path(text) && !store.root.join(text.trim()).is_dir(),
+            "a path or an empty text does not describe the project; say in one sentence what it does"
+        );
+    }
+    save_purpose(store, "project".into(), purpose, &Value::Null, author)
+}
+
+/// Whether a text is written as the place of a folder. A sentence may hold paths, but does not start as one.
+pub fn is_path(text: &str) -> bool {
+    let text = text.trim();
+    let is_drive = matches!(text.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
+    let is_one_word = !text.contains(char::is_whitespace);
+    is_drive
+        || matches!(text, "." | ".." | "~")
+        || ["/", "~/", "./", "../", "\\\\", "file://"].iter().any(|start| text.starts_with(start))
+        || is_one_word && text.contains(['/', '\\'])
+}
+
+fn close(store: &Store, item: &Value, closed: &mut Vec<i64>) -> Result<bool> {
+    let id = item
+        .as_i64()
+        .or_else(|| item.as_str()?.trim().trim_start_matches("error:").parse().ok())
+        .ok_or_else(|| anyhow!("not an error; use an id of the open errors, like error:12"))?;
+    if store.close_error(id)? {
+        closed.push(id);
+        return Ok(true);
+    }
+    ensure!(store.errors(None)?.iter().any(|error| error.id == id), "there is no error:{id}");
+    Ok(false)
 }
 
 fn save_purpose(store: &Store, subject: String, purpose: &Value, keywords: &Value, author: &str) -> Result<bool> {
@@ -299,4 +340,19 @@ fn clean_author(author: &str) -> String {
         .take(40)
         .collect();
     if author.trim().is_empty() { "agent".into() } else { author.trim().into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_path;
+
+    #[test]
+    fn paths_and_descriptions_are_told_apart() {
+        for path in ["/work/my shop", "~/shop", "./shop", "..", "C:\\work\\shop", "file:///work", "work/shop", " /work "] {
+            assert!(is_path(path), "{path}");
+        }
+        for text in ["Sells tickets", "Shop", "Serves /tickets and /users", "Client/server chat for teams", "Tool: sells tickets", "Copies files from ~/in to /srv/out each night"] {
+            assert!(!is_path(text), "{text}");
+        }
+    }
 }

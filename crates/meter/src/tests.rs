@@ -590,6 +590,24 @@ fn what_memorie_adds_is_taken_off_for_every_call_that_carried_it() {
 }
 
 #[test]
+fn what_a_new_chat_is_given_counts_unless_it_stood_in_for_reading() {
+    let file = |name: &str, size: usize| format!("\n== {name} (whole file)\n{}", "x".repeat(size));
+    let text = format!("The map is shared.\n<memorie-carry-on>\nFiles.{}{}{}", file("src/a.py", 100), file("src/b.py", 200), file("src/c.py", 400));
+    let all = text.chars().count();
+    let hook = json!({"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [text]}}).to_string();
+    let edit = |name: &str| tool("t", "Edit", json!({"file_path": format!("/work/{name}")}));
+    let of = |calls: &[(&str, Value)]| {
+        let lines = calls.iter().map(|(id, tools)| said(id, [0, 1_000, 0, 0], tools.clone()));
+        let lines: Vec<String> = std::iter::once(hook.clone()).chain(lines).collect();
+        read::session(lines.join("\n").as_bytes()).0.calls[0].own_chars
+    };
+    assert_eq!(of(&[("1", json!([]))]), all, "a chat that uses none of it paid for all of it");
+    // Changed at once, opened again before the change, and never touched.
+    let calls = [("1", edit("src/a.py")), ("2", tool("r", "Read", json!({"file_path": "/work/src/b.py"}))), ("3", edit("src/b.py"))];
+    assert_eq!(of(&calls), all - 100);
+}
+
+#[test]
 fn a_run_resumed_as_light_did_not_start_smaller() {
     let home = twenty_and_one();
     agent(home.path(), "resumed", "general-purpose", 50_000);

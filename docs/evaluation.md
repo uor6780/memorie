@@ -3,10 +3,12 @@
 **On a task done by six subagents, yes: 47% fewer tokens.** 4 runs with Memorie 0.1.4 processed 17.7M tokens, 4 without it 33.5M.
 Weighted by price, where cached tokens count a tenth, that was 28% less. The hidden checks passed 284 of 284 with Memorie and 284 of 284 without.
 
-It is this one task, with one model. **What you save each day depends on your use:** the saving comes from subagents that start small. A session without
-subagents was not measured with this version, so expect little there. `memorie usage --savings` and the app count your own.
+It is this one task, with one model. **What you save each day depends on your use:** most of the saving comes from subagents that start small. `memorie usage --savings` and the app count your own.
 
-## The current result
+**A new chat on a project in progress** was measured apart, for 0.1.5: right in 12 of 12 runs, with fewer tokens in 7 of 12. See
+[below](#a-new-chat-on-a-project-in-progress).
+
+## The current result for subagents
 
 Claude Code 2.1.353, `claude-sonnet-5-5` at medium effort, default install of Memorie, the same prompt, project, skills and connectors on both sides. All 8 runs that were started are here.
 
@@ -52,6 +54,74 @@ So 0.1.4 describes the two better: which one has every tool, and which one does 
 | A task that needs a connector: `general-purpose` | not run | 3 of 3 |
 
 The six skill and connector tasks were answered right, and the three bug fixes passed.
+
+## A new chat on a project in progress
+
+From 0.1.5, a new chat starts with what the person said in earlier chats, where the work stands and the files the request needs. We compared it with a
+new Claude Code chat without Memorie, on the same files and with the same prompt.
+
+**It continues correctly: 12 of 12 runs right, with 75 of 75 decisions kept.** Without Memorie it was 71 of 75, after a second prompt in three chats: those were only told
+"carry on" and did none of the work until the person explained it again.
+
+**It is not always fewer tokens.** It took fewer in 7 of the 12 pairs. In the second count that was 15% fewer on average, but single runs took up to 24% more,
+and up to 45% more in the first count. Weighted by price, the second count was equal on average and the first was 8% dearer with Memorie.
+
+There were two counts, because the first one led to changes. Each used projects that only the tester had seen, and the first count's were not used again.
+"Checks" are hidden tests of the work, "decisions" are hidden tests of what the person had said or settled in earlier chats.
+
+### Second count: the build 0.1.5 comes from
+
+Later changes only touch how names and saved texts are printed.
+
+- **Large:** 260 files of SQL reports for a theatre. Two finished chats, then the next report, described in words.
+- **Carry on:** a small C program for a pottery kiln. One chat, cut off seconds after its last request; the new chat is only told "carry on".
+
+| Run | Without: tokens | Calls | Checks | Decisions | With: tokens | Calls | Checks | Decisions | Tokens with Memorie |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Large 1 | 274,722 | 8 | 9/9 | 7/7 | 133,274 | 4 | 9/9 | 7/7 | -51% |
+| Large 2 | 169,298 | 6 | 9/9 | **6/7** | 196,089 | 6 | 9/9 | 7/7 | **+16%** |
+| Large 3 | 234,447 | 7 | 9/9 | 7/7 | 163,925 | 5 | 9/9 | 7/7 | -30% |
+| Carry on 1 | 235,553 | 8 | 7/7 | 5/5 | 292,784 | 8 | 7/7 | 5/5 | **+24%** |
+| Carry on 2 | 259,376 | 8 | 7/7 | 5/5 | 286,009 | 7 | 7/7 | 5/5 | **+10%** |
+| Carry on 3 | 389,442 | 12 | 7/7 | 5/5 | 252,234 | 7 | 7/7 | 5/5 | -35% |
+
+On average: large 27% fewer, "carry on" 6% fewer, all six 15% fewer.
+
+**In "carry on", the figures without Memorie are for two prompts.** At its first answer that side had done none of the remaining work in 3 of 3, for 99,734, 79,538 and
+99,738 tokens, with 3 of 7 checks and 1 of 5 decisions. The person then explained what was left. That second prompt was fixed before the runs, for either
+side. Memorie never needed it.
+
+### First count: a build before 0.1.5
+
+- **Small:** four plain web pages with the menu of a café. One finished chat, then one more page.
+- **Large:** 224 files of a TypeScript server for a boatyard. Two finished chats, then the next function, described in words.
+
+| Run | Without: tokens | Calls | Checks | Decisions | With: tokens | Calls | Checks | Decisions | Tokens with Memorie |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Small 1 | 96,755 | 4 | 5/5 | 6/6 | 53,449 | 2 | 5/5 | 6/6 | -45% |
+| Small 2 | 96,297 | 4 | 5/5 | 6/6 | 53,884 | 2 | 5/5 | 6/6 | -44% |
+| Small 3 | 97,480 | 4 | 5/5 | 6/6 | 54,298 | 2 | 5/5 | 6/6 | -44% |
+| Large 1 | 219,593 | 7 | **8/9** | **6/7** | 317,589 | 7 | 9/9 | 7/7 | **+45%** |
+| Large 2 | 220,733 | 7 | **8/9** | **6/7** | 265,825 | 6 | 9/9 | 7/7 | **+20%** |
+| Large 3 | 283,319 | 8 | **8/9** | **6/7** | 172,788 | 4 | 9/9 | 7/7 | -39% |
+
+On average: small 44% fewer, large 4% more, all six 9.5% fewer. In every large run without Memorie, the chat broke a rule that the person had only said in an earlier chat.
+
+**Why some runs cost more:** what Memorie hands over is part of every call. It pays off when it saves calls, and costs when it does not.
+
+**How it was done:** Claude Code with `claude-sonnet-5-5` at medium effort. The number of runs was fixed before the first and every counted run is here. The earlier chats
+were recorded with Memorie, and both sides started from the files they left. Tokens are counted as above: every kind, cached ones whole. Without a model, each
+untouched project fails the checks and a reference solution passes them all.
+
+**Limits**
+
+- One model, four made-up projects, three runs of each. Earlier chats were short: one or two, with three to five requests in all.
+- The checks were written by the project itself, not by an outside party.
+- One check of the first count, for the line in the change log, missed correct lines on both sides. It was corrected after the runs, for both, and the results were checked again.
+- In the second count, the memory came from the build of the first count, as after an update.
+- One run with Memorie, "carry on" 2, lost a call to a leftover file of another run. It counts as it is.
+
+While 0.1.5 was being made, its last two builds each broke one decision in one of three runs of a project used for tuning, so 75 of 75 is not a promise.
 
 ## What subagents start with
 
@@ -203,12 +273,12 @@ replay uses the real mix, where half make 13 or fewer, so it is the figure to tr
 
 ## Limits
 
-- The current version was compared on one task only, 4 runs a side. The long session without subagents was not run again.
+- The task with subagents was measured with 0.1.4, 4 runs a side, and not again with 0.1.5. The long session without subagents was not run again either.
 - Up to 0.1.2 there are one or two runs per case. Everything is one model and one project. Differences under about 20% can be chance.
 - Round four and the current result favour Memorie: no step needs a missing tool, and its six pieces are alike.
 - Tasks changed between rounds. The step that breaks functions by hand was removed after round two, on both sides.
 - The replay counts tokens only. It says nothing about quality.
-- Not tested: agents other than Claude Code, large repositories, and whether memory from earlier sessions saves work.
+- Not tested: agents other than Claude Code, repositories of more than a few hundred files, and new chats on projects with months of history.
 
 ## History
 

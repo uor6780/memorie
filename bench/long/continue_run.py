@@ -117,8 +117,8 @@ def added(session):
         if event.get("type") == "assistant" and message.get("usage") and message["id"] not in seen:
             seen.add(message["id"])
             events.append(("call", 0))
-        if attached.get("hookEvent") and "memorie" in json.dumps(attached).lower():
-            events.append(("text", len(json.dumps(attached.get("content") or attached.get("stdout") or "", ensure_ascii=False)) // 4))
+        if attached.get("type") in ("hook_additional_context", "hook_blocking_error"):  # no other hook is installed in these runs
+            events.append(("text", len(json.dumps(attached.get("content") or attached.get("blockingError"), ensure_ascii=False)) // 4))
         for block in message.get("content") if isinstance(message.get("content"), list) else []:
             said = json.dumps(block, ensure_ascii=False)
             if block.get("type") == "tool_use" and ("mcp__memorie" in block["name"] or "memorie " in str(block["input"].get("command", ""))):

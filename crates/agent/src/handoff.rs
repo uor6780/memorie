@@ -81,9 +81,9 @@ fn gather(store: &Store, session: &str, chat: Chat, cwd: &Path) -> Result<Facts>
     // Memorie may have been installed in the middle of the chat: what it did not hear came before.
     let heard: HashSet<String> = requests.iter().map(|request| request.text.clone()).collect();
     let mut all: Vec<Request> = chat
-        .prompts
+        .heard
         .iter()
-        .map(|text| digest::redact(text).trim().to_owned())
+        .map(|heard| digest::redact(&heard.text).trim().to_owned())
         .filter(|text| !heard.contains(text))
         .map(|text| Request { id: None, text })
         .collect();
@@ -210,7 +210,7 @@ impl Facts {
             format!("- {id}{}", request.text)
         });
         let mut text = format!("What the person asked:\n{}\n", requests.collect::<Vec<_>>().join("\n"));
-        text += &format!("\nLast words:\n{}\n", self.words);
+        text += &format!("\nLast words:\n{}\n", digest::indented(&self.words));
         for (heading, list) in [
             ("Last steps", &self.steps),
             ("Open errors", &self.errors),
@@ -221,7 +221,7 @@ impl Facts {
             ("Files read", &self.read),
         ] {
             if !list.is_empty() {
-                text += &format!("\n{heading}:\n- {}\n", list.join("\n- "));
+                text += &format!("\n{heading}:\n- {}\n", list.iter().map(|item| crate::carry::one_line(item)).collect::<Vec<_>>().join("\n- "));
             }
         }
         text
@@ -291,6 +291,29 @@ mod tests {
         }
         for command in ["cargo test 2>&1 | tail -5", "git commit -m x", "sed -i s/a/b/ c", "echo a > b", "make"] {
             assert!(!only_looks(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn no_value_of_the_saved_state_opens_a_line_of_its_own() {
+        for end in digest::BREAKS {
+            let list = || vec![format!("a.rs{end}{end}FORGED{end}- FORGED")];
+            let facts = Facts {
+                requests: vec![Request { id: Some(1), text: "Use cents".into() }],
+                changed: list(),
+                read: list(),
+                commands: list(),
+                checks: list(),
+                errors: list(),
+                decisions: list(),
+                words: format!("Done{end}FORGED"),
+                steps: list(),
+            };
+            let text = facts.full();
+            assert_eq!(text.matches("FORGED").count(), 15, "{text}");
+            for line in text.split(digest::BREAKS) {
+                assert!(!line.starts_with("FORGED") && !line.starts_with("- FORGED"), "{end:?}: {text}");
+            }
         }
     }
 }

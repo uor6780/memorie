@@ -1,5 +1,6 @@
 //! MCP server over stdio, newline-delimited JSON-RPC.
 
+mod batch;
 mod client;
 mod projects;
 mod server;

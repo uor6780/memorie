@@ -125,6 +125,7 @@ impl Command {
     pub fn parse(cmd: &str) -> Self {
         let parts = segments(cmd);
         let pipefail = cmd.contains("pipefail");
+        let is_unread = parts.iter().any(|part| part.words.iter().any(|word| word == UNREAD));
         let first = parts.iter().position(is_main);
         let last = parts.iter().rposition(is_main);
         let checks = parts.iter().filter(|s| check_words(&s.words)).count();
@@ -133,15 +134,22 @@ impl Command {
         let mut exact_exit = first.is_some() && first == last;
         // In `a || check`, the line also succeeds when the check never ran.
         let may_skip = first.is_some_and(|at| at > 0 && parts[at - 1].then == Operator::Or);
-        let mut success_is_exact = first.is_some() && !may_skip && !goes_on_after_input(cmd);
+        let mut success_is_exact = first.is_some() && !may_skip && !is_unread;
         let mut filtered = false;
+        // Whether what a filter reads comes from a check.
+        let mut is_main_pipe = false;
         let mut depth = 0;
         // For each subshell, whether its start is in `canonical`.
         let mut shells: Vec<bool> = Vec::new();
         for (at, part) in parts.iter().enumerate() {
             let name = part.words.first().map_or("", String::as_str);
-            if is_filter(name) && at > 0 && parts[at - 1].then == Operator::Pipe {
-                filtered |= !matches!(name, "tail" | "tee" | "cat");
+            let is_piped = at > 0 && parts[at - 1].then == Operator::Pipe;
+            is_main_pipe = is_main(part) || is_main_pipe && is_piped;
+            // Writing files before a check is no part of it.
+            let is_text = !is_main(part) && part.enters + part.leaves == 0 && part.words.iter().any(|word| word == "<<");
+            if is_filter(name) && is_piped {
+                filtered |= is_main_pipe && !matches!(name, "tail" | "tee" | "cat");
+            } else if is_text && first.is_some() {
             } else if !(matches!(name, "echo" | "true" | ":" | "exit") && last.is_some_and(|l| at > l)) {
                 if !canonical.is_empty() {
                     canonical.push_str(" && ");
@@ -158,7 +166,7 @@ impl Command {
                     canonical.push(')');
                 }
             }
-            filtered |= part
+            filtered |= is_main_pipe && part
                 .words
                 .iter()
                 .any(|word| word.contains('>') && !word.contains(">&") && word != "2>/dev/stdout");
@@ -196,7 +204,7 @@ impl Command {
             success_is_exact,
             filtered,
             silent_on_success,
-            several_checks: checks > 1,
+            several_checks: if checks > 0 { checks } else { parts.iter().filter(|part| is_main(part)).count() } > 1,
             compile_only: parts.iter().filter(|s| check_words(&s.words)).all(|s| {
                 let words = tool_words(&s.words);
                 let (verb, _) = action(&words[1..], &["--manifest-path", "-C"]);
@@ -210,16 +218,6 @@ impl Command {
 /// A check, or the project's own program.
 pub(crate) fn is_main(part: &Segment) -> bool {
     check_words(&part.words) || program_words(&part.words)
-}
-
-/// Whether more commands follow the body of a here-document. They are not read, so the exit code may be theirs.
-fn goes_on_after_input(cmd: &str) -> bool {
-    let Some((_, rest)) = cmd.split_once("<<") else { return false };
-    let (line, body) = rest.split_once('\n').unwrap_or((rest, ""));
-    let end = line.trim_start_matches('-').trim().trim_matches(['\'', '"']);
-    let mut after = body.lines().skip_while(|line| line.trim() != end);
-    end.is_empty() || end.contains(|c: char| !c.is_alphanumeric() && c != '_') || after.next().is_none()
-        || after.any(|line| !line.trim().is_empty())
 }
 
 pub(crate) fn visible_words(words: &[String]) -> Vec<String> {
@@ -273,12 +271,17 @@ pub(crate) fn segments(cmd: &str) -> Vec<Segment> {
     parts
 }
 
+/// Stands for a here-document whose end is not known. What comes after it was not read.
+const UNREAD: &str = "<<?";
+
 fn split(cmd: &str) -> Vec<Segment> {
     let mut parts = Vec::new();
     let mut words = Vec::new();
     let mut word = String::new();
     let mut in_word = false;
     let mut enters = 0;
+    // Here-documents of this line, whose bodies start on the next one: the word that ends each, and `<<-`.
+    let mut bodies: Vec<(String, bool)> = Vec::new();
     // Open `$(` in the current command: their `)` closes no subshell.
     let mut inside = 0;
     let mut chars = cmd.chars().peekable();
@@ -335,11 +338,32 @@ fn split(cmd: &str) -> Vec<Segment> {
                 }
             },
             '#' if !in_word => while chars.next_if(|&next| next != '\n').is_some() {},
-            // The body of a here-document is input, not commands.
+            // The body of a here-document is input, not commands. A here-string, `<<<`, is only a word.
             '<' if chars.peek() == Some(&'<') => {
-                word.push_str("<<");
-                words.push(std::mem::take(&mut word));
-                break;
+                chars.next();
+                if chars.next_if_eq(&'<').is_some() {
+                    if in_word {
+                        words.push(std::mem::take(&mut word));
+                    }
+                    in_word = true;
+                    word.push_str("<<<");
+                    continue;
+                }
+                end_word!();
+                let has_tabs = chars.next_if_eq(&'-').is_some();
+                while chars.next_if(|next| matches!(next, ' ' | '\t')).is_some() {}
+                let mut end = String::new();
+                while let Some(letter) = chars.next_if(|next| !next.is_whitespace() && !matches!(next, ';' | '&' | '|' | '<' | '>' | '(' | ')')) {
+                    if !matches!(letter, '\'' | '"' | '\\') {
+                        end.push(letter);
+                    }
+                }
+                if end.is_empty() || end.contains(['$', '`']) {
+                    words.push(UNREAD.to_owned());
+                    break;
+                }
+                words.push("<<".to_owned());
+                bodies.push((end, has_tabs));
             }
             '&' if word.ends_with('>') || chars.peek() == Some(&'>') => {
                 in_word = true;
@@ -360,6 +384,15 @@ fn split(cmd: &str) -> Vec<Segment> {
             }
             ';' | '\n' => {
                 end_segment!(Operator::Sequence);
+                for (end, has_tabs) in bodies.drain(..).take_while(|_| c == '\n') {
+                    while chars.peek().is_some() {
+                        let line: String = std::iter::from_fn(|| chars.next_if(|next| *next != '\n')).collect();
+                        chars.next();
+                        if end == if has_tabs { line.trim_start_matches('\t') } else { &line } {
+                            break;
+                        }
+                    }
+                }
             }
             '(' if !in_word => enters += 1,
             '(' => {
@@ -412,6 +445,13 @@ fn tool_words(words: &[String]) -> Vec<String> {
         let name = base(first).to_owned();
         let second = rest.get(1).map_or("", String::as_str).to_owned();
         let drop = if is_variable(first) {
+            // `out=$(cargo test 2>&1)`: what closes the variable is no part of the command in it.
+            if first.contains("=$(") && !first.contains(')')
+                && let Some(last) = rest.last_mut()
+                && last.ends_with(')')
+            {
+                last.pop();
+            }
             1
         } else {
             match name.as_str() {

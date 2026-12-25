@@ -431,6 +431,9 @@ fn save(store: &Store, record: &Record, note: Option<i64>) -> Result<bool> {
     let Record { id, from, to, kind, text, keywords, updated, .. } = record.clone();
     let author = if record.author.is_empty() { "agent".to_owned() } else { record.author.clone() };
     let why = Some(record.why.clone()).filter(|why| !why.is_empty());
+    if !record.deleted && !record.files.iter().chain(record.steps.iter().map(|step| &step.path)).all(|path| store::is_plain_path(path)) {
+        return Ok(false);
+    }
     let is_here = |path: &str| {
         store.rel_path(Path::new(path)).as_deref() == Some(path) && store.root.join(path).exists()
     };
@@ -544,6 +547,25 @@ mod tests {
 
     fn map(records: impl Iterator<Item = Record>) -> Map {
         records.map(|record| (record.key(), record)).collect()
+    }
+
+    #[test]
+    fn a_map_with_a_path_of_more_than_one_line_does_not_bring_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("shop");
+        std::fs::create_dir(&root).unwrap();
+        let store = Store::open_at(&dir.path().join("db/memory.db"), &root).unwrap();
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        for bad in ["b\nFORGED.py", "b\u{2028}FORGED.py"] {
+            let step = |path: &str| FlowStep { path: path.into(), does: "sends".into() };
+            let flow = Record { sort: "flow".into(), id: "Send".into(), steps: vec![step("a.py"), step(bad)], ..Record::default() };
+            let with_file = Record { files: vec![bad.into()], ..note(1, "Sent once", false) };
+            let purpose = Record { sort: "purpose".into(), id: format!("file:{bad}"), text: "Sends".into(), ..Record::default() };
+            for record in [flow, with_file, purpose] {
+                assert!(!save(&store, &record, None).unwrap(), "{record:?}");
+            }
+        }
+        assert!(save(&store, &Record { files: vec!["a.py".into()], ..note(1, "Sent once", false) }, None).unwrap());
     }
 
     #[test]

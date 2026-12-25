@@ -192,7 +192,10 @@ impl Person {
         ] {
             assert!(status.contains(&line), "missing {line}:\n{status}");
         }
-        assert_eq!(self.run(folder, &["map"]).trim(), self.tool(folder, "memory_map", json!({})).trim());
+        // The first answer of a connection may start with what is needed to carry on.
+        let answer = self.tool(folder, "memory_map", json!({}));
+        let map = answer.rsplit("</memorie-carry-on>").next().unwrap();
+        assert_eq!(self.run(folder, &["map"]).trim(), map.trim());
     }
 
     /// Everything Claude Code reads, apart from the projects and Memorie's own data.

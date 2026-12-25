@@ -12,7 +12,7 @@ mod suite;
 
 pub use misfiled::repair;
 pub use place::homes;
-pub use redact::{clean, redact, visible};
+pub use redact::{BREAKS, clean, indented, redact, visible};
 
 use anyhow::Result;
 use command::{Command, Kind};
@@ -46,6 +46,26 @@ pub struct RunReport {
 /// True for commands that test, build, lint or type-check a project.
 pub fn is_check(cmd: &str) -> bool {
     command::is_check(cmd)
+}
+
+/// What a command line checks, or else the programs it runs, each as short as it can be told: no folders, variables
+/// or filters. The second value says whether they are checks.
+pub fn run_names(cmd: &str) -> (Vec<String>, bool) {
+    let ran = place::checks(cmd, Path::new("/"));
+    let has_check = ran.iter().any(|run| run.is_check);
+    let mut names: Vec<String> = Vec::new();
+    // They are one program for a comparison, but this will be typed again, and often only one of the two exists.
+    let has_python3 = command::segments(cmd).iter().any(|part| part.words.iter().any(|word| word.rsplit('/').next() == Some("python3")));
+    for mut run in ran.into_iter().filter(|run| run.is_check == has_check) {
+        if has_python3 && run.words.first().is_some_and(|word| word == "python") {
+            run.words[0] = "python3".into();
+        }
+        let name = command::visible_words(&run.words).join(" ");
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    (names, has_check)
 }
 
 /// True when a command line with a check can only succeed if the check does.
@@ -253,7 +273,7 @@ fn result(command: &Command, out: &str, ok: Option<bool>) -> Option<bool> {
     }
     let silent = command.silent_on_success && command.exact_exit && out.trim().is_empty();
     match errors::verdict(out, command.check && command.compile_only) {
-        Some(true) if command.filtered || command.several_checks => None,
+        Some(true) if command.several_checks || (command.filtered && !errors::is_whole(out)) => None,
         None if silent && ok.is_none() && !command.filtered => Some(true),
         verdict => verdict,
     }

@@ -104,6 +104,7 @@ pub fn ingest(store: &Store) -> Result<ApplyReport> {
                     }
                     total.saved += report.saved;
                     total.unchanged += report.unchanged;
+                    total.closed.extend(report.closed);
                     total.problems.extend(
                         report.problems.into_iter().map(|problem| Problem { item: format!("{name} {}", problem.item), ..problem }),
                     );

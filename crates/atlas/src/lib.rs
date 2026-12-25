@@ -6,7 +6,7 @@ mod bridge;
 mod project;
 mod view;
 
-pub use batch::apply;
+pub use batch::{apply, is_path};
 pub use brief::brief;
 pub use bridge::{allow_files, files_allowed, files_allowed_in, ingest, publish};
 pub use view::{overview, todo, zoom};
@@ -29,6 +29,8 @@ pub struct ApplyReport {
     /// Items that were already stored as they are.
     pub unchanged: usize,
     pub problems: Vec<Problem>,
+    /// Errors the batch marked as fixed.
+    pub closed: Vec<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -47,6 +49,10 @@ impl fmt::Display for ApplyReport {
         }
         if self.problems.len() > MAX_SHOWN {
             write!(f, "\n+{} more", self.problems.len() - MAX_SHOWN)?;
+        }
+        if !self.closed.is_empty() {
+            let ids: Vec<_> = self.closed.iter().map(|id| format!("error:{id}")).collect();
+            write!(f, "\nclosed {}; each opens again if it is seen again, or with `memorie errors --reopen <id>`", ids.join(", "))?;
         }
         Ok(())
     }

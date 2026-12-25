@@ -69,6 +69,9 @@ fn errors_reopen() {
     assert!(store.close_error(row.id).unwrap());
     let (row, change) = store.record_error(&error).unwrap();
     assert_eq!((change, row.seen, row.reopened), (ErrorChange::Reopened, 2, 1));
+    assert!(!store.reopen_error(row.id).unwrap() && store.close_error(row.id).unwrap());
+    assert!(store.reopen_error(row.id).unwrap());
+    assert_eq!(store.open_errors().unwrap()[0].reopened, 1);
     assert_eq!(store.open_errors().unwrap().len(), 1);
     assert_eq!(matches(&store, "mismatched"), 1);
 }
@@ -313,4 +316,76 @@ fn a_memory_from_the_first_version_keeps_its_data() {
     let store = Store::open_at(&db, dir.path()).unwrap();
     assert_eq!(store.notes(None).unwrap()[0].text, "Keep it");
     assert!(describe(&store, "project", "A shop", "you"));
+}
+
+/// 40 chats and 300 MB of outputs, left by an app without the indexes.
+#[test]
+fn words_come_back_whole_and_at_once_from_a_large_old_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("memory.db");
+    let store = Store::open_at(&db, dir.path()).unwrap();
+    store.conn.execute_batch("DROP INDEX events_words; DROP INDEX events_asked; DROP INDEX events_long; DROP INDEX events_steps; DROP INDEX notes_same").unwrap();
+    let long = format!("  Prices are in cents.\n\n{}\tNever round. é😀\n", "all of it, ".repeat(20_000));
+    store
+        .atomic(|| {
+            let mut add = store.conn.prepare(
+                "INSERT INTO events (session, agent, ts, kind, title, body) VALUES (?1, 'claude', ?2, ?3, 't', ?4)",
+            )?;
+            for chat in 0..40_i64 {
+                for turn in 0..50_i64 {
+                    let (session, ts) = (format!("s{chat}"), chat * 1_000 + turn);
+                    let text = if turn == 0 { long.clone() } else { format!("rule {turn}") };
+                    add.execute((&session, ts, "prompt", text))?;
+                    for _ in 0..3 {
+                        add.execute((&session, ts, "tool", "x".repeat(50_000)))?;
+                    }
+                    add.execute((&session, ts, "reply", format!("done {turn}")))?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    let store = Store::open_at(&db, dir.path()).unwrap();
+    let plan: String = store
+        .conn
+        .query_row(
+            "EXPLAIN QUERY PLAN SELECT id FROM events WHERE kind != 'tool' AND kind = 'prompt' AND id < 9 ORDER BY id DESC",
+            [],
+            |row| row.get(3),
+        )
+        .unwrap();
+    assert!(plan.contains("events_asked"), "{plan}");
+    for asked in ["SELECT min(ts), max(ts) FROM events WHERE session = 's1'", "SELECT body FROM events WHERE session = 's1' AND kind = 'tool' AND tool = 'Todos' ORDER BY ts DESC, id DESC LIMIT 1"] {
+        let plan: String = store.conn.query_row(&format!("EXPLAIN QUERY PLAN {asked}"), [], |row| row.get(3)).unwrap();
+        assert!(plan.contains("events_steps") && !plan.contains("SCAN"), "{plan}");
+    }
+    let start = std::time::Instant::now();
+    let talks = store.talks(3).unwrap();
+    let words = store.words(&talks[0].session).unwrap();
+    let took = start.elapsed();
+    assert_eq!((talks.len(), talks[0].session.as_str(), talks[0].words), (3, "s39", 100));
+    assert_eq!((words.len(), &words[0].text, words[0].by_person), (100, &long, true));
+    assert_eq!((words[99].text.as_str(), words[99].by_person), ("done 49", false));
+    println!("read in {took:?}");
+    assert!(took.as_millis() < 100, "{took:?}");
+}
+
+#[test]
+fn many_notes_are_saved_in_seconds() {
+    let (_dir, store) = open();
+    let start = std::time::Instant::now();
+    store
+        .atomic(|| {
+            for at in 0..20_000 {
+                let text = format!("Decision number {at} about prices, taxes and how the cart rounds them");
+                let note = NewNote { kind: "decision".into(), text, author: "a".into(), ..NewNote::default() };
+                store.put_note(None, &note, at)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    println!("20,000 notes in {:?}", start.elapsed());
+    assert_eq!(store.notes(None).unwrap().len(), 20_000);
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }

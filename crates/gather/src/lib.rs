@@ -5,8 +5,10 @@
 
 mod code;
 mod files;
+mod needed;
 mod request;
 
+pub use needed::needed;
 pub use request::{Request, Search};
 
 use anyhow::{Context, Result, bail, ensure};

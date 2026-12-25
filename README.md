@@ -21,6 +21,9 @@ Measured on 54 tickets shared by six subagents, 4 runs each way, with Claude Son
 
 <!-- /result -->
 
+**Open a new chat and carry on.** It starts with what you said before, in your own words, where the work stands and the files it needs.
+In our tests the new chat did the work right 12 times of 12. [Every run, and where it costs more](docs/evaluation.md#a-new-chat-on-a-project-in-progress).
+
 ## Your data is yours
 
 **We keep nobody's data.** You run your own Memorie, on your own computer, and you control it. There is no account, no server and no

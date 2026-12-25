@@ -1,5 +1,5 @@
 {
-  "project": "Web shop API: sells tickets and emails them as PDF",
+  "about": "Web shop API: sells tickets and emails them as PDF",
   "folders": [
     {"path": "src/orders", "purpose": "Order lifecycle, from cart to refund"}
   ],

@@ -170,6 +170,28 @@ fn unknown_results_stay_unknown() {
 }
 
 #[test]
+fn a_filter_hides_a_result_only_when_its_summary_is_not_whole() {
+    let p = project(&[]);
+    let ok = |cmd: &str, out: &str| p.run(cmd, out, Some(true)).ok;
+    let node = "npm test 2>&1 | grep -E '^# (tests|pass|fail)'; git status --short";
+    assert_eq!(ok(node, "# tests 9\n# pass 9\n# fail 0\n M src/a.js\n"), Some(true));
+    assert_eq!(ok(node, "# tests 9\n# pass 8\n# fail 1\n"), Some(false));
+    // Two packages, and the filter keeps only the good news of one.
+    assert_eq!(ok("npm test | grep -E '^# tests|fail 0'", "# tests 9\n# fail 0\n# tests 4\n"), None);
+    assert_eq!(ok("npm test | grep -E '^# (pass|fail)|not ok'", "# pass 14\n# fail 0\n"), Some(true));
+    assert_eq!(ok("npm test | grep -E '^# pass|fail 0'", "# pass 9\n# fail 0\n# pass 3\n"), None);
+    let python = "python3 run_tests.py 2>&1 | grep -E '^(Ran|OK)'";
+    assert_eq!(ok(python, "Ran 201 tests in 0.049s\nOK\n"), Some(true));
+    assert_eq!(ok(python, "Ran 201 tests in 0.049s\n"), None);
+    assert_eq!(ok("pytest | grep passed", "9 passed, 1 warning in 0.12s\n"), Some(true));
+    assert_ne!(ok("pytest | grep passed", "9 passed, 1 error in 0.12s\n"), Some(true));
+    // The line of a crate that failed would not be there.
+    assert_eq!(ok("cargo test | grep ok", "test result: ok. 3 passed; 0 failed; 0 ignored\n"), None);
+    // Good for the tests says nothing of the build.
+    assert_eq!(ok("npm test | grep '^#'; npm run build | grep done", "# tests 9\n# fail 0\n"), None);
+}
+
+#[test]
 fn notes_an_attempt_that_did_not_work() {
     let p = project(&["src/main.rs", "src/lib.rs"]);
     p.edit("src/lib.rs");

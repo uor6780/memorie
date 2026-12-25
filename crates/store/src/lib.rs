@@ -11,7 +11,7 @@ mod types;
 
 pub use export::export;
 pub use map::RELATION_KINDS;
-pub use paths::{data_dir, db_path, find_root, holds_secrets, is_off_limits, is_temporary, private_dir, project_id};
+pub use paths::{data_dir, db_path, find_root, holds_secrets, is_off_limits, is_plain_path, is_temporary, private_dir, project_id};
 pub use place::has_memory;
 pub use types::*;
 
@@ -20,6 +20,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -27,8 +28,6 @@ const SCHEMA_VERSION: i64 = 3;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
 /// Room for the full output of tools in one memory. Past it, the oldest long ones are emptied.
 const TOOL_BYTES: i64 = 256 << 20;
-/// Shorter outputs are always kept.
-const LONG_OUTPUT: i64 = 2_000;
 /// How many events pass between two looks at that room.
 const TRIM_EVERY: i64 = 64;
 /// Outputs emptied in one look, so the hook that does it stays quick. More than can arrive between two looks.
@@ -36,6 +35,20 @@ const TRIM_BATCH: i64 = 128;
 /// Who already waited this long has something to save, not to look up, so it goes on waiting up to `LAST_WAIT`.
 const PATIENT: Duration = Duration::from_secs(1);
 const LAST_WAIT: Duration = Duration::from_secs(4);
+/// Added to memories of any version, because older apps work with them too. The first two find what was said, in a
+/// chat or in all, without reading the outputs of tools around it; the third measures long outputs without
+/// reading them; the last finds a note that is saved again.
+const INDEXES: [(&str, &str); 5] = [
+    ("events_words", "events (session, ts) WHERE kind != 'tool'"),
+    ("events_asked", "events (kind) WHERE kind != 'tool'"),
+    (
+        "events_long",
+        "events (id, octet_length(body)) WHERE kind = 'tool' AND tool IS NOT 'SessionNote' AND octet_length(body) > 2000",
+    ),
+    // What one chat did last, and between which moments, without reading its outputs.
+    ("events_steps", "events (session, kind, tool, ts)"),
+    ("notes_same", "notes (kind, substr(text, 1, 80))"),
+];
 const MOMENT: &str = "memorie:moment:";
 const ERROR_COLUMNS: &str =
     "id, fingerprint, message, path, line, command, first_ts, last_ts, seen, status, reopened";
@@ -57,6 +70,8 @@ const EVENT_COLUMNS: &str = "id, session, agent, ts, kind, tool, path, title, bo
 pub struct Store {
     pub conn: Connection,
     pub root: PathBuf,
+    /// Which folder was at `root` when this was opened.
+    folder: Option<String>,
 }
 
 /// Unix time in milliseconds.
@@ -75,14 +90,18 @@ impl Store {
         paths::make_private(&data.join("projects"))?;
         paths::make_private(&db)?;
         let real = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let is_settled = !db.exists() || place::make_way(&data, &db, &real)?;
         if !db.exists() {
             place::follow(&data, &db, &real)?;
         }
-        let store = match Self::open_at(&db, root) {
+        let mut store = match Self::open_at(&db, root) {
             Err(error) if is_damaged(&error) => place::start_again(&db, root)?,
             store => store?,
         };
-        place::remember(&db, &real);
+        if is_settled {
+            place::remember(&db, &real);
+        }
+        store.folder = place::mark(&real);
         Ok(store)
     }
 
@@ -91,12 +110,16 @@ impl Store {
             paths::create_private_dir(dir)?;
         }
         // Created here so that it is private from the start; SQLite's side files copy its mode.
+        // Closing it would drop the locks that another thread of this process already has on it.
+        static CREATE: Mutex<()> = Mutex::new(());
+        let alone = CREATE.lock();
         if !db.exists() {
             paths::private_file(
                 fs::OpenOptions::new().create(true).truncate(false).write(true),
                 db,
             )?;
         }
+        drop(alone);
         let conn = Connection::open(db).with_context(|| format!("cannot open {}", db.display()))?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         // The last one gives back the room of a log that grew while something was reading.
@@ -107,6 +130,7 @@ impl Store {
         let store = Self {
             conn,
             root: fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
+            folder: None,
         };
         store.migrate().map_err(|error| {
             let place = if is_damaged(&error) {
@@ -116,7 +140,24 @@ impl Store {
             };
             error.context(place)
         })?;
+        // Without them everything works, only slower, so a busy memory gets them another time.
+        let _ = store.add_indexes();
         Ok(store)
+    }
+
+    fn add_indexes(&self) -> Result<()> {
+        let names = INDEXES.map(|(name, _)| format!("'{name}'")).join(", ");
+        let there: i64 =
+            self.conn.query_row(&format!("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'index' AND name IN ({names})"), [], |row| row.get(0))?;
+        if there == INDEXES.len() as i64 {
+            return Ok(());
+        }
+        self.atomic(|| {
+            for (name, columns) in INDEXES {
+                self.conn.execute_batch(&format!("CREATE INDEX IF NOT EXISTS {name} ON {columns}"))?;
+            }
+            Ok(())
+        })
     }
 
     fn version(&self) -> Result<i64> {
@@ -188,9 +229,16 @@ impl Store {
         run().map_err(explain)
     }
 
+    /// Whether another folder is at the project's path since this was opened. It may be another project, so
+    /// nothing more is saved here: open the memory again.
+    pub fn is_replaced(&self) -> bool {
+        self.folder.is_some() && place::mark(&self.root).is_some_and(|now| Some(now) != self.folder)
+    }
+
     /// SQLite looks for the lock ever more rarely while it waits, so with many processes writing the unlucky
     /// ones gave up and lost what they had to save. Those look often until they get it.
     fn begin(&self) -> Result<rusqlite::Transaction<'_>> {
+        ensure!(!self.is_replaced(), "another folder is now at {}; nothing was saved, try again", self.root.display());
         let start = || {
             rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
         };
@@ -218,7 +266,12 @@ impl Store {
 
     /// `path` relative to the root with '/', or `None` when it is outside the project. Links are
     /// followed, so one that leads out of the project does not count as part of it.
+    /// A name that is not one plain line does not count either.
     pub fn rel_path(&self, path: &Path) -> Option<String> {
+        self.inside(path).filter(|path| is_plain_path(path))
+    }
+
+    fn inside(&self, path: &Path) -> Option<String> {
         let written = self.written_path(path)?;
         let full = self.root.join(&written);
         let known = full
@@ -283,7 +336,8 @@ impl Store {
             let same: Option<i64> = self
                 .conn
                 .prepare_cached(
-                    "SELECT id FROM notes WHERE status = 'current' AND kind = ?1 AND text = ?2",
+                    "SELECT id FROM notes WHERE kind = ?1 AND substr(text, 1, 80) = substr(?2, 1, 80)
+                       AND text = ?2 AND +status = 'current'",
                 )?
                 .query_row(params![kind, text], |row| row.get(0))
                 .optional()?;
@@ -491,15 +545,15 @@ impl Store {
         })
     }
 
-    /// Empties the oldest long tool outputs, at most `batch`, until the rest fits in `room` bytes. Prompts, replies and
+    /// Empties the oldest long tool outputs (shorter ones, as the index says, are always kept), at most `batch`, until the rest fits in `room` bytes. Prompts, replies and
     /// the list of what was done all stay.
     fn trim_outputs(&self, room: i64, batch: i64) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE events SET body = '[not kept: this output was old and long]' WHERE id IN
-               (SELECT id FROM (SELECT id, SUM(octet_length(body)) OVER (ORDER BY id DESC) AS used
-                                FROM events WHERE kind = 'tool' AND octet_length(body) > ?1)
-                WHERE used > ?2 ORDER BY id LIMIT ?3)",
-            [LONG_OUTPUT, room, batch],
+               (SELECT id FROM (SELECT id, SUM(octet_length(body)) OVER (ORDER BY id DESC) AS used FROM events
+                                WHERE kind = 'tool' AND tool IS NOT 'SessionNote' AND octet_length(body) > 2000)
+                WHERE used > ?1 ORDER BY id LIMIT ?2)",
+            [room, batch],
         )?)
     }
 
@@ -513,13 +567,44 @@ impl Store {
             .pop())
     }
 
+    /// Everything said in a chat, oldest first.
+    pub fn words(&self, session: &str) -> Result<Vec<Words>> {
+        self.rows(
+            "SELECT id, session, agent, ts, kind = 'prompt', body FROM events
+             WHERE session = ?1 AND kind != 'tool' ORDER BY ts, id",
+            [session],
+            |row| {
+                Ok(Words {
+                    event: row.get(0)?,
+                    session: row.get(1)?,
+                    agent: row.get(2)?,
+                    ts: row.get(3)?,
+                    by_person: row.get(4)?,
+                    text: row.get(5)?,
+                })
+            },
+        )
+    }
+
+    /// The chats where something was said, the latest first.
+    pub fn talks(&self, limit: usize) -> Result<Vec<Talk>> {
+        self.rows(
+            "SELECT session, MAX(ts), COUNT(*) FROM events WHERE kind != 'tool'
+             GROUP BY session ORDER BY 2 DESC LIMIT ?1",
+            [limit as i64],
+            |row| Ok(Talk { session: row.get(0)?, last_ts: row.get(1)?, words: row.get(2)? }),
+        )
+    }
+
     /// The last `limit` events of a session, or of the whole project, newest first. Leaves out the edits of
     /// files that have left since.
     pub fn recent_events(&self, session: Option<&str>, limit: usize) -> Result<Vec<Event>> {
+        // A chat with few events must not make this read those of all the others.
+        let of_chat = if session.is_some() { "session = ?1" } else { "?1 IS NULL" };
         self.rows(
             &format!(
                 "SELECT {EVENT_COLUMNS} FROM events
-                 WHERE (?1 IS NULL OR session = ?1) AND NOT EXISTS
+                 WHERE {of_chat} AND NOT EXISTS
                    (SELECT 1 FROM gone WHERE gone.path = events.path AND gone.ts >= events.ts)
                  ORDER BY id DESC LIMIT ?2"
             ),
@@ -659,6 +744,14 @@ impl Store {
             self.index_error(id)?;
             Ok(Some(id))
         })
+    }
+
+    /// Undoes a close made by hand. The failure did not come back, so it does not count as such.
+    pub fn reopen_error(&self, id: i64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE errors SET status = 'open' WHERE id = ?1 AND status = 'closed'",
+            [id],
+        )? > 0)
     }
 
     /// Whether an error still says something about the project.
@@ -933,15 +1026,20 @@ fn is_damaged(error: &anyhow::Error) -> bool {
     matches!(code(error), Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt))
 }
 
+/// The last one is many processes opening the memory in the same moment.
+fn is_wait(code: ErrorCode) -> bool {
+    matches!(code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked | ErrorCode::FileLockingProtocolFailed)
+}
+
 fn is_busy(error: &rusqlite::Error) -> bool {
-    matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
+    error.sqlite_error_code().is_some_and(is_wait)
 }
 
 /// Says in plain words what the person can solve.
 fn explain(error: anyhow::Error) -> anyhow::Error {
     match code(&error) {
         Some(ErrorCode::DiskFull) => error.context("the disk is full, so the memory was not saved"),
-        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
+        Some(code) if is_wait(code) => {
             error.context("another process is using this memory; try again in a moment")
         }
         Some(ErrorCode::ReadOnly) => error.context("the memory cannot be written; check the permissions of its folder"),

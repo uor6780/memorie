@@ -35,6 +35,8 @@ const MAX_WORKERS: usize = 8;
 const MAX_RELINKED: usize = 32;
 /// A sync with less time than this leaves that check for the next one.
 const RELINK_BUDGET: Duration = Duration::from_secs(2);
+/// The coarsest file times in use: some disks only keep them every two seconds.
+const CLOCK_TICK_MS: u64 = 2000;
 /// Where the memory keeps that the check is pending.
 const RELINK_KEY: (&str, &str) = ("memorie-index", "relink");
 /// The rules that found the links in the memory. Change the number when `links` finds others: files that
@@ -95,6 +97,17 @@ struct Found {
     path: String,
     size: i64,
     mtime: i64,
+    /// When the file was listed, always before its text is read.
+    listed: i64,
+}
+
+impl Found {
+    /// The time to store. Two versions of the same size written within one tick of the clock look
+    /// alike, so a file read this soon after its last change may still be the older one. It gets a time
+    /// that does not match, and the next scan reads it again.
+    fn mtime_to_store(&self) -> i64 {
+        self.mtime - i64::from(self.listed.abs_diff(self.mtime) < CLOCK_TICK_MS)
+    }
 }
 
 enum Content {
@@ -211,7 +224,7 @@ fn sync_until(
                 continue;
             }
             report.removed += 1;
-            if is_missing(&store.root.join(path)) {
+            if store::is_plain_path(path) && is_missing(&store.root.join(path)) {
                 report.removed_paths.push(path.clone());
             }
         }
@@ -350,7 +363,7 @@ pub fn may_matter(root: &Path, path: &Path) -> bool {
     if path.strip_prefix(root).is_ok_and(|path| path == Path::new(".git/index")) {
         return select::tracks_others(root);
     }
-    path.strip_prefix(root).is_ok_and(|path| select::may_matter(root, path))
+    path.strip_prefix(root).is_ok_and(|path| store::is_plain_path(&path.to_string_lossy()) && select::may_matter(root, path))
 }
 
 /// Re-indexes one file. Accepts absolute paths and paths relative to the root.
@@ -411,11 +424,12 @@ fn describe(store: &Store, entry: &ignore::DirEntry) -> Option<Found> {
     if metadata.len() > select::MAX_FILE_BYTES {
         return None;
     }
-    let relative = entry.path().strip_prefix(&store.root).ok()?.to_str()?;
+    let relative = entry.path().strip_prefix(&store.root).ok()?.to_str().filter(|path| store::is_plain_path(path))?;
     Some(Found {
         path: if cfg!(windows) { relative.replace('\\', "/") } else { relative.to_owned() },
         size: metadata.len() as i64,
         mtime: modified_ms(&metadata)?,
+        listed: store::now(),
     })
 }
 
@@ -475,7 +489,7 @@ fn read(absolute: &Path, found: &Found, before: Option<&str>, paths: &Paths) -> 
             path: found.path.clone(),
             hash,
             size: found.size,
-            mtime: found.mtime,
+            mtime: found.mtime_to_store(),
             tokens: original.chars().count().div_ceil(4) as i64,
             summary: text::summary(&found.path, &redacted),
             ..FileRow::default()
@@ -491,8 +505,11 @@ fn save(store: &Store, found: &Found, content: &Content, names: &Names) -> Resul
             // Another process may have saved a different version since the list was read.
             store
                 .conn
-                .prepare_cached("UPDATE files SET size = ?2, mtime = ?3 WHERE path = ?1 AND hash = ?4")?
-                .execute(params![found.path, found.size, found.mtime, hash])?;
+                .prepare_cached(
+                    "UPDATE files SET size = ?2, mtime = ?3
+                     WHERE path = ?1 AND hash = ?4 AND (size <> ?2 OR mtime <> ?3)",
+                )?
+                .execute(params![found.path, found.size, found.mtime_to_store(), hash])?;
             return Ok(Saved::Same);
         }
         Content::Unusable => {

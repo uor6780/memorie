@@ -507,6 +507,10 @@ impl Watch {
         }
         let there: Vec<_> = self.projects.iter().map(|project| project.root.is_dir()).collect();
         changed |= there != self.there;
+        // Another folder at the same path may be another project, with another memory.
+        let open = self.stores.len();
+        self.stores.retain(|_, (store, _)| !store.is_replaced());
+        changed |= self.stores.len() != open;
         // Another process may only keep a memory busy for a while.
         if changed || self.tried.is_some_and(|tried| tried.elapsed() >= RETRY) {
             self.there = there;

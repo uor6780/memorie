@@ -30,7 +30,7 @@ fn includes(pass: &[String], failed: &[String], folder: &Path) -> Option<bool> {
                 || !failed.workspace
                     && pass.packages.is_empty() == failed.packages.is_empty()
                     && failed.packages.is_subset(&pass.packages);
-            Some(!pass.is_partial && pass.setup == failed.setup && has_packages)
+            Some(pass.reaches(&failed) && pass.setup == failed.setup && has_packages)
         }
         "pytest" => {
             let (pass, failed) = (pytest(pass_args)?, pytest(failed_args)?);
@@ -81,6 +81,11 @@ fn by_name(args: &[String]) -> bool {
 
 #[derive(Default)]
 struct Cargo {
+    verb: String,
+    /// For the verbs that only compile: `--all-targets`, `--tests` and the like. Without any, the library and programs.
+    targets: BTreeSet<String>,
+    /// What clippy is told about its lints.
+    lints: Vec<String>,
     workspace: bool,
     packages: BTreeSet<String>,
     /// Features, profile and the like: with others, other code is tested.
@@ -89,9 +94,22 @@ struct Cargo {
 }
 
 impl Cargo {
+    /// Whether it compiles, checks or runs everything that `failed` does. A lint that one run forbids may be a plain
+    /// warning in another, so those have to be the same.
+    fn reaches(&self, failed: &Self) -> bool {
+        if self.verb == "test" || failed.verb == "test" {
+            return self.verb == failed.verb && !self.is_partial;
+        }
+        let has_targets = self.targets == failed.targets || self.targets.contains("--all-targets");
+        // Clippy checks first, and then adds its lints. A build also has to link.
+        let has_verb = self.verb == failed.verb && self.lints == failed.lints || failed.verb == "check" && self.verb != "check";
+        !self.is_partial && has_targets && has_verb
+    }
+
     fn read(args: &[String]) -> Option<Self> {
         let mut found = Self::default();
         let mut is_test = false;
+        let mut is_compile = false;
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             let (option, value) = match arg.split_once('=') {
@@ -100,7 +118,18 @@ impl Cargo {
             };
             let mut value = || value.clone().or_else(|| args.next().cloned());
             match option {
-                "test" | "t" if !is_test => is_test = true,
+                "test" | "t" if found.verb.is_empty() => (is_test, found.verb) = (true, "test".into()),
+                "check" | "c" | "build" | "b" | "clippy" if found.verb.is_empty() => {
+                    is_compile = true;
+                    found.verb = match option { "c" => "check", "b" => "build", verb => verb }.into();
+                }
+                "--no-run" if is_test => found.is_partial = true,
+                "--all-targets" | "--lib" | "--bins" | "--tests" | "--examples" | "--benches" if is_compile => {
+                    found.targets.insert(option.into());
+                }
+                "--test" | "--bin" | "--example" | "--bench" if is_compile => {
+                    found.targets.insert(format!("{option}={}", value()?));
+                }
                 "--no-fail-fast" | "--locked" | "--offline" | "--frozen" => {}
                 "-j" | "--jobs" | "--target-dir" | "--message-format" => _ = value()?,
                 "--workspace" | "--all" => found.workspace = true,
@@ -115,11 +144,15 @@ impl Cargo {
                 "--features" | "-F" | "--profile" | "--target" | "--config" => {
                     found.setup.insert(format!("{option}={}", value()?));
                 }
-                _ if option.starts_with('+') && !is_test => _ = found.setup.insert(option.into()),
+                _ if option.starts_with('+') && found.verb.is_empty() => _ = found.setup.insert(option.into()),
                 "--" => break,
                 _ if option.starts_with('-') || !is_test => return None,
                 _ => found.is_partial = true,
             }
+        }
+        if is_compile {
+            found.lints = args.cloned().collect();
+            return Some(found);
         }
         // What is left goes to the test program.
         while let Some(arg) = args.next() {

@@ -111,6 +111,26 @@ pub struct NewEvent {
     pub body: String,
 }
 
+/// What the person asked or the agent answered, whole and as it was said, with secrets removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Words {
+    pub event: i64,
+    pub session: String,
+    pub agent: String,
+    pub ts: i64,
+    /// False for the last reply of a turn.
+    pub by_person: bool,
+    pub text: String,
+}
+
+/// A chat in which something was said.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Talk {
+    pub session: String,
+    pub last_ts: i64,
+    pub words: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Session {
     pub id: String,

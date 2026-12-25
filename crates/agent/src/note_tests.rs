@@ -46,7 +46,6 @@ fn without_a_note_a_compaction_is_as_it_was() {
     let input = json!({"session_id": "s1", "trigger": "auto", "custom_instructions": null});
     assert_eq!(before_compaction(&store, &input).unwrap(), "");
     assert_eq!(after_compaction(&store, &input).unwrap(), SEARCH);
-    assert_eq!(after_clear(&store, &input).unwrap(), None);
     save(&store, "s1", "claude", "Goal: x").unwrap();
     save(&store, "s1", "claude", "Goal:").unwrap();
     assert_eq!(before_compaction(&store, &input).unwrap(), "");
@@ -68,18 +67,6 @@ fn a_note_goes_through_a_compaction_whole() {
     assert!(after.contains("Rule 1: first line is `# <a>`") && after.ends_with(SEARCH) && !after.contains("Other"), "{after}");
     let agent = json!({"session_id": "s1", "agent_id": "a1"});
     assert_eq!(before_compaction(&store, &agent).unwrap(), "");
-}
-
-#[test]
-fn a_clean_chat_is_offered_the_last_recent_note() {
-    let (_dir, store) = project();
-    save(&store, "s1", "claude", "Goal: x").unwrap();
-    let input = json!({"session_id": "s2", "source": "clear"});
-    let line = after_clear(&store, &input).unwrap().unwrap();
-    assert!(line.contains("event:1") && !line.contains('\n'), "{line}");
-    assert_eq!(after_clear(&store, &json!({"session_id": "s1"})).unwrap(), None);
-    store.conn.execute("UPDATE events SET ts = ts - ?1", [RECENT_MS + 1]).unwrap();
-    assert_eq!(after_clear(&store, &input).unwrap(), None);
 }
 
 #[test]

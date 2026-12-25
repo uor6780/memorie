@@ -78,6 +78,13 @@ patterns! {
         r"|Found 0 errors|OK(?: \(.*\))?$|BUILD SUCCESS|\*\* (?:BUILD|TEST) SUCCEEDED|All matched files use Prettier)"
     );
     CARGO_FINISHED = r"(?m)^\s*Finished .*(?:target|profile)";
+    NODE_TESTS = r"(?m)^(?:#|ℹ) tests \d+$";
+    NODE_PASSED = r"(?m)^(?:#|ℹ) pass \d+$";
+    NODE_NONE_FAILED = r"(?m)^(?:#|ℹ) fail 0$";
+    UNITTEST_RAN = r"(?m)^Ran \d+ tests? in ";
+    UNITTEST_OK = r"(?m)^OK(?: \(.*\))?$";
+    // Its one line has every kind of result.
+    PYTEST_PASSED = r"(?m)^(?:=+ )?\d+ passed(?:, \d+ (?:skipped|deselected|xfailed|xpassed|warnings?))* in [\d.]+s";
 }
 
 /// Reads the result from the output; `None` when the output does not prove it.
@@ -89,6 +96,15 @@ pub(crate) fn verdict(out: &str, compile_only: bool) -> Option<bool> {
     } else {
         None
     }
+}
+
+/// Whether the success shown in `out` holds even if a filter took lines out: every run of the tests that shows how
+/// many there were also shows that none failed. A tool whose failures stand on a line of their own cannot tell.
+pub(crate) fn is_whole(out: &str) -> bool {
+    let count = |line: &Regex| line.find_iter(out).count();
+    let node = count(&NODE_TESTS).max(count(&NODE_PASSED));
+    let unittest = count(&UNITTEST_RAN);
+    (node > 0 || unittest > 0 || PYTEST_PASSED.is_match(out)) && count(&NODE_NONE_FAILED) == node && count(&UNITTEST_OK) == unittest
 }
 
 pub(crate) fn parse(out: &str) -> Vec<Found> {

@@ -107,6 +107,14 @@ pub fn visible(text: &str) -> String {
         .collect()
 }
 
+/// Everything that a reader may take for the end of a line.
+pub const BREAKS: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+
+/// The same text with every line after the first moved in, so that no value starts a line of its own in a list.
+pub fn indented(text: &str) -> String {
+    text.replace("\r\n", "\n").split(BREAKS).collect::<Vec<_>>().join("\n    ")
+}
+
 /// Replaces credentials with a marker and leaves everything else as it was.
 ///
 /// Building a pattern costs more than searching most texts, and every hook is a new process, so

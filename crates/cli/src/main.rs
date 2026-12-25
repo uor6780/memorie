@@ -2,6 +2,7 @@ mod args;
 
 use anyhow::{Context, Result, bail};
 use args::Args;
+use digest::indented;
 use std::{
     env,
     ffi::OsString,
@@ -39,6 +40,8 @@ Usage: memorie <command>
   status                       Show what is connected and what is stored
   map [folder|file|flow]       Explain the project to an agent, or one part of it in depth
       --max <characters>
+  carry [request]              Print what a new chat needs to carry on: what you said in earlier chats, word for
+                               word, and where the work stands. With a request, also what it needs
   learn [--author <name>]      Save what an agent learned: a JSON batch on standard input
   guide [topic]                Print a guide for agents: start, read-map, build-map, learn, cli or files
   search <words> [--limit n]   Search files, notes, chats and errors
@@ -52,6 +55,7 @@ Usage: memorie <command>
       --keyword <word>  --file <path>                 (both can be repeated)
   notes [--all]                List current notes, or all of them
   errors [--all]               List open errors, or all of them
+      --close <id>  --reopen <id>   Mark one as solved, or undo that (both can be repeated)
   show <id>                    Print an event's original text, or note:<id> or error:<id>
   usage [--help]               Show what your chats with Claude Code really spend, in tokens
   prefix [--help]              Show what every chat loads before it starts, and what can be turned off
@@ -100,7 +104,8 @@ fn main() -> ExitCode {
     let mut words = env::args_os().skip(1);
     let command = words.next().unwrap_or_default();
     if command == "hook" {
-        hook(words.next().map(|name| name.to_string_lossy().into_owned()));
+        let words: Vec<String> = words.map(|word| word.to_string_lossy().into_owned()).collect();
+        hook(&words);
         return ExitCode::SUCCESS;
     }
     let words = iter::once(command).chain(words).map(OsString::into_string).collect::<Result<Vec<_>, _>>();
@@ -123,14 +128,19 @@ fn main() -> ExitCode {
 }
 
 /// Always answers with JSON and never fails, so a problem here cannot block the agent.
-fn hook(name: Option<String>) {
+fn hook(words: &[String]) {
     panic::set_hook(Box::new(|_| {}));
     let answer = panic::catch_unwind(|| -> Result<String> {
-        let name = name.context("missing agent")?;
+        let name = words.first().context("missing agent")?;
+        // Several commands can answer the same event, each with its part of a long text.
+        let part = match words.iter().position(|word| word == "--part") {
+            Some(at) => words.get(at + 1).and_then(|part| part.parse().ok()).context("--part needs a number")?,
+            None => 1,
+        };
         let mut input = Vec::new();
         io::stdin().read_to_end(&mut input)?;
         let input = String::from_utf8_lossy(&input);
-        if name == "launch" { Ok(agent::launch().to_owned()) } else { agent::handle(name.parse()?, &input) }
+        if name == "launch" { Ok(agent::launch().to_owned()) } else { agent::handle_part(name.parse()?, &input, part) }
     });
     let answer = answer.unwrap_or_else(|_| Err(anyhow::anyhow!("it stopped in the middle"))).unwrap_or_else(|error| {
         agent::faults::notice("hook", &format!("{error:#}"));
@@ -186,7 +196,7 @@ fn run(command: &str, words: &[String]) -> Result<()> {
     };
     // These read their own options.
     let answer = match command {
-        "usage" => Some(meter::command(&words)?),
+        "usage" => Some(usage(&args::split(words.clone()))?),
         "prefix" => Some(prefix::command(&words)?),
         _ => None,
     };
@@ -322,6 +332,22 @@ fn run(command: &str, words: &[String]) -> Result<()> {
             };
             writeln!(out, "{}", mcp::reference(&text))?;
         }
+        "carry" => {
+            let request = args.text()?;
+            let store = read()?;
+            let request = Some(request.as_str()).filter(|request| !request.is_empty());
+            let mut texts = vec![agent::carry::text(&store, None, None)?];
+            if request.is_some() {
+                texts.push(agent::carry::text(&store, None, request)?);
+            }
+            let files = request.map(|request| agent::carry::files(&store, request)).transpose()?.unwrap_or_default();
+            let texts: Vec<_> = texts.into_iter().flatten().chain(files).collect();
+            if texts.is_empty() {
+                writeln!(out, "Nothing to carry on: no earlier chat of this project is in the memory.")?;
+            } else {
+                writeln!(out, "{}", texts.join("\n\n"))?;
+            }
+        }
         "learn" => {
             let author = mcp::client_id(&args.option("--author")?.unwrap_or_default());
             args.finish()?;
@@ -405,9 +431,9 @@ fn run(command: &str, words: &[String]) -> Result<()> {
                 writeln!(out, "{}. Save one with: memorie note <text>", if all { "No notes" } else { "No current notes" })?;
             }
             for note in notes {
-                writeln!(out, "{}  {}  {}  {}", note.id, note.kind, note.status, note.text)?;
+                writeln!(out, "{}  {}  {}  {}", note.id, note.kind, note.status, indented(&note.text))?;
                 if let Some(why) = note.why {
-                    writeln!(out, "    why: {why}")?;
+                    writeln!(out, "    why: {}", indented(&why).replace('\n', "\n  "))?;
                 }
                 for file in note.files {
                     writeln!(out, "    {}", file.path)?;
@@ -416,23 +442,32 @@ fn run(command: &str, words: &[String]) -> Result<()> {
         }
         "errors" => {
             let all = args.flag("--all");
+            let (close, reopen) = (args.options("--close")?, args.options("--reopen")?);
             args.finish()?;
+            if !close.is_empty() || !reopen.is_empty() {
+                anyhow::ensure!(!all, "use --all alone, to list every error");
+                return mark_errors(&mut out, &read()?, &close, &reopen);
+            }
             let errors = read()?.errors((!all).then_some("open"))?;
             if errors.is_empty() {
                 writeln!(out, "{}", if all { "No errors" } else { "No open errors" })?;
             }
+            let has_open = errors.iter().any(|error| error.status == "open");
             for error in errors {
                 writeln!(
                     out,
                     "{}  {}  seen {}  {}",
-                    error.id, error.status, error.seen, error.message
+                    error.id, error.status, error.seen, indented(&error.message)
                 )?;
                 let place = match (error.path, error.line) {
                     (Some(path), Some(line)) => format!("{path}:{line}  "),
                     (Some(path), None) => format!("{path}  "),
                     _ => String::new(),
                 };
-                writeln!(out, "    {place}{}", error.command)?;
+                writeln!(out, "    {place}{}", indented(&error.command).replace('\n', "\n  "))?;
+            }
+            if has_open {
+                writeln!(out, "An error closes when its command passes. To close one by hand: memorie errors --close <id>")?;
             }
         }
         "show" => {
@@ -758,6 +793,52 @@ fn open(out: &mut impl Write, start: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Closes and reopens errors by hand. Nothing changes when one of the ids is wrong.
+fn mark_errors(out: &mut impl Write, store: &Store, close: &[String], reopen: &[String]) -> Result<()> {
+    let known = store.errors(None)?;
+    let find = |id: &String| -> Result<&store::ErrorRow> {
+        let id: i64 = number(id.strip_prefix("error:").unwrap_or(id), "an error's id is a number; see memorie errors --all")?;
+        known.iter().find(|error| error.id == id).with_context(|| format!("there is no error {id}; see memorie errors --all"))
+    };
+    let close = close.iter().map(find).collect::<Result<Vec<_>>>()?;
+    let reopen = reopen.iter().map(find).collect::<Result<Vec<_>>>()?;
+    for error in close {
+        let id = error.id;
+        if store.close_error(id)? {
+            writeln!(out, "Closed error {id}: {}", indented(&error.message))?;
+            writeln!(out, "  It opens again if it comes back, or with: memorie errors --reopen {id}")?;
+        } else {
+            writeln!(out, "Error {id} was already closed.")?;
+        }
+    }
+    for error in reopen {
+        let is_changed = store.reopen_error(error.id)?;
+        let done = if is_changed { "is open again" } else { "was already open" };
+        writeln!(out, "Error {} {done}: {}", error.id, indented(&error.message))?;
+    }
+    // Agents that read files see it too.
+    let _ = atlas::publish(store);
+    Ok(())
+}
+
+/// What the meter says, or why there is nothing to measure.
+fn usage(words: &[String]) -> Result<String> {
+    let text = meter::command(words)?;
+    let is_for_people = !words.iter().any(|word| matches!(word.as_str(), "--json" | "--help" | "-h"));
+    let base = env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".claude")));
+    match base.map(|base| base.join("projects")) {
+        Some(records) if is_for_people && !records.is_dir() => Ok(format!(
+            "Nothing to measure yet: Claude Code has no records on this computer.\n\
+             They appear in {} after the first chat. Other agents are not measured.",
+            records.display()
+        )),
+        _ => Ok(text),
+    }
+}
+
 fn state(root: &Path, client: &agent::Client) -> &'static str {
     if agent::installed(client.id) {
         "ready in every project"
@@ -807,12 +888,12 @@ fn show(store: &Store, id: &str) -> Result<String> {
     let text = match kind {
         "event" => store.event(number)?.map(|event| event.body),
         "note" => store.note(number)?.map(|note| match note.why {
-            Some(why) => format!("{}\nWhy: {why}", note.text),
-            None => note.text,
+            Some(why) => format!("{}\nWhy: {}", indented(&note.text), indented(&why)),
+            None => indented(&note.text),
         }),
         "error" => store.errors(None)?.into_iter().find(|error| error.id == number).map(|error| {
             let place = error.path.map(|path| format!("\nFile: {path}")).unwrap_or_default();
-            format!("{}{place}\nCommand: {}\nStatus: {}", error.message, error.command, error.status)
+            format!("{}{place}\nCommand: {}\nStatus: {}", indented(&error.message), indented(&error.command), error.status)
         }),
         _ => bail!("unknown kind of id '{kind}'; use event, note or error"),
     };

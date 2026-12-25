@@ -7,6 +7,7 @@ mod terms;
 
 pub use pack::{file_context, reminders};
 pub use similar::{original, similar};
+pub use terms::vocabulary;
 
 use anyhow::Result;
 use serde::Serialize;

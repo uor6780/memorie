@@ -27,6 +27,9 @@ pub fn locate(root: &Path, named: &str) -> Result<String, String> {
         .strip_prefix(root)
         .map_err(|_| "outside the project, refused".to_owned())?;
     let path = slashed(inside);
+    if !store::is_plain_path(&path) {
+        return Err("its name is not one plain line, refused".into());
+    }
     if is_secret(&path) || is_secret(named) {
         return Err("may hold secrets, refused".into());
     }
@@ -48,6 +51,12 @@ pub fn locate(root: &Path, named: &str) -> Result<String, String> {
     Ok(path)
 }
 
+/// Whether a file the memory already has may be given. It was chosen by the ignore files when it was read, so
+/// only what may have changed since is looked at.
+pub fn is_open(root: &Path, path: &str) -> bool {
+    !is_secret(path) && fs::canonicalize(root.join(path)).is_ok_and(|real| real.starts_with(root) && real.is_file())
+}
+
 /// Every file that may be read, sorted by path. Links are not followed.
 pub fn walk(root: &Path) -> impl Iterator<Item = (String, u64)> {
     let base = root.to_owned();
@@ -58,7 +67,7 @@ pub fn walk(root: &Path) -> impl Iterator<Item = (String, u64)> {
         .flatten()
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
         .filter_map(move |entry| {
-            let path = slashed(entry.path().strip_prefix(&base).ok()?);
+            let path = Some(slashed(entry.path().strip_prefix(&base).ok()?)).filter(|path| store::is_plain_path(path))?;
             Some((path, entry.metadata().ok()?.len()))
         })
 }

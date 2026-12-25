@@ -24,12 +24,12 @@ Create one new file per batch, with a name nobody else will use: `.memorie/inbox
 ```
 
 - The file holds only the JSON object: no code fence, comments or trailing commas.
-- Optional keys: `project` (string), `folders`, `files`, `links`, `flows`, `notes`.
+- Optional keys: `about` (what the project does), `folders`, `files`, `links`, `flows`, `notes`, `fixed` (errors you checked are gone, like `error:12`).
 - A flow is `{"name": "Send a receipt", "steps": [{"path": "src/mail.py", "does": "Sends it"}], "why": "..."}`.
 - Paths are relative to the project root and must exist. `purpose` up to 160 characters, `why` up to 200.
 - Link `kind`: `uses`, `tests`, `configures`, `documents`, `stores`, `triggers`, `related`.
 - Note `kind`: `decision`, `finding`, `failed_attempt`, `todo`.
-- A purpose says what the file is for, so an agent knows whether to open it. Leave out files you did not read: the order of steps goes in a flow, not in a purpose. Send `project` only as a sentence saying what it does, never just its name.
+- A purpose says what the file is for, so an agent knows whether to open it. Leave out files you did not read: the order of steps goes in a flow, not in a purpose. `about` is a sentence saying what the project does, never its name or path.
 - Say each fact once: in a purpose, a link or a note, not in all three.
 - To correct something, send it again with the same path, link or flow name.
 

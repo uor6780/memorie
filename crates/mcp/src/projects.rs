@@ -155,6 +155,10 @@ impl Projects {
             self.open.remove(root);
             return Err(is_gone(root));
         }
+        // Another project took this path, and it has a memory of its own.
+        if self.open.get(root).is_some_and(|open| open.store.is_replaced()) {
+            self.open.remove(root);
+        }
         if !self.open.contains_key(root) {
             let store = Store::open(root)?;
             let _ = digest::repair(&store);

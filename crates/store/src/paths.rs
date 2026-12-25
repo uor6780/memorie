@@ -179,3 +179,9 @@ pub fn holds_secrets(path: &str) -> bool {
             || name == "secrets"
             || name.starts_with("id_") && matches!(extension, "" | "txt" | "bak" | "old"))
 }
+
+/// Whether a path is one line of plain text. Any other name could write lines of its own among those an agent
+/// reads, so such a file is left out wherever files enter.
+pub fn is_plain_path(path: &str) -> bool {
+    !path.chars().any(|letter| letter.is_control() || matches!(letter, '\u{2028}' | '\u{2029}'))
+}

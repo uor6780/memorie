@@ -57,20 +57,20 @@ Dependencies point one way: `store`, `digest`, `index`, `search`, `atlas` and `w
 
 | Event | What Memorie does |
 | --- | --- |
-| `SessionStart` | Updates the index for a moment. New chat: at most 600 characters of open errors, failed attempts, decisions and to-dos, or nothing. Compacted chat: one line with the id of its saved state. Resumed chat: nothing |
+| `SessionStart` | Updates the index for a moment. New chat: what the person said in earlier chats and where the work stands, in one text that fits a hook answer; without earlier chats, at most 600 characters of open errors, failed attempts, decisions and to-dos, or nothing. Resumed chat: only what other chats said since it was last used, or nothing. A few facts about the computer, only when true, such as the name Python has here |
 | `PreCompact` (Claude Code) | Saves requests, rules, files, commands and open errors of the chat, and gives instructions for the summary |
-| `SessionStart` after a compaction | Gives back that handoff, at most 7,000 characters, with ids to open the originals |
-| `UserPromptSubmit` | Saves the prompt; on a confident match, gives at most 500 characters of files, notes and errors. Notices the agent sends itself are ignored |
+| `SessionStart` after a compaction | When the chat kept its own note, that note. Otherwise one line with the id of its saved state, which opens whole |
+| `UserPromptSubmit` | Saves the prompt. First prompt of a chat: older words of the person about it, and the files it needs, in parts from further commands. Later prompts: on a confident match, gives at most 500 characters of files, notes and errors. Notices the agent sends itself are ignored |
 | `PreToolUse` | Before an edit, gives what is known about the file |
-| `PostToolUse` | Records edits and command results; condenses long output where the agent allows it; once per request, when the first file changes, suggests saving the user's decisions and what new files are for |
+| `PostToolUse` | Records edits and command results; condenses long output where the agent allows it |
 | `PostToolUseFailure` (Claude Code) | Records the failure and adds known errors |
-| `Stop` | Saves the reply and updates the index. The turn is never given back |
+| `Stop` | Saves the reply, and from the transcript what no hook told, and updates the index. The turn is never given back |
 
 Rules that every change must keep:
 
 - A hook always exits with 0 and prints JSON. On an error or panic it prints `{}`. Release builds must therefore
   unwind on panic, not abort.
-- Automatic lookups have a 45 ms limit; a late one is dropped. The goal for a whole hook is under 50 ms. This is
+- Automatic lookups have a 45 ms limit, and what carries a new chat on has 250 ms; a late one is dropped. The goal for a whole hook is under 50 ms. This is
   not guaranteed: `Stop` may spend up to 150 ms on the index after the reply is finished.
 - Text from memory is labelled as reference data, not instructions, and cannot close its own wrapper.
 - An item is not given automatically twice to the same chat, unless the chat is cleared.
@@ -110,7 +110,7 @@ gives the folders.
 | `files`, `links`, `chunks`, `chunks_fts` | The index of the project |
 | `purposes`, `relations`, `flows` | What agents wrote about the project, with author and date |
 | `gone`, `notices` | What was known about files that left, and the notices of file changes |
-| `sessions`, `events` | Chats, with their prompts, replies and tool results |
+| `sessions`, `events` | Chats, with their prompts and replies, whole, and tool results. `Store::talks` and `Store::words` read what was said without touching the results |
 | `notes`, `note_files` | Notes and the version of each file they refer to |
 | `runs`, `errors`, `edits` | Checks, the errors they showed, and who edited what |
 | `sent`, `gates` | What each chat already received |

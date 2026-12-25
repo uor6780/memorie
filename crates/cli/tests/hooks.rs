@@ -314,10 +314,10 @@ fn a_note_comes_back_and_a_chat_without_one_still_finds_its_work() {
     let inside = json!({"agent_id": "a1", "source": "compact"});
     assert_eq!(world.hook("s1", "SessionStart", inside), "{}", "a subagent gets nothing of the chat");
     assert_eq!(world.hook("s1", "PreCompact", json!({"agent_id": "a1"})), "");
-    // Another chat at the same time knows nothing of it, and a new one is only told where it is.
+    // Another chat at the same time knows nothing of it, and a new one hears what the person said, not where it is.
     assert!(!compact("s2").0.contains("tax table"));
     let cleared = said(&world.hook("s3", "SessionStart", json!({"source": "clear"})));
-    assert!(cleared.contains("memory_open event:") && !cleared.contains("tax table"), "{cleared}");
+    assert!(cleared.contains("Never touch the tax table") && !cleared.contains("memory_open"), "{cleared}");
 }
 
 #[test]
@@ -334,7 +334,9 @@ fn a_request_already_done_is_answered_with_its_files() {
     let told = ask("new", "add a discount coupon to the basket");
     assert!(told.contains("Done in an earlier chat") && told.contains("src/cart.py [event:"), "{told}");
     assert_eq!(ask("new", "add a discount coupon to the basket"), "", "once in a chat");
-    assert_eq!(ask("other", "add a login page"), "");
+    // What was said before is for every new chat, but this is another request.
+    let other = ask("other", "add a login page");
+    assert!(other.contains("The coupon works.") && !other.contains("Done in an earlier chat"), "{other}");
 }
 
 #[test]

@@ -51,15 +51,20 @@ pub fn start(root: &Path, on_change: impl Fn(&SyncReport) + Send + 'static) -> R
         .with_context(|| format!("cannot watch {}", root.display()))?;
     thread::Builder::new()
         .name("memorie-watch".into())
-        .spawn(move || follow(&store, &receiver, on_change))?;
+        .spawn(move || follow(store, &receiver, on_change))?;
     Ok(Watcher { _events: events })
 }
 
-fn follow(store: &Store, events: &Receiver<()>, on_change: impl Fn(&SyncReport)) {
+fn follow(mut store: Store, events: &Receiver<()>, on_change: impl Fn(&SyncReport)) {
     let mut retry = RETRY;
     loop {
+        if store.is_replaced()
+            && let Ok(now) = Store::open(&store.root)
+        {
+            store = now;
+        }
         // An error here is a busy or missing memory: the files are still on disk to be read later.
-        let complete = index::sync(store, BUDGET).is_ok_and(|report| {
+        let complete = index::sync(&store, BUDGET).is_ok_and(|report| {
             if report.changed() {
                 on_change(&report);
             }

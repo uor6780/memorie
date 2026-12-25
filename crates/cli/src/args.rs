@@ -87,9 +87,18 @@ impl Args {
     }
 }
 
+/// `--name=value` as two words, for the commands that read their own options.
+pub fn split(words: Vec<String>) -> Vec<String> {
+    let parts = |word: String| match word.split_once('=') {
+        Some((name, value)) if name.starts_with("--") => vec![name.to_owned(), value.to_owned()],
+        _ => vec![word],
+    };
+    words.into_iter().flat_map(parts).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Args;
+    use super::{Args, split};
 
     fn args(line: &str) -> Args {
         Args::new(line.split(' ').map(str::to_owned).collect())
@@ -107,6 +116,8 @@ mod tests {
         let mut args = args("--file=a=b.rs text --file c.rs --files=d");
         assert_eq!(args.options("--file").unwrap(), ["a=b.rs", "c.rs"]);
         assert!(args.text().is_err());
+        let words = ["--project=a=b", "c=d"].map(str::to_owned).to_vec();
+        assert_eq!(split(words), ["--project", "a=b", "c=d"]);
     }
 
     #[test]

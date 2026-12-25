@@ -275,3 +275,35 @@ fn the_map_has_no_dead_reference_and_no_empty_section() {
         assert!(line.contains("src/jobs/ticket.ts [no longer exists]"), "{line}");
     }
 }
+
+#[test]
+fn a_path_never_becomes_the_description() {
+    let (_dir, store) = shop();
+    let about = || store.purposes().unwrap().into_iter().find(|one| one.subject == "project").map(|one| one.purpose);
+    let text = "Copies files from ~/in to /srv/out each night";
+    atlas::apply(&store, "claude", &json!({ "about": text })).unwrap();
+    assert_eq!(about().as_deref(), Some(text));
+    for wrong in [json!("/work/my shop"), json!("src"), json!(" "), json!({ "purpose": store.root })] {
+        for key in ["about", "project"] {
+            let report = atlas::apply(&store, "claude", &json!({ key: wrong })).unwrap();
+            assert_eq!((report.saved, report.problems.len()), (0, 1), "{wrong}: {report}");
+            assert_eq!(about().as_deref(), Some(text));
+        }
+    }
+    atlas::apply(&store, "claude", &json!({ "project": "Its earlier name works" })).unwrap();
+    assert_eq!(about().as_deref(), Some("Its earlier name works"));
+}
+
+#[test]
+fn a_fixed_error_is_closed_once() {
+    let (_dir, store) = shop();
+    let error = NewError { fingerprint: "f".into(), message: "boom".into(), path: None, line: None, command: "make".into() };
+    let (row, _) = store.record_error(&error).unwrap();
+    let batch = json!({ "fixed": [format!("error:{}", row.id), row.id, "error:999", "boom"] });
+    let report = atlas::apply(&store, "claude", &batch).unwrap();
+    assert_eq!((report.saved, report.unchanged, report.problems.len()), (1, 1, 2), "{report}");
+    assert!(report.to_string().contains("--reopen"));
+    assert!(store.open_errors().unwrap().is_empty());
+    store.record_error(&error).unwrap();
+    assert_eq!(store.open_errors().unwrap().len(), 1);
+}

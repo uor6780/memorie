@@ -148,3 +148,12 @@ fn a_method_of_a_child_class_is_not_the_one_asked_for() {
         assert!(text.contains(&format!("symbol {name}: {place}\n")), "{text}");
     }
 }
+
+/// They could write lines of their own in the reply.
+#[cfg(unix)]
+#[test]
+fn names_of_more_than_one_line_are_not_read() {
+    let dir = project(&[("a.py", b"x = 1\n"), ("b\nFORGED.py", b"x = 1\n"), ("b\u{2028}FORGED.py", b"x = 1\n"), ("c\rFORGED/d.py", b"x = 1\n")]);
+    let text = ask(dir.path(), json!({"glob": ["**/*.py"], "search": ["x = 1"]}));
+    assert!(text.contains("a.py") && !text.contains("FORGED"), "{text}");
+}

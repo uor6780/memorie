@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
+use digest::indented;
 use keeper::text::{Meaning, shorten};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,6 +24,8 @@ const MAX_REASON: usize = 4000;
 const MAX_OUTPUTS: i64 = 20_000;
 const GUIDES: &str = "start, read-map, build-map, learn, cli or files";
 const LOOKS_ALIKE: f64 = 0.6;
+/// An agent whose hooks wrote something this recently gets the earlier chats from them.
+const HOOKS_SEEN: i64 = 24 * 60 * 60 * 1000;
 const SYNC_BUDGET: Duration = Duration::from_millis(300);
 
 /// Agents pay for these words on every request, so they stay short.
@@ -86,6 +89,9 @@ fn every_tool() -> Value {
             "type": "object", "properties": fields, "required": required,
         } })
     };
+    let purposes = json!({ "type": "array", "items": {
+        "type": "object", "properties": { "path": text, "purpose": text },
+    } });
     json!({ "tools": [
         {
             "name": "memory_map",
@@ -98,18 +104,16 @@ fn every_tool() -> Value {
         },
         {
             "name": "memory_learn",
-            "description": "Save purposes, links, flows and notes. Paths from the root; purpose up to 160 characters, why up to 200.",
+            "description": "Save what you learned. Paths from the root; purpose up to 160 characters, why 200.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "batch": {
                     "type": "object",
                     "properties": {
-                        "project": text,
-                        "folders": list(json!({ "path": text, "purpose": text }), json!(["path", "purpose"])),
-                        "files": list(
-                            json!({ "path": text, "purpose": text }),
-                            json!(["path", "purpose"]),
-                        ),
+                        "about": { "type": "string", "description": "what the project does" },
+                        "folders": purposes,
+                        "files": purposes,
+                        "fixed": described("ids like error:12, checked as gone"),
                         "links": list(
                             json!({
                                 "from": text, "to": text, "why": text,
@@ -117,13 +121,12 @@ fn every_tool() -> Value {
                             }),
                             json!(["from", "to", "kind", "why"]),
                         ),
-                        "flows": list(
-                            json!({
-                                "name": text, "why": text,
-                                "steps": list(json!({ "path": text, "does": text }), json!(["path", "does"])),
-                            }),
-                            json!(["name", "steps"]),
-                        ),
+                        "flows": { "type": "array", "items": { "type": "object", "properties": {
+                            "name": text, "why": text,
+                            "steps": { "type": "array", "items": {
+                                "type": "object", "properties": { "path": text, "does": text },
+                            } },
+                        } } },
                         "notes": list(
                             json!({ "kind": { "type": "string", "enum": ["decision", "finding", "failed_attempt", "todo"] }, "text": text, "why": text, "files": words }),
                             json!(["kind", "text"]),
@@ -156,7 +159,7 @@ fn every_tool() -> Value {
         },
         {
             "name": "memory_gather",
-            "description": "Many reads and searches in one call; exact numbered lines. Before editing a file, use your own read tool.",
+            "description": "Many reads and searches in one call, with exact numbered lines. Before editing a file, use your own read tool.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -172,7 +175,7 @@ fn every_tool() -> Value {
                     ),
                     "glob": words,
                     "symbol": described("name or Owner::name; whole definition"),
-                    "memory": words,
+                    "memory": described("ids or words"),
                     "max_tokens": { "type": "integer", "description": "default 8000, up to 20000" },
                 },
             },
@@ -232,6 +235,31 @@ pub fn call(store: &Store, author: &str, name: &str, arguments: &Value) -> Optio
     Some(result)
 }
 
+/// Whether the agent is asking for something, and so is still finding out where things stand.
+pub fn is_question(name: &str) -> bool {
+    matches!(name, "memory_map" | "memory_search" | "memory_open" | "memory_gather" | "memory_errors")
+}
+
+/// What earlier chats leave to this one, for an agent without hooks: with them it already came by itself.
+pub fn carry_on(store: &Store, author: &str, arguments: &Value) -> Option<String> {
+    let has_hooks: bool = store
+        .conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE agent = ?1 AND ts > ?2)",
+            rusqlite::params![author, store::now() - HOOKS_SEEN],
+            |row| row.get(0),
+        )
+        .unwrap_or(true);
+    if has_hooks {
+        return None;
+    }
+    let about = arguments["query"].as_str().or_else(|| arguments["target"].as_str());
+    // The agent asked for something else, which must not be lost if this fails.
+    let start = agent::carry::text(store, None, None).ok().flatten()?;
+    let more = about.and_then(|about| agent::carry::text(store, None, Some(about)).ok().flatten());
+    Some([Some(start), more].into_iter().flatten().collect::<Vec<_>>().join("\n\n"))
+}
+
 /// Answers from the files as they are now. Slightly old results are better than none.
 fn refresh(store: &Store, answer: impl FnOnce(&Store) -> Result<String>) -> Result<String> {
     let _ = index::sync(store, SYNC_BUDGET);
@@ -253,19 +281,10 @@ fn map(store: &Store, arguments: &Value) -> Result<String> {
 }
 
 fn learn(store: &Store, author: &str, arguments: &Value) -> Result<String> {
-    // Some clients send objects as JSON text.
-    let parsed;
-    let batch = match &arguments["batch"] {
-        Value::Null => arguments,
-        Value::String(text) => {
-            parsed = serde_json::from_str(text).context("'batch' is not valid JSON")?;
-            &parsed
-        }
-        batch => batch,
-    };
+    let batch = &arguments["batch"];
     ensure!(
         batch.as_object().is_some_and(|items| items.values().any(|item| !is_empty(item))),
-        "the batch is empty; send at least one of project, folders, files, links, flows or notes"
+        "the batch is empty; send at least one of about, folders, files, links, flows, notes or fixed"
     );
     refresh(store, |store| {
         let report = atlas::apply(store, author, batch)?;
@@ -307,6 +326,9 @@ pub fn guide(topic: &str) -> Result<&'static str> {
 
 fn search(store: &Store, arguments: &Value) -> Result<String> {
     let query = required(arguments, "query", MAX_QUERY)?;
+    if is_id(&query) {
+        return open(store, &json!({ "id": query }));
+    }
     // Slightly old results are better than none.
     let _ = index::sync(store, SYNC_BUDGET);
     let hits = search::search(store, &query, MAX_HITS)?;
@@ -384,8 +406,17 @@ fn collect(store: &Store, arguments: &Value) -> Result<String> {
     let request = gather::Request::deserialize(arguments).context(
         "the request is not valid; it takes read, outline, search, glob, symbol, memory and max_tokens",
     )?;
-    let reply = gather::gather_with(&store.root, &request, |query| search(store, &json!({ "query": query })))?;
+    let reply = gather::gather_with(&store.root, &request, |query| {
+        // An id is asked for to read it, and searching for its letters finds something else.
+        if is_id(query) { open(store, &json!({ "id": query })) } else { search(store, &json!({ "query": query })) }
+    })?;
     Ok(reply.text)
+}
+
+fn is_id(text: &str) -> bool {
+    text.trim().split_once(':').is_some_and(|(kind, number)| {
+        matches!(kind, "note" | "event" | "chat" | "error") && number.parse::<i64>().is_ok()
+    })
 }
 
 fn open(store: &Store, arguments: &Value) -> Result<String> {
@@ -429,9 +460,9 @@ fn open(store: &Store, arguments: &Value) -> Result<String> {
                 error.status,
                 error.seen,
                 error.reopened,
-                error.command,
+                indented(&error.command),
                 place(&error),
-                error.message
+                indented(&error.message)
             )
         }
         other => bail!("unknown kind '{other}'; use note, event or error"),
@@ -556,13 +587,13 @@ fn errors(store: &Store) -> Result<String> {
             "error:{}  {}{}  (seen {}x",
             error.id,
             place(error).replace('\n', "  "),
-            shorten(&error.message, SNIPPET),
+            indented(&shorten(&error.message, SNIPPET)),
             error.seen
         );
         if error.reopened > 0 {
             line.push_str(&format!(", came back {}x", error.reopened));
         }
-        lines.push(format!("{line}; {})", shorten(&error.command, 80)));
+        lines.push(format!("{line}; {})", indented(&shorten(&error.command, 80))));
     }
     if open.len() > MAX_ERRORS {
         lines.push(format!("{} more not shown", open.len() - MAX_ERRORS));
@@ -586,14 +617,14 @@ fn errors(store: &Store) -> Result<String> {
         lines.push(format!(
             "Already failed, note:{}  {}",
             note.id,
-            shorten(&note.text, SNIPPET)
+            indented(&shorten(&note.text, SNIPPET))
         ));
     }
     Ok(reference(&lines.join("\n")))
 }
 
 fn describe(note: &Note) -> String {
-    let mut text = format!("{} by {} [{}]\n{}", note.kind, note.author, state(note), note.text);
+    let mut text = format!("{} by {} [{}]\n{}", note.kind, note.author, state(note), indented(&note.text));
     let files: Vec<_> = note.files.iter().map(|file| file.path.as_str()).collect();
     for (label, value) in [
         ("Why", note.why.clone().unwrap_or_default()),
@@ -602,7 +633,7 @@ fn describe(note: &Note) -> String {
         ("Evidence", note.evidence.clone().unwrap_or_default()),
     ] {
         if !value.is_empty() {
-            text.push_str(&format!("\n{label}: {value}"));
+            text.push_str(&format!("\n{label}: {}", indented(&value)));
         }
     }
     text

@@ -24,6 +24,10 @@ pub const WHOLE_MARK: &str = "You do one delegated task, with every tool of the 
 pub const HANDED_BACK: &str = "NEEDS_FULL_AGENT:";
 /// Beginnings of the texts Memorie's hooks add to a chat.
 const OWN_TEXTS: [&str; 3] = ["<memorie>", "Memorie: ", "Each turn resends the whole conversation"];
+/// What a new chat gets from the ones before it. A word about a shared map may come first.
+const CARRIED: &str = "<memorie-carry-on>\n";
+/// The line above a file that came whole with it, after its name.
+const GIVEN: &str = " (whole file)";
 const OWN_TOOLS: &str = "mcp__memorie__";
 /// What the hook writes at the end of an output it shortened.
 const SHORTENED: &str = "[shortened by Memorie; full output: memorie show ";
@@ -294,6 +298,9 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
     let mut place = std::collections::HashMap::<String, usize>::new();
     let mut own = HashSet::<String>::new();
     let mut next = Call::default();
+    // Files that came whole with the first request: name, characters and the call that got them.
+    let mut given = Vec::<(String, usize, usize)>::new();
+    let mut stood_in = Vec::<(usize, usize)>::new();
     let mut bad = 0;
     let mut buffer = Vec::new();
     loop {
@@ -318,6 +325,7 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
         if line.kind == "attachment" {
             next.attached = true;
             next.own_chars += own_chars(&line.attachment);
+            given.extend(files_given(&line.attachment).map(|(file, size)| (file, size, out.calls.len())));
             if line.attachment.get("type").is_some_and(|kind| kind == "prompt_snapshot") {
                 // One that began with the usual start and was resumed as light did not start smaller.
                 let begins = !out.calls.iter().any(|call| call.context() > 0.0);
@@ -375,13 +383,25 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
                         }
                         out.handed_back |= name == "StructuredOutput"
                             && input["needs_full"].as_str().is_some_and(|why| !why.is_empty());
-                        call.read_only &= only_reads(name, input);
+                        let reads = only_reads(name, input);
+                        call.read_only &= reads;
                         let mine = uses_memorie(name, input);
                         // Reading code through Memorie stands in for reading it another way.
                         call.only_own &= mine && !name.ends_with("memory_gather");
                         if mine {
                             call.own_input += input.to_string().chars().count();
                             own.extend(block["id"].as_str().map(str::to_string));
+                        }
+                        if !mine && !given.is_empty() {
+                            let input = input.to_string();
+                            given.retain(|(file, size, at)| {
+                                let is_used = input.contains(file.as_str());
+                                // Opened again, it saved nothing.
+                                if is_used && !reads {
+                                    stood_in.push((*at, *size));
+                                }
+                                !is_used
+                            });
                         }
                         call.tools
                             .push((name.to_string(), input.to_string().chars().count()));
@@ -422,6 +442,12 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
                 Some(text) => next.user_chars += chars(text),
                 None => {}
             }
+        }
+    }
+    // A file the agent worked on without opening it would have been read all the same: its text is no extra.
+    for (at, size) in stood_in {
+        if let Some(call) = out.calls.get_mut(at) {
+            call.own_chars = call.own_chars.saturating_sub(size);
         }
     }
     // Calls that never reached the model (local error messages) carry no usage.
@@ -490,7 +516,7 @@ fn own_chars(about: &Value) -> usize {
     };
     match about["type"].as_str() {
         Some("hook_additional_context") => {
-            texts("content", |text| OWN_TEXTS.iter().any(|own| text.trim_start().starts_with(own)))
+            texts("content", |text| OWN_TEXTS.iter().any(|own| text.trim_start().starts_with(own)) || text.contains(CARRIED))
         }
         Some("mcp_instructions_delta") => texts("addedBlocks", |text| text.starts_with("## memorie\n")),
         Some("deferred_tools_delta") => texts("addedLines", |text| text.contains(OWN_TOOLS)),
@@ -503,6 +529,16 @@ fn own_chars(about: &Value) -> usize {
             .sum(),
         _ => 0,
     }
+}
+
+/// The files in what a new chat got from Memorie, with their characters.
+fn files_given(about: &Value) -> impl Iterator<Item = (String, usize)> {
+    let is_hook = about["type"] == "hook_additional_context";
+    let texts = list(&about["content"]).filter_map(Value::as_str).filter(move |text| is_hook && text.contains(CARRIED));
+    texts.flat_map(|text| text.split("\n== ").skip(1)).filter_map(|part| {
+        let (head, body) = part.split_once('\n')?;
+        Some((head.strip_suffix(GIVEN)?.to_owned(), body.chars().count()))
+    })
 }
 
 /// Seconds since 1970 of a UTC time such as 2030-01-31T10:20:30.123Z.

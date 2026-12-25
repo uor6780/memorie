@@ -16,7 +16,7 @@ Do not save: what you did this session, what the code plainly says, guesses (not
 
 ## Send it
 
-Several things: one `memory_learn` call at the end of the task.
+One `memory_learn` call with everything, in the same turn as your last check. A step of its own sends the whole chat again.
 
 ```json
 {"batch": {
@@ -39,7 +39,7 @@ A batch note takes `kind`, `text` and optional `why`, `files`, `evidence` and `k
 
 - Purposes, links and flows: send the same path, the same `from`, `to` and `kind`, or the same flow name. The new text replaces the old one.
 - Rewrite someone else's text only if it is wrong, old or vaguer than yours, not to change its style.
-- Notes: call `memory_search` first. If it is already there, do not save it. If your work proved it wrong, correct it even when it was not your task: save the true fact, starting with the id it replaces: "Replaces note:12: ...".
+- Notes: the same note sent twice is kept once, so no search is needed before saving. If your work proved it wrong, correct it even when it was not your task: save the true fact, starting with the id it replaces: "Replaces note:12: ...".
 
 ## Errors
 

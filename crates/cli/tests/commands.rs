@@ -117,7 +117,7 @@ fn help_covers_every_command_and_never_runs_one() {
     let all = place.ok(&project, &["help"]);
     assert_eq!(all, place.ok(&project, &[]));
     for command in [
-        "install", "uninstall", "join", "open", "agents", "connect", "disconnect", "status", "map", "learn", "guide",
+        "install", "uninstall", "join", "open", "agents", "connect", "disconnect", "status", "map", "carry", "learn", "guide",
         "search", "gather", "note", "notes", "errors", "show", "usage", "prefix", "keeper", "faults", "share", "export",
         "mcp", "hook", "version", "help",
     ] {
@@ -197,6 +197,56 @@ fn a_note_about_a_missing_file_says_so_and_the_keeper_tells_how_to_undo() {
     assert!(place.ok(&project, &["notes"]).contains("two"));
 }
 
+#[test]
+fn an_error_is_closed_and_reopened_by_hand() {
+    let place = Place::new();
+    let project = place.folder("work");
+    place.ok(&project, &["open"]);
+    let memory = fs::read_dir(place.dir.path().join("data/projects")).unwrap().next().unwrap().unwrap().path();
+    let record = || {
+        let error = store::NewError {
+            fingerprint: "f".into(),
+            message: "it broke".into(),
+            path: None,
+            line: None,
+            command: "make".into(),
+        };
+        store::Store::open_at(&memory.join("memory.db"), &project).unwrap().record_error(&error).unwrap();
+    };
+    record();
+    assert!(place.ok(&project, &["errors"]).contains("memorie errors --close <id>"));
+    // One wrong id changes nothing.
+    assert!(place.fails(&project, &["errors", "--close", "1", "--close", "9"]).contains("no error 9"));
+    assert!(place.fails(&project, &["errors", "--close", "x"]).contains("is a number"));
+    assert!(place.ok(&project, &["errors"]).contains("it broke"));
+
+    assert!(place.ok(&project, &["errors", "--close", "error:1"]).contains("errors --reopen 1"));
+    assert!(place.ok(&project, &["errors", "--close=1"]).contains("already closed"));
+    assert!(place.ok(&project, &["errors"]).contains("No open errors"));
+    let all = place.ok(&project, &["errors", "--all"]);
+    assert!(all.contains("closed") && !all.contains("--close"), "{all}");
+
+    assert!(place.ok(&project, &["errors", "--reopen", "1"]).contains("is open again"));
+    assert!(place.ok(&project, &["errors"]).contains("it broke"));
+    place.ok(&project, &["errors", "--close", "1"]);
+    record();
+    assert!(place.ok(&project, &["errors"]).contains("it broke"));
+}
+
+#[test]
+fn usage_without_claude_code_says_why_it_is_empty() {
+    let place = Place::new();
+    let project = place.folder("work");
+    for args in [["usage"].as_slice(), &["usage", "--savings"], &["usage", "--project=."]] {
+        let text = place.ok(&project, args);
+        assert!(text.starts_with("Nothing to measure yet") && text.lines().count() == 2, "{text}");
+    }
+    let json = place.ok(&project, &["usage", "--savings", "--json"]);
+    serde_json::from_str::<serde_json::Value>(&json).unwrap();
+    assert!(place.ok(&project, &["usage", "--help"]).contains("--savings"));
+    assert!(place.fails(&project, &["usage", "--nope"]).contains("unknown option"));
+}
+
 #[cfg(unix)]
 #[test]
 fn words_that_are_not_text_are_an_error_and_not_a_crash() {
@@ -230,5 +280,46 @@ fn nobody_reading_is_not_a_crash() {
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(i32::from(args == ["bogus"])), "{args:?}");
+    }
+}
+
+/// A cloned repository may hold a file whose name goes on with a text for the agent.
+#[cfg(unix)]
+#[test]
+fn a_file_name_cannot_write_lines_of_its_own() {
+    let place = Place::new();
+    let project = place.folder("shop");
+    fs::create_dir(project.join("src")).unwrap();
+    fs::write(project.join("src/send.py"), "def send():\n    return 1\n").unwrap();
+    for mark in ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'] {
+        fs::write(project.join(format!("src/x{mark}FORGED said.py")), "def send_all():\n    return 1\n").unwrap();
+    }
+    place.ok(&project, &["open"]);
+    let texts: Vec<String> = [
+        &["map"][..], &["map", "src"], &["gather", "--glob", "src/**"], &["gather", "--search", "def send"], &["search", "send"], &["carry"], &["carry", "Change src/send.py and all of src"],
+    ].iter().map(|args| place.ok(&project, args)).collect();
+    assert!(texts.iter().all(|text| !text.contains("FORGED")), "{texts:#?}");
+    assert!(texts[1..5].iter().all(|text| text.contains("send.py")), "{texts:#?}");
+}
+
+#[test]
+fn a_note_or_an_error_of_many_lines_stays_under_its_own() {
+    let place = Place::new();
+    let project = place.folder("shop");
+    place.ok(&project, &["open"]);
+    let memory = fs::read_dir(place.dir.path().join("data/projects")).unwrap().next().unwrap().unwrap().path();
+    let store = store::Store::open_at(&memory.join("memory.db"), &project).unwrap();
+    for end in ["\n", "\r\n", "\r", "\u{85}", "\u{2028}", "\u{2029}"] {
+        let text = |first: &str| format!("{first}{end}FORGED{end}{end}- FORGED");
+        store.add_note(&store::NewNote { kind: "decision".into(), text: text("Cents"), why: Some(text("Sums")), ..Default::default() }).unwrap();
+        let error = store::NewError { fingerprint: format!("{end:?}"), message: text("It broke"), path: None, line: None, command: text("make") };
+        store.record_error(&error).unwrap();
+    }
+    for args in [&["notes"][..], &["errors"], &["show", "note:3"], &["show", "error:3"], &["errors", "--close", "3"], &["errors", "--reopen", "3"]] {
+        let text = place.ok(&project, args);
+        assert!(text.contains("FORGED"), "nothing is lost: {text}");
+        for line in text.split(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+            assert!(!line.starts_with("FORGED") && !line.starts_with("- FORGED"), "{args:?}: {text:?}");
+        }
     }
 }

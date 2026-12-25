@@ -534,7 +534,7 @@ fn a_chat_starts_with_what_the_others_learned() {
     ana.run(&["share", "--sync"]);
     let told = start("s2");
     assert!(told.starts_with("This memory is shared with everyone who has the repository. "), "{told}");
-    let wrapper = told.find("<memorie>").unwrap();
+    let wrapper = told.find("<memorie-carry-on>").unwrap();
     assert!(told.find("it travels with that push.").unwrap() < wrapper, "{told}");
     assert!(told[wrapper..].contains("Refunds take a week"), "{told}");
 }
@@ -889,5 +889,54 @@ fn the_others_do_not_bring_back_what_was_taken_out() {
         fs::remove_file(bea.project.join(".gitignore")).unwrap();
         bea.run(&["map"]);
         assert!(bea.run(&["export"]).contains("Secret note"));
+    }
+}
+
+/// What was said in chats, and what the agent ran, stay on the computer: they are in no object of the repository.
+#[test]
+fn what_was_said_never_reaches_the_repository() {
+    let (world, ana) = World::new();
+    let hook = |event: &str, fields: Value| {
+        let mut input = json!({"session_id": "chat-one", "cwd": ana.project, "hook_event_name": event, "transcript_path": "/dev/null"});
+        input.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        ana.run_with(&["hook", "claude"], &input.to_string())
+    };
+    let speak = |turn: &str| {
+        hook("SessionStart", json!({"source": "startup"}));
+        hook("UserPromptSubmit", json!({"prompt": format!("Raise the prices, zebraprompt{turn}")}));
+        hook("PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": format!("echo zebracommand{turn}")},
+            "tool_response": {"stdout": format!("zebraoutput{turn}"), "stderr": ""}}));
+        hook("PostToolUseFailure", json!({"tool_name": "Bash", "tool_input": {"command": "cargo test"},
+            "error": format!("error[E0308]: zebraerror{turn}\n --> src/cart.rs:2:5")}));
+        hook("PostToolUse", json!({"tool_name": "mcp__memorie__memory_note",
+            "tool_input": {"kind": "session", "text": format!("Goal: zebranote{turn}")}, "tool_response": {}}));
+        hook("Stop", json!({"last_assistant_message": format!("Prices are up, zebrareply{turn}")}));
+        hook("PreCompact", json!({"trigger": "auto"}));
+        hook("SessionStart", json!({"source": "compact"}));
+        hook("SessionEnd", json!({"reason": "clear"}));
+    };
+    speak("one");
+    ana.share();
+    speak("two");
+    ana.learn(&json!({ "notes": [{ "kind": "decision", "text": "Taxes go apart" }] }));
+    ana.run(&["share"]);
+
+    // The memory has all of it, so the search below looks for the right words.
+    let events = ana.run(&["export"]);
+    for word in ["prompt", "command", "output", "error", "note", "reply"] {
+        assert!(events.contains(&format!("zebra{word}two")), "zebra{word} was not saved");
+    }
+    assert!(world.map().contains("Taxes go apart"));
+    for repository in [world.remote(), ana.project.clone()] {
+        let objects = git(&repository, &["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)"]);
+        let mut read = 0;
+        for line in objects.lines() {
+            let (name, _) = line.split_once(' ').unwrap();
+            let done = Command::new("git").args(["cat-file", "-p", name]).current_dir(&repository).output().unwrap();
+            let text = String::from_utf8_lossy(&done.stdout);
+            assert!(!text.contains("zebra") && !text.contains("chat-one"), "{line}: {text}");
+            read += 1;
+        }
+        assert!(read > 5);
     }
 }

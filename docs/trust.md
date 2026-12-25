@@ -44,14 +44,14 @@ and after the agent runs `git push`, `pull`, `fetch`, `merge` or `gh pr merge`. 
 
 | Event | What is read and stored |
 | --- | --- |
-| `SessionStart` | Refreshes the file index. Can add open errors and notes to the chat |
+| `SessionStart` | Refreshes the file index. Adds to a new chat what you said in earlier chats of the project, where the work stands, or open errors and notes. If one of the last three chats ended without a reply, reads the end of its transcript and stores what was missing |
 | `SubagentStart` | Refreshes the index and gives some subagents project facts |
-| `UserPromptSubmit` | Stores your prompt. Can add matching files and notes |
+| `UserPromptSubmit` | Stores your whole prompt. Can add matching files and notes; with the first prompt of a chat, also older words of yours about it and the text of files it needs |
 | `PreToolUse` on edits | Reads the proposed change. Can add notes on the file, or say that a file like the new one already exists |
 | `PostToolUse` on edits, `Bash` and `memory_note` | Stores the change, or the command and its output. Can replace long output with a shorter text; the original stays in the database after redaction, within [256 MB for each project](usage.md#what-is-stored-and-where). Errors go to the known project where the command ran |
 | `PostToolUseFailure` on `Bash` | Stores the command and its error |
 | `PreCompact` | Reads the transcript and stores a summary of the chat's state. Can add instructions for the compaction |
-| `Stop` | Stores the last reply |
+| `Stop` | Stores the whole last reply. From the transcript of the turn, stores what you typed meanwhile, your answers to questions and the list of tasks |
 
 Codex uses `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop`. If a hook fails, it answers with nothing and
 the agent goes on. `memorie usage`, `memorie install claude` and the window also read Claude Code's transcripts, to count tokens and

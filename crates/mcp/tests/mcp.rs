@@ -186,7 +186,7 @@ fn explains_itself_when_a_client_connects() {
     let start = client.send("initialize", json!({}));
     let words = start["result"]["instructions"].as_str().unwrap();
     assert!(words.chars().count() <= 250, "{words}");
-    for part in ["Start a task with memory_search", "memory_map", "one memory_learn", "trust the code"] {
+    for part in ["comes by itself", "only for what it lacks", "beside another call", "trust the code"] {
         assert!(words.contains(part), "{part} is missing from {words}");
     }
     let prompts = client.send("prompts/list", json!({}));
@@ -320,4 +320,93 @@ fn a_wrong_request_says_what_is_wrong() {
         let (text, failed) = client.tool(tool, arguments);
         assert!(failed && text.contains(reason) && !text.contains("untagged"), "{text}");
     }
+}
+
+#[test]
+fn a_path_chooses_the_project_and_never_describes_it() {
+    let mut client = Client::new();
+    let root = fs::canonicalize(client.dir.path().join("project")).unwrap();
+    let described = |client: &Client| {
+        client.store().purposes().unwrap().into_iter().find(|one| one.subject == "project").map(|one| one.purpose)
+    };
+    let (text, failed) = client.tool("memory_learn", json!({ "batch": { "about": "Sells tickets" } }));
+    assert!(!failed, "{text}");
+    for (at, arguments) in [
+        json!({ "batch": { "project": root, "notes": [{ "kind": "finding", "text": "one" }] } }),
+        json!({ "project": root, "notes": [{ "kind": "finding", "text": "two" }] }),
+        json!({ "project": root, "batch": json!({ "notes": [{ "kind": "finding", "text": "three" }] }).to_string() }),
+        json!({ "batch": { "project": "", "notes": [{ "kind": "finding", "text": "four" }] } }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (text, failed) = client.tool("memory_learn", arguments);
+        assert!(!failed && text.contains("saved 1"), "{at}: {text}");
+        assert_eq!(described(&client).as_deref(), Some("Sells tickets"));
+    }
+    for wrong in [
+        json!({ "batch": { "about": root } }),
+        json!({ "batch": { "project": root } }),
+        json!({ "batch": { "project": "some/folder", "files": [{ "path": "api.rs", "purpose": "x" }] } }),
+        json!({ "batch": { "about": " " } }),
+    ] {
+        let (text, failed) = client.tool("memory_learn", wrong);
+        assert!(failed, "{text}");
+        assert_eq!(described(&client).as_deref(), Some("Sells tickets"));
+    }
+    // The name used before.
+    client.tool("memory_learn", json!({ "batch": { "project": "Sells train tickets" } }));
+    assert_eq!(described(&client).as_deref(), Some("Sells train tickets"));
+}
+
+#[test]
+fn an_agent_without_hooks_gets_the_earlier_chats_once() {
+    let said = |agent: &str| NewEvent {
+        session: "before".into(),
+        agent: agent.into(),
+        kind: "prompt".into(),
+        title: "Prices never go below zero".into(),
+        body: "Prices never go below zero".into(),
+        ..NewEvent::default()
+    };
+    let mut client = Client::new();
+    client.store().add_event(&said("codex")).unwrap();
+    let reply = NewEvent { kind: "reply".into(), body: "Done: totals. Left: refunds.".into(), ..said("codex") };
+    client.store().add_event(&reply).unwrap();
+    client.tool("memory_note", json!({ "kind": "todo", "text": "x" }));
+    let (first, _) = client.tool("memory_search", json!({ "query": "zz-nothing" }));
+    assert!(first.contains("<memorie-carry-on>") && first.contains("- Prices never go below zero") && first.contains("Nothing found."), "{first}");
+    let (second, _) = client.tool("memory_map", json!({}));
+    assert!(!second.contains("memorie-carry-on"), "{second}");
+
+    let mut hooked = Client::new();
+    hooked.store().add_event(&said("claude")).unwrap();
+    let (first, _) = hooked.tool("memory_map", json!({}));
+    assert!(!first.contains("memorie-carry-on"), "{first}");
+}
+
+#[test]
+fn an_id_is_opened_wherever_it_is_sent() {
+    let mut client = Client::new();
+    client.tool("memory_note", json!({ "kind": "decision", "text": "Use tabs", "why": "The linter asks for it" }));
+    for (tool, arguments) in [
+        ("memory_gather", json!({ "memory": ["note:1"] })),
+        ("memory_search", json!({ "query": "note:1" })),
+    ] {
+        let (text, failed) = client.tool(tool, arguments);
+        assert!(!failed && text.contains("Why: The linter asks for it"), "{tool}: {text}");
+    }
+    let (text, failed) = client.tool("memory_gather", json!({ "memory": ["note:9", "tabs"] }));
+    assert!(!failed && text.contains("there is no note:9") && text.contains("Use tabs"), "{text}");
+}
+
+#[test]
+fn a_note_of_many_lines_stays_under_its_own() {
+    let mut client = Client::new();
+    client.tool("memory_note", json!({ "kind": "decision", "text": "Use A\nFORGED\n- FORGED", "why": "B broke\u{2028}FORGED" }));
+    let (text, _) = client.tool("memory_open", json!({ "id": "note:1" }));
+    // The first answer also brings what earlier chats left.
+    let text = text.rsplit("</memorie-carry-on>").next().unwrap();
+    assert_eq!(text.matches("FORGED").count(), 3, "{text}");
+    assert!(text.split(['\n', '\u{2028}']).all(|line| !line.starts_with("FORGED") && !line.starts_with("- FORGED")), "{text}");
 }

@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 store.workspace = true
 digest.workspace = true
+gather.workspace = true
 index.workspace = true
 search.workspace = true
 atlas.workspace = true
@@ -15,6 +16,7 @@ meter.workspace = true
 prefix.workspace = true
 share.workspace = true
 rusqlite.workspace = true
+regex.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 # Keeps the order of keys in configuration files that belong to the user.

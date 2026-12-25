@@ -7,7 +7,7 @@ You write what things mean. Memorie already knows sizes, imports and dates, and 
 Do one step, send its batch, go on. A sent batch is kept even if you stop halfway.
 
 1. **Gaps.** Call `memory_map` before listing or opening anything. Its missing section lists what matters most and nobody has described. Work from that list, top first, not from a file listing.
-2. **Project and folders.** Read the README and the main manifest (`package.json`, `Cargo.toml`, `pyproject.toml`...). Describe `project` and each main folder. Skip generated, vendored and asset folders.
+2. **Project and folders.** Read the README and the main manifest (`package.json`, `Cargo.toml`, `pyproject.toml`...). Describe the project (`about`) and each main folder. Skip generated, vendored and asset folders.
 3. **Heaviest and most linked files.** Read only the first 60 lines and the exported names. Open more only if you still cannot say what the file is for. Take about 10 to 20 files. Take several at once with `memory_gather`, not one per turn. Include the settings files: say which behaviour each one controls. Leave out stubs and generated files.
 4. **Links.** Send only links whose reason an import does not show: a config that switches behaviour, a table written here and read there, a test that guards a rule.
 5. **Flows.** Send the 2 to 5 paths a user or a job really follows, from entry point to result. Start where the request, event or job really enters (the route, webhook or timer) and end where the user notices. Include failure paths that move money or data. When a step calls the next through an event, queue or setting, name it in `does`, and skip the shared plumbing that carries it.
@@ -21,7 +21,7 @@ Argument `batch` of `memory_learn`. Every key is optional.
 
 ```json
 {
-  "project": "Web shop API: sells tickets and emails them as PDF",
+  "about": "Web shop API: sells tickets and emails them as PDF",
   "folders": [
     {"path": "src/orders", "purpose": "Order lifecycle, from cart to refund"}
   ],
@@ -50,7 +50,7 @@ Argument `batch` of `memory_learn`. Every key is optional.
 
 Limits and exact values:
 - Paths: relative to the project root, with `/`, no leading `./`, no trailing `/`, copied exactly. The path must exist.
-- `project` is a string. `purpose` up to 160 characters. Every `why` up to 200.
+- `about` says in one sentence what the project does. `purpose` up to 160 characters. Every `why` up to 200.
 - `keywords`: a list of words people would search for that are not in the path or the purpose.
 - Link `kind`: `uses`, `tests`, `configures`, `documents`, `stores`, `triggers`, `related`. Prefer any other over `related`. `from` is the one that acts: the test `tests` the code, the config `configures` the server.
 - Note `kind`: `decision`, `finding`, `failed_attempt`, `todo`. Optional: `why`, `files`, `evidence`, `keywords`.

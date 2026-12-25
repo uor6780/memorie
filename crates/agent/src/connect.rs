@@ -1,6 +1,6 @@
 //! Adds Memorie to a project's own agent configuration, and takes it out again.
 
-use crate::{Agent, jsonc, launch};
+use crate::{Agent, hook::PARTS, jsonc, launch};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -15,6 +15,7 @@ const NAME: &str = "memorie";
 const BLOCK_START: &str = "# memorie:start";
 const BLOCK_END: &str = "# memorie:end";
 const TIMEOUT_SECONDS: u32 = 10;
+const PART: &str = " --part ";
 
 const CLAUDE_SETTINGS: &str = ".claude/settings.local.json";
 const CLAUDE_MCP: &str = ".mcp.json";
@@ -173,6 +174,11 @@ pub(crate) fn add_hooks(settings: &mut Value, agent: Agent, program: &str) -> Re
         let mut group = json!({"hooks": [
             {"type": "command", "command": command, "timeout": TIMEOUT_SECONDS}
         ]});
+        // Each command brings a limited text, and a chat that starts needs more than one.
+        if agent == Agent::Claude && *event == "UserPromptSubmit" {
+            let more = (2..=PARTS).map(|part| json!({"type": "command", "command": format!("{command}{PART}{part}"), "timeout": TIMEOUT_SECONDS}));
+            group["hooks"].as_array_mut().into_iter().for_each(|list| list.extend(more.clone()));
+        }
         if let Some(matcher) = matcher {
             group["matcher"] = (*matcher).into();
         }
@@ -303,6 +309,7 @@ fn hooks_in(old: Option<String>, agent: Agent, program: Option<&str>) -> Result<
 fn is_ours(hook: &Value, agent: Agent) -> bool {
     hook["command"]
         .as_str()
+        .map(|command| command.rsplit_once(PART).filter(|(_, part)| part.parse::<usize>().is_ok()).map_or(command, |(command, _)| command))
         .and_then(|command| command.strip_suffix(&format!(" hook {agent}")))
         .map(|program| program.trim_matches(['\'', '"']))
         .is_some_and(is_program)

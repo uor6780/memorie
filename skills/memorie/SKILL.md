@@ -1,20 +1,20 @@
 ---
 name: memorie
-description: "This project's memory: decisions, errors, failed fixes, what each file is for and what was already done. Use it by yourself in every task: at the start, before exploring, when something fails and when you finish."
+description: "How to use this project's memory beyond what a chat already has: search earlier work, see which fixes failed, correct a note. Earlier chats arrive by themselves, so load it only when something is missing."
 ---
 
 # Memorie
 
-A standing habit in every task, without being asked. Trivial messages need nothing.
+What earlier chats said, decided, changed and left undone is already in this chat. Work from it as it is: each extra call sends the whole chat again.
 
 | Moment | Do |
 | --- | --- |
-| A task starts | `memory_search` its subject, 2 to 5 distinctive words. Keep earlier decisions, or tell the user why not |
-| Before exploring | `memory_map`, with `target` for one folder or file. Then read what it names with `memory_gather`, first the project's own documents about the subject (README, docs, agent instructions) |
-| A change to something that exists | Find its file with the search or the map and edit that same file directly, documents too. Add a second version when the user asks for one |
-| A request for something that may be done | Check the memory, then the files. If it is there, say so and where, and offer to change it |
-| Something fails | `memory_errors`: it lists fixes that already failed |
-| The task is done | One `memory_learn` with everything new: decisions, findings that cost effort, and the purpose of new or changed files. If nothing is new, you are finished |
+| Something is missing | `memory_search` with 2 to 5 distinctive words, in the same turn as your file reads |
+| You do not know where to look | `memory_map`, with `target` for one folder or file |
+| A change to something that exists | Edit the file that has it, documents too. Add a second version when the user asks for one |
+| A request for something that may be done | Check the files. If it is there, say so and where, and offer to change it |
+| Something fails twice | `memory_errors`: it lists fixes that already failed |
+| You learned what neither the chat nor the files show | `memory_learn` beside your last check, never as a step of its own. Otherwise save nothing |
 
 `memory_learn` takes `{"batch":{"notes":[{"kind":"decision","text":"...","why":"..."}],"files":[{"path":"...","purpose":"..."}]}}`. Kinds: decision, finding, failed_attempt, todo. To correct a note, start the new text with the id it replaces: `Replaces note:12: ...`.
 

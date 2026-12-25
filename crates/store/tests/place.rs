@@ -1,7 +1,7 @@
 //! Only the first test depends on where the data is, which is set for the whole process.
 #![cfg(unix)]
 
-use std::{env, fs, os::unix::fs::PermissionsExt, thread};
+use std::{env, fs, os::unix::fs::PermissionsExt, path::Path, process::Command, thread};
 use store::{NewNote, Store, registry};
 
 fn note(text: &str) -> NewNote {
@@ -91,6 +91,87 @@ fn a_memory_survives_a_moved_folder_a_damaged_file_and_a_newer_version() {
     assert!(home.join("memory.db").is_file() && twin.join("memory.db").is_file());
     fs::remove_dir_all(&second).unwrap();
 
+    // Another repository at the old path, opened before the one that moved.
+    let git = |root: &std::path::Path, args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@localhost"])
+            .args(args)
+            .current_dir(root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    };
+    let make = |root: &std::path::Path, file: &str| {
+        fs::create_dir(root).unwrap();
+        git(root, &["init", "-q", "-b", "main"]);
+        fs::write(root.join(file), file).unwrap();
+        fs::write(root.join("README.md"), file).unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", file]);
+    };
+    let know = |store: &Store, files: &[&str]| {
+        for path in files {
+            store.upsert_file(&store::FileRow { path: (*path).into(), hash: "h".into(), ..Default::default() }).unwrap();
+        }
+    };
+    let (q, q2) = (base.join("q"), base.join("q2"));
+    make(&q, "one.rs");
+    let old = Store::open(&q).unwrap();
+    know(&old, &["one.rs", "two.rs", "README.md"]);
+    old.add_note(&note("Of the old q")).unwrap();
+    fs::rename(&q, &q2).unwrap();
+    make(&q, "other.py");
+    assert!(old.is_replaced() && old.add_note(&note("Lost?")).is_err());
+    drop(old);
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| assert!(texts(&Store::open(&q).unwrap()).is_empty()));
+        }
+    });
+    Store::open(&q).unwrap().add_note(&note("Of the new q")).unwrap();
+    assert!(store::has_memory(&q2));
+    assert_eq!(texts(&Store::open(&q2).unwrap()), ["Of the old q"]);
+    assert_eq!(texts(&Store::open(&q).unwrap()), ["Of the new q"]);
+
+    // Deleted and cloned again, much later: a history in common, few files.
+    let clone = |from: &std::path::Path, to: &std::path::Path| {
+        git(&base, &["clone", "-q", from.to_str().unwrap(), to.to_str().unwrap()]);
+        git(to, &["remote", "remove", "origin"]);
+    };
+    let (mine, mine2) = (base.join("mine"), base.join("mine2"));
+    clone(&q2, &mine);
+    let store = Store::open(&mine).unwrap();
+    know(&store, &["a.rs", "b.rs", "one.rs"]);
+    store.add_note(&note("Mine")).unwrap();
+    drop(store);
+    fs::remove_dir_all(&mine).unwrap();
+    clone(&q2, &mine);
+    assert_eq!(texts(&Store::open(&mine).unwrap()), ["Mine"]);
+
+    // Moved and cloned again: nothing tells whose the notes are, so both have them.
+    fs::rename(&mine, &mine2).unwrap();
+    clone(&q2, &mine);
+    assert_eq!(texts(&Store::open(&mine).unwrap()), ["Mine"]);
+    assert_eq!(texts(&Store::open(&mine2).unwrap()), ["Mine"]);
+    Store::open(&mine2).unwrap().add_note(&note("Mine too")).unwrap();
+    assert_eq!(texts(&Store::open(&mine).unwrap()), ["Mine"]);
+
+    // While a clone is on its way nothing is decided.
+    fs::remove_dir_all(&mine).unwrap();
+    fs::create_dir(&mine).unwrap();
+    git(&mine, &["init", "-q"]);
+    git(&mine, &["remote", "add", "origin", "https://example.invalid/x.git"]);
+    assert_eq!(texts(&Store::open(&mine).unwrap()), ["Mine"]);
+    let folder = fs::read_to_string(store::db_path(&mine).unwrap().with_file_name("folder.json")).unwrap();
+    assert!(!folder.contains("example.invalid"));
+    fs::remove_dir_all(&mine).unwrap();
+    clone(&q2, &mine);
+    assert_eq!(texts(&Store::open(&mine).unwrap()), ["Mine"]);
+    for root in [&q, &q2, &mine, &mine2] {
+        fs::remove_dir_all(root).unwrap();
+    }
+
     // Damaged lists mend themselves, with the folders that have a memory.
     fs::write(data.join("registry.json"), "[{").unwrap();
     fs::write(data.join("ignored.json"), "[{").unwrap();
@@ -107,11 +188,10 @@ fn a_memory_survives_a_moved_folder_a_damaged_file_and_a_newer_version() {
 
     // A damaged one is set aside whole, once, and a new one starts.
     fs::write(&db, "not a database, but long enough to be read as the start of one".repeat(100)).unwrap();
-    thread::scope(|scope| {
-        for _ in 0..6 {
-            scope.spawn(|| Store::open(&moved).unwrap().add_note(&note("After")).unwrap());
-        }
-    });
+    // Each is a process of its own, as hooks are.
+    let open = || Command::new(env::current_exe().unwrap()).args(["--exact", "opens_as_another_process"]).env("OPEN", &moved).spawn().unwrap();
+    let opened: Vec<_> = (0..6).map(|_| open()).collect();
+    assert!(opened.into_iter().all(|mut process| process.wait().unwrap().success()));
     assert_eq!(texts(&Store::open(&moved).unwrap()), ["After"]);
     let aside = fs::read_dir(db.parent().unwrap())
         .unwrap()
@@ -119,6 +199,14 @@ fn a_memory_survives_a_moved_folder_a_damaged_file_and_a_newer_version() {
         .count();
     assert_eq!(aside, 2);
     assert_eq!(fs::metadata(&db).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+/// Only does something when the first test starts it.
+#[test]
+fn opens_as_another_process() {
+    if let Some(project) = env::var_os("OPEN") {
+        Store::open(Path::new(&project)).unwrap().add_note(&note("After")).unwrap();
+    }
 }
 
 #[test]

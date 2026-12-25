@@ -259,6 +259,44 @@ fn scans_and_edits_at_once_end_on_the_last_version() {
     assert_eq!(orphans, 0);
 }
 
+/// Two versions of the same size, written within one tick of the clock, have the same size and time.
+#[test]
+fn a_second_version_in_the_same_instant_is_seen() {
+    let (_dir, store) = project(&[]);
+    let now = std::time::SystemTime::now();
+    let write_now = |text: &str| {
+        write(&store, "a.md", text);
+        fs::File::options().write(true).open(store.root.join("a.md")).unwrap().set_modified(now).unwrap();
+    };
+    let body = || -> String {
+        store.conn.query_row("SELECT body FROM chunks WHERE path = 'a.md'", [], |row| row.get(0)).unwrap()
+    };
+    write_now("# first");
+    index::sync(&store, BUDGET).unwrap();
+    write_now("# other");
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(body(), "# other");
+    write_now("# third");
+    index::sync_file(&store, Path::new("a.md")).unwrap();
+    write_now("# again");
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(body(), "# again");
+}
+
+/// Once the instant has passed the file is trusted, so it is not read on every scan for ever.
+#[test]
+fn a_file_that_rests_is_trusted_again() {
+    let (_dir, store) = project(&[("a.md", "# first")]);
+    let time = fs::metadata(store.root.join("a.md")).unwrap().modified().unwrap();
+    let real = time.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let stored = || store.file("a.md").unwrap().unwrap().mtime;
+    index::sync(&store, BUDGET).unwrap();
+    assert_ne!(stored(), real);
+    std::thread::sleep(Duration::from_millis(2100));
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(stored(), real);
+}
+
 #[test]
 fn odd_files_do_no_harm() {
     let (_dir, store) = project(&[
@@ -549,4 +587,32 @@ fn a_finding_comes_back_when_both_its_file_and_its_name_do() {
     set("a.rs", "fn a() {}\n", "stale");
     set("b.rs", "fn b() {}\n", "stale");
     set("a.rs", "fn pay_twice() {}\n", "current");
+}
+
+/// Names like these could write lines of their own in what an agent reads.
+#[cfg(unix)]
+#[test]
+fn names_of_more_than_one_line_stay_out_and_old_ones_leave() {
+    let (_dir, store) = project(&[("src/a.rs", "fn alpha() {}\n")]);
+    for mark in ['\n', '\r', '\u{b}', '\u{85}', '\u{2028}', '\u{2029}'] {
+        write(&store, &format!("src/x{mark}FORGED.rs"), "fn forged() {}\n");
+        write(&store, &format!("x{mark}FORGED/deep.rs"), "fn forged() {}\n");
+        assert_eq!(store.rel_path(Path::new(&format!("src/x{mark}FORGED.rs"))), None);
+        index::sync_file(&store, &store.root.join(format!("src/x{mark}FORGED.rs"))).unwrap();
+    }
+    // An older version put this one in, with a note.
+    let old = "src/x\nFORGED.rs";
+    store.conn.execute("INSERT INTO files (path, hash, size, mtime) VALUES (?1, 'old', 1, 1)", [old]).unwrap();
+    store.conn.execute("INSERT INTO chunks (kind, ref, path, title, body) VALUES ('file', ?1, ?1, ?1, 'fn forged() {}')", [old]).unwrap();
+    let id = store.add_note(&NewNote { kind: "decision".into(), text: "Both stay".into(), files: vec![old.into(), "src/a.rs".into()], ..NewNote::default() }).unwrap();
+
+    index::sync(&store, BUDGET).unwrap();
+    assert_eq!(paths(&store), ["src/a.rs"]);
+    assert!(matches(&store, "forged").is_empty());
+    let left: i64 = store.conn.query_row("SELECT count(*) FROM chunks WHERE path LIKE '%FORGED%'", [], |row| row.get(0)).unwrap();
+    assert_eq!(left, 0);
+    let kept: Vec<String> = store.note(id).unwrap().unwrap().files.into_iter().map(|file| file.path).collect();
+    assert_eq!(kept, ["src/a.rs"]);
+    assert!(store.notices_pending().unwrap().iter().all(|notice| !notice.paths().iter().any(|path| path.contains("FORGED"))));
+    assert!(!index::sync(&store, BUDGET).unwrap().changed());
 }

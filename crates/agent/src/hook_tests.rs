@@ -44,40 +44,6 @@ fn prompts_and_replies_are_kept() {
 }
 
 #[test]
-fn the_first_change_of_each_request_speaks_of_saving() {
-    let p = project();
-    let edit = |path: &Path, agent_id: &str| {
-        let answer = p.send(Agent::Claude, "PostToolUse", json!({"tool_name": "Edit", "tool_response": {}, "agent_id": agent_id,
-            "tool_input": {"file_path": path, "old_string": "a", "new_string": "b"}}));
-        answer["hookSpecificOutput"]["additionalContext"].as_str().is_some_and(|text| text.contains("memory_learn"))
-    };
-    let (inside, outside) = (p.store.root.join("a.md"), p.dir.path().join("b.md"));
-    for request in ["Refuse negative prices", "Now refuse zero too"] {
-        p.send(Agent::Claude, "UserPromptSubmit", json!({"prompt": request}));
-        assert!(!edit(&outside, ""));
-        assert!(!edit(&inside, "helper"));
-        assert!(edit(&inside, ""));
-        assert!(!edit(&inside, ""));
-    }
-}
-
-#[test]
-fn a_file_changed_from_the_shell_speaks_of_saving_too() {
-    let p = project();
-    let run = |command: &str| {
-        let answer = p.send(Agent::Claude, "PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": command},
-            "tool_response": {"stdout": "ok", "stderr": "", "interrupted": false}}));
-        answer["hookSpecificOutput"]["additionalContext"].as_str().is_some_and(|text| text.contains("memory_learn"))
-    };
-    p.send(Agent::Claude, "UserPromptSubmit", json!({"prompt": "Refuse negative prices"}));
-    assert!(!run("cat a.md") && !run("npm test"));
-    fs::write(p.store.root.join("a.md"), "# Prices\n").unwrap();
-    assert!(run("cat > a.md <<'EOF'\n# Prices\nEOF\nnpm test"));
-    fs::write(p.store.root.join("a.md"), "# Prices again\n").unwrap();
-    assert!(!run("echo again >> a.md"));
-}
-
-#[test]
 fn edits_are_recorded_for_both_agents() {
     let p = project();
     fs::write(p.store.root.join("a.md"), "new\n").unwrap();
@@ -182,34 +148,26 @@ fn known_errors_come_as_reference_data_once() {
 }
 
 #[test]
-fn saving_is_spoken_of_once_and_no_turn_is_given_back() {
+fn work_is_kept_without_asking_the_agent_for_a_call() {
     let p = project();
     let path = p.store.root.join("a.md");
+    p.send(Agent::Claude, "UserPromptSubmit", json!({"prompt": "Refuse negative prices"}));
     fs::write(&path, "new\n").unwrap();
-    let edit = || {
-        p.send(
-            Agent::Claude,
-            "PostToolUse",
-            json!({"tool_name": "Edit", "tool_response": {},
-                   "tool_input": {"file_path": path, "old_string": "old", "new_string": "new"}}),
-        )
-    };
-    assert!(edit().to_string().contains("memory_learn"));
-    assert_eq!(edit(), json!({}));
-    p.send(Agent::Claude, "PostToolUseFailure", json!({"tool_name": "Bash", "tool_input": {"command": "cargo test"},
-        "error": "Exit code 101\nerror[E0308]: mismatched types\n --> a.rs:1:1"}));
+    let edit = json!({"tool_name": "Edit", "tool_response": {}, "tool_input": {"file_path": path, "old_string": "old", "new_string": "new"}});
+    assert_eq!(p.send(Agent::Claude, "PostToolUse", edit), json!({}));
+    let run = json!({"tool_name": "Bash", "tool_input": {"command": "echo a > a.md"}, "tool_response": {"stdout": "", "stderr": ""}});
+    assert_eq!(p.send(Agent::Claude, "PostToolUse", run), json!({}));
     assert_eq!(p.send(Agent::Claude, "Stop", json!({"prompt_id": "t1"})), json!({}));
-    p.send(Agent::Claude, "SessionStart", json!({"source": "compact"}));
-    assert_eq!(edit(), json!({}));
 }
 
 #[test]
 fn two_hooks_for_one_event_answer_once() {
     let p = project();
     let prompt = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "go on"});
-    let first = |input: &Value| is_first(&p.store, Agent::Claude, input).unwrap();
+    let first = |input: &Value| is_first(&p.store, Agent::Claude, input, 1).unwrap();
     assert!(first(&prompt));
     assert!(!first(&prompt));
+    assert!(is_first(&p.store, Agent::Claude, &prompt, 2).unwrap(), "each command brings its own part");
     let mut other = prompt.clone();
     other["prompt"] = "go on now".into();
     assert!(first(&other));
@@ -228,7 +186,7 @@ fn two_hooks_for_one_event_answer_once() {
 
 /// The mark one event leaves, without its time.
 fn mark_of(p: &Project, input: &Value) -> String {
-    assert!(is_first(&p.store, Agent::Claude, input).unwrap());
+    assert!(is_first(&p.store, Agent::Claude, input, 1).unwrap());
     let turn: String = p.store.conn.query_row("SELECT turn FROM gates", [], |row| row.get(0)).unwrap();
     turn[..=turn.rfind(':').unwrap()].to_owned()
 }
@@ -276,4 +234,193 @@ fn subagents_start_knowing_the_project() {
     fs::write(p.store.root.join("src/b.py"), "b = 1\n").unwrap();
     assert_eq!(start("general-purpose", "a2"), first);
     assert_eq!(start("Explore", "a3"), "");
+}
+
+/// A chat of its own beside the others of the project, with Claude Code's record of it.
+struct Chat<'a> {
+    p: &'a Project,
+    id: &'a str,
+}
+
+impl Chat<'_> {
+    fn record(&self) -> PathBuf {
+        self.p.dir.path().join(format!("{}.jsonl", self.id))
+    }
+
+    fn write(&self, lines: &[Value]) {
+        let text = lines.iter().map(|line| line.to_string() + "\n").collect::<String>();
+        fs::write(self.record(), text).unwrap();
+    }
+
+    fn send(&self, event: &str, mut fields: Value) -> String {
+        fields["session_id"] = self.id.into();
+        fields["hook_event_name"] = event.into();
+        fields["cwd"] = self.p.store.root.to_str().unwrap().into();
+        fields["transcript_path"] = self.record().to_str().unwrap().into();
+        let answer: Value = serde_json::from_str(&respond(&self.p.store, Agent::Claude, &fields).unwrap()).unwrap();
+        answer["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default().to_owned()
+    }
+
+    fn start(&self, source: &str) -> String {
+        self.send("SessionStart", json!({"source": source}))
+    }
+
+    fn ask(&self, prompt: &str) -> String {
+        self.send("UserPromptSubmit", json!({"prompt": prompt}))
+    }
+
+    fn said(&self) -> Vec<(String, Option<String>, String)> {
+        let events = self.p.store.recent_events(Some(self.id), 50).unwrap();
+        events.into_iter().rev().map(|event| (event.kind, event.tool, event.body)).collect()
+    }
+}
+
+fn user(words: &str) -> Value {
+    json!({"type": "user", "timestamp": "2026-01-31T10:20:30.456Z", "message": {"content": words}})
+}
+
+fn agent_says(words: &str) -> Value {
+    json!({"type": "assistant", "timestamp": "2026-01-31T10:20:31.456Z", "message": {"content": [{"type": "text", "text": words}]}})
+}
+
+#[test]
+fn a_new_chat_hears_the_last_one_without_a_call() {
+    let p = project();
+    let (old, new) = (Chat { p: &p, id: "old" }, Chat { p: &p, id: "new" });
+    assert_eq!(old.start("startup"), "", "the first chat of a project has nothing before it");
+    assert_eq!(old.ask("Prices are always whole cents, never floats"), "");
+    old.send("Stop", json!({"last_assistant_message": "The price module uses cents. The invoice page is left."}));
+
+    let text = new.start("startup");
+    assert!(text.contains("Prices are always whole cents, never floats"), "{text}");
+    assert!(text.contains("The invoice page is left."), "{text}");
+    assert!(chars(&text) < ANSWER_CHARS);
+    let first = new.ask("Go on");
+    assert!(!first.contains("whole cents"), "never twice: {first}");
+    // Chats that have their history, and those that help one, hear nothing.
+    assert_eq!(Chat { p: &p, id: "back" }.start("resume"), "");
+    assert_eq!(Chat { p: &p, id: "back" }.ask("Go on"), "");
+    assert!(!new.send("SessionStart", json!({"source": "startup", "agent_id": "a1"})).contains("whole cents"));
+    assert!(Chat { p: &p, id: "clear" }.start("clear").contains("whole cents"));
+}
+
+#[test]
+fn a_chat_closed_in_the_middle_is_carried_on() {
+    let p = project();
+    let (cut, new) = (Chat { p: &p, id: "cut-1" }, Chat { p: &p, id: "new" });
+    cut.start("startup");
+    cut.ask("Move the shop to euros");
+    let queued = json!({"type": "attachment", "timestamp": "2026-01-31T10:21:30Z",
+        "attachment": {"type": "queued_command", "commandMode": "prompt", "origin": {"kind": "human"}, "prompt": "Keep the old rates"}});
+    cut.write(&[user("Move the shop to euros"), agent_says("The table is done; now the pages"), queued.clone()]);
+
+    let text = new.start("startup");
+    assert!(text.contains("Keep the old rates") && text.contains("The table is done; now the pages"), "{text}");
+    let unfinished = ("reply".to_owned(), Some("Unfinished".to_owned()), "The table is done; now the pages".to_owned());
+    assert_eq!(cut.said().last(), Some(&unfinished));
+    Chat { p: &p, id: "again" }.start("startup");
+    assert_eq!(cut.said().len(), 3, "looking twice keeps it once");
+
+    // It was only at work in another window, and ends its turn.
+    cut.write(&[user("Move the shop to euros"), agent_says("The table is done; now the pages"), queued, agent_says("All in euros")]);
+    cut.send("Stop", json!({"last_assistant_message": "All in euros"}));
+    let said: Vec<String> = cut.said().into_iter().map(|(_, _, body)| body).collect();
+    assert_eq!(said, ["Move the shop to euros", "Keep the old rates", "All in euros"]);
+}
+
+#[test]
+fn what_another_chat_says_after_the_start_comes_with_the_first_prompt() {
+    let p = project();
+    let (open, other) = (Chat { p: &p, id: "open" }, Chat { p: &p, id: "other" });
+    assert_eq!(open.start("startup"), "");
+    other.start("startup");
+    other.ask("The logo is green from now on");
+    other.send("Stop", json!({"last_assistant_message": "Green it is"}));
+    let first = open.ask("Make the page");
+    assert!(first.contains("The logo is green from now on"), "{first}");
+    assert!(!open.ask("And the footer").contains("THE PERSON SAID"));
+}
+
+#[test]
+fn a_chat_that_was_left_alone_hears_what_happened_meanwhile() {
+    let p = project();
+    let (old, other) = (Chat { p: &p, id: "old" }, Chat { p: &p, id: "other" });
+    old.start("startup");
+    old.ask("Paint the door");
+    old.send("Stop", json!({"last_assistant_message": "Painted"}));
+    assert_eq!(old.start("resume"), "", "nothing happened meanwhile");
+    other.start("startup");
+    other.ask("The door is red from now on");
+    assert_eq!(old.start("resume"), "", "the other chat has finished nothing yet");
+    other.send("Stop", json!({"last_assistant_message": "The door is red"}));
+    assert_eq!(old.ask("And the wall"), "", "both are at work side by side");
+
+    let later = |words: &str| {
+        other.ask(words);
+        other.send("Stop", json!({"last_assistant_message": "Done"}));
+        p.store.conn.execute("UPDATE events SET ts = ts - 3600000 WHERE session = 'old'", []).unwrap();
+    };
+    later("Windows stay white");
+    let told = old.ask("Go on");
+    assert!(told.contains("Windows stay white") && !told.contains("Paint the door"), "{told}");
+    assert_eq!(old.ask("Go on"), "", "once");
+    later("The roof is new");
+    assert!(old.start("resume").contains("The roof is new"));
+    assert_eq!(old.start("resume"), "", "once");
+}
+
+#[test]
+fn answers_and_tasks_of_a_turn_are_kept_with_it() {
+    let p = project();
+    let chat = Chat { p: &p, id: "s1" };
+    chat.start("startup");
+    chat.ask("Make the page");
+    let call = |id: &str, tool: &str, input: Value| {
+        json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": tool, "input": input}]}})
+    };
+    let lines = [
+        user("Make the page"),
+        call("q", "AskUserQuestion", json!({})),
+        json!({"type": "user", "toolUseResult": {"answers": {"Which colour?": "Green, key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"}},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "q", "content": "ok"}]}}),
+        call("t", "TodoWrite", json!({"todos": [{"content": "Footer", "status": "pending"}]})),
+    ];
+    chat.write(&lines);
+    for _ in 0..2 {
+        chat.send("Stop", json!({"last_assistant_message": ""}));
+    }
+    let said = chat.said();
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[1].2.starts_with("Question: Which colour?\nAnswer: Green") && !said[1].2.contains("abcdefghij"), "{said:?}");
+    assert_eq!(said[1].1.as_deref(), Some("AskUserQuestion"));
+    assert_eq!(said[2], ("tool".into(), Some("Todos".into()), "[ ] Footer".into()));
+}
+
+#[test]
+fn the_files_of_the_first_request_come_from_the_other_commands_once() {
+    let p = project();
+    fs::create_dir_all(p.store.root.join("src")).unwrap();
+    let body = "def invoice_total(rows):\n    return sum(rows)\n\n".repeat(150);
+    for name in ["invoice", "billing"] {
+        fs::write(p.store.root.join(format!("src/{name}.py")), format!("import billing\n{body}")).unwrap();
+    }
+    index::sync(&p.store, Duration::from_secs(20)).unwrap();
+    Chat { p: &p, id: "old" }.ask("Invoices are in cents");
+    let chat = Chat { p: &p, id: "new" };
+    chat.start("startup");
+    let part = |part: usize, prompt: &str| {
+        let input = json!({"hook_event_name": "UserPromptSubmit", "session_id": "new", "cwd": p.store.root, "prompt": prompt});
+        let answer: Value = serde_json::from_str(&more(&p.store, Agent::Claude, &input, part).unwrap()).unwrap();
+        answer["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default().to_owned()
+    };
+    let prompt = "Round the total in src/invoice.py";
+    let before: Vec<String> = (2..=PARTS).map(|at| part(at, prompt)).collect();
+    chat.ask(prompt);
+    let after: Vec<String> = (2..=PARTS).map(|at| part(at, prompt)).collect();
+    assert_eq!(before, after, "it does not matter which command is first");
+    assert!(before[0].contains("def invoice_total"), "{before:?}");
+    assert!(before.iter().all(|text| chars(text) < ANSWER_CHARS));
+    chat.send("Stop", json!({"last_assistant_message": "Done"}));
+    chat.ask("And now the footer");
+    assert!((2..=PARTS).all(|at| part(at, "And now the footer").is_empty()), "only the first request");
 }

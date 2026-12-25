@@ -49,6 +49,7 @@ list what is new. To update:
 
 - **With the install line:** run it again. It also renews the settings, skills and subagents of the agents you connected for every project.
 - **With `Memorie.dmg`:** replace the app, open it once, and run `memorie install claude`, or the agent you use, to renew them.
+  Until you run it, a new Claude Code chat gets what was said and where the work stands, but not the files its first request needs.
 
 If the window was open, quit it and open it again. From 0.1.3, a chat that is already open passes to the new version by itself; one started with
 0.1.2 or earlier has to be restarted once.
@@ -224,10 +225,10 @@ The index respects `.gitignore` and skips hidden files, dependencies, build fold
 and common names for secret files. Known kinds of secrets are removed before text is saved, but no filter catches
 every secret.
 
-A project folder that you rename or move on the same disk keeps its memory: it is found again with the next chat there, or with `memorie open`. If a database is damaged, Memorie sets it aside in the same folder and
+A project folder that you rename or move on the same disk keeps its memory: it is found again with the next chat there, or with `memorie open`. A project deleted and cloned again at the same path keeps it too. When another project takes the path of one you moved, each gets its own. If nothing tells which of two folders a memory belongs to, both have it. If a database is damaged, Memorie sets it aside in the same folder and
 starts a new one; it deletes nothing.
 
-Long command outputs share 256 MB in each project: past that, the text of the oldest is emptied first. Nothing else expires by itself. To erase a project's memory, disconnect its agents and use the bin button in the desktop
+Long command outputs share 256 MB in each project: past that, the text of the oldest is emptied first. What you and the agent said is never shortened, and nothing else expires by itself. To erase a project's memory, disconnect its agents and use the bin button in the desktop
 window, or close Memorie and delete its folder in `projects`. `memorie export` shows the project's id.
 
 [When text leaves your computer](PRIVACY.md#when-text-leaves-your-computer).

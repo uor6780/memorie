@@ -255,6 +255,8 @@ fn the_end_of_a_turn_is_never_given_back() {
 fn compacting_a_chat_allows_everything_to_be_sent_again() {
     let world = World::new("shop");
     world.run(&["open"], b"");
+    // The notes are saved while the chat is open: a chat that starts later hears them at its start.
+    world.hook("claude", "c1", "SessionStart", json!({"source": "startup"}));
     world.run(&["note", "The cart total is rounded once, at the end", "--kind", "decision"], b"");
     world.run(&["note", "Parcels leave the depot sealed", "--kind", "decision"], b"");
     let ask = || {
@@ -267,6 +269,10 @@ fn compacting_a_chat_allows_everything_to_be_sent_again() {
     assert!(!ask());
     world.hook("claude", "c1", "SessionStart", json!({"source": "compact"}));
     assert!(!ask(), "once per chat, compacted or not");
+    let later = world.hook("claude", "c2", "SessionStart", json!({"source": "startup"}));
+    assert!(context(&later).contains("once, at the end"), "{later}");
+    let asked = world.hook("claude", "c2", "UserPromptSubmit", json!({"prompt": "change how the cart total is rounded", "prompt_id": "q"}));
+    assert!(!context(&asked).contains("once, at the end"), "never twice: {asked}");
 }
 
 #[test]

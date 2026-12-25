@@ -15,8 +15,6 @@ const TOOL: &str = "SessionNote";
 /// The most a note may hold: about 700 tokens.
 const NOTE_CHARS: usize = 2_500;
 const NAME_CHARS: usize = 40;
-/// A note is offered to the next chat for this long.
-const RECENT_MS: i64 = 2 * 60 * 60 * 1_000;
 
 const SEARCH: &str = "Memorie: look up what the summary lacks with memory_search.";
 const SUMMARY: &str = "Override the default sections. The note below comes back whole after this compaction: repeat none of it.
@@ -130,23 +128,6 @@ pub fn after_compaction(store: &Store, input: &Value) -> Result<String> {
         Some(text) => format!("Your note of this chat (`memorie note --session 'Name: text'` changes a line):\n{text}\n{SEARCH}"),
         None => SEARCH.to_owned(),
     })
-}
-
-/// SessionStart with the source `clear`: one line, when another chat of this folder left a note not long ago.
-pub fn after_clear(store: &Store, input: &Value) -> Result<Option<String>> {
-    let last: Option<i64> = store
-        .conn
-        .prepare_cached(
-            "SELECT id FROM events WHERE tool = ?1 AND session <> ?2 AND ts >= ?3 AND body <> '' ORDER BY ts DESC LIMIT 1",
-        )?
-        .query_row(
-            params![TOOL, input["session_id"].as_str().unwrap_or_default(), store::now() - RECENT_MS],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(last.map(|id| {
-        format!("Memorie: only if the user goes on with the last chat, its goal and rules are in memory_open event:{id}.")
-    }))
 }
 
 fn find(store: &Store, session: &str) -> Result<Option<(i64, String)>> {
