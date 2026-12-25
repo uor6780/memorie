@@ -64,8 +64,19 @@ impl World {
     }
 
     fn run(&self, args: &[&str]) {
+        // Stands in for Claude Code's command, which not every computer has.
+        let tools = self.dir.path().join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(tools.join("claude"), "#!/bin/sh\n").unwrap();
+            fs::set_permissions(tools.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = std::env::var("PATH").unwrap_or_default();
         let done = Command::new(env!("CARGO_BIN_EXE_memorie"))
             .args(args)
+            .env("PATH", format!("{}:{path}", tools.display()))
             .current_dir(&self.project)
             .env("MEMORIE_HOME", self.dir.path().join("data"))
             .env("HOME", fs::canonicalize(self.dir.path()).unwrap())
