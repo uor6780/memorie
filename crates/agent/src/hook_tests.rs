@@ -141,10 +141,10 @@ fn known_errors_come_as_reference_data_once() {
     let report = RunReport { known_errors: vec![known], ..Default::default() };
     let input = json!({});
     let call = Call { store: &p.store, agent: Agent::Claude, session: "s1", input: &input };
-    let text = call.known_errors(&report).unwrap().unwrap();
+    let text = call.known_errors(&report, None).unwrap().unwrap();
     assert_eq!(text.matches("</memorie>").count(), 1);
     assert!(text.contains("Seen 2 times"));
-    assert_eq!(call.known_errors(&report).unwrap(), None);
+    assert_eq!(call.known_errors(&report, None).unwrap(), None);
 }
 
 #[test]

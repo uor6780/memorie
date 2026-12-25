@@ -3,10 +3,15 @@
 mod command;
 mod condense;
 mod errors;
+mod misfiled;
+mod place;
 mod redact;
 mod repeat;
 mod shape;
+mod suite;
 
+pub use misfiled::repair;
+pub use place::homes;
 pub use redact::{clean, redact, visible};
 
 use anyhow::Result;
@@ -114,12 +119,32 @@ fn worth(out: &str, short: String, id: i64) -> Option<String> {
     (saved >= MIN_SAVED && saved * 20 >= out.len()).then_some(short)
 }
 
+/// What a run says by itself, without saving anything: whether it was a check and whether it passed.
+pub fn judge(cmd: &str, out: &str, ok: Option<bool>) -> RunReport {
+    let command = Command::parse(cmd);
+    let ok = if command.check || command.program { result(&command, &condense::plain(out), ok) } else { ok };
+    RunReport { is_check: command.check, ok, ..RunReport::default() }
+}
+
 /// Saves the result of a check and the errors in it. Other commands are ignored, except crashes of
 /// the project's own program. `ok` is the exit status, when the agent reports it.
 pub fn record_run(
     store: &Store,
     session: &str,
     _agent: &str,
+    cmd: &str,
+    out: &str,
+    ok: Option<bool>,
+) -> Result<RunReport> {
+    record_run_from(store, session, &store.root, cmd, out, ok)
+}
+
+/// The same for a shell that started in `start`, which may be outside the project of `store`: `homes` says in
+/// which projects a command ran.
+pub fn record_run_from(
+    store: &Store,
+    session: &str,
+    start: &Path,
     cmd: &str,
     out: &str,
     ok: Option<bool>,
@@ -131,7 +156,10 @@ pub fn record_run(
     }
     let out = condense::plain(out);
     report.ok = result(&command, &out, ok);
-    let name = redact(&command.canonical);
+    let name = named(&redact(&command.canonical), start, &store.root);
+    // Errors come from the checks, when there are any.
+    let ran = place::checks(cmd, start);
+    let folder = ran.iter().rfind(|part| part.is_check == command.check).and_then(|part| part.folder.clone());
 
     store.atomic(|| {
         let previous = last_run(store, &name)?;
@@ -139,7 +167,7 @@ pub fn record_run(
         store.add_run(session, &name, report.ok)?;
         match report.ok {
             Some(true) => {
-                for error in known.iter().filter(|error| same_target(store, &error.command, &name)) {
+                for error in known.iter().filter(|error| closes(&store.root, &name, &store.root, error)) {
                     if store.close_error(error.id)? {
                         report.closed.push(error.id);
                     }
@@ -149,7 +177,7 @@ pub fn record_run(
             Some(false) => {
                 let mut seen = HashSet::new();
                 for found in errors::parse(&out) {
-                    let path = resolve(store, command.directory.as_deref(), &found)?;
+                    let path = resolve(store, folder.as_deref(), &found)?;
                     let fingerprint = errors::fingerprint(&found, path.as_deref());
                     if !seen.insert(fingerprint.clone()) {
                         continue;
@@ -184,17 +212,26 @@ pub fn record_run(
     Ok(report)
 }
 
-/// The same check or program in the same folder, even when run with other options.
-fn same_target(store: &Store, one: &str, other: &str) -> bool {
-    if one == other {
+/// Whether the pass of a command line proves that `error` is gone: it checked, in the same folders, everything the
+/// command of the error did, perhaps with other options or together with more. Each command starts in its folder.
+fn closes(pass_start: &Path, pass: &str, start: &Path, error: &ErrorRow) -> bool {
+    if pass == error.command && pass_start == start {
         return true;
     }
-    let (one, other) = (Command::parse(one), Command::parse(other));
-    let folder = |command: &Command| {
-        let path = store.root.join(command.directory.as_deref().unwrap_or("."));
-        path.canonicalize().unwrap_or(path)
-    };
-    one.target.is_some() && one.target == other.target && folder(&one) == folder(&other)
+    let passed = place::checks(pass, pass_start);
+    let mut failed = place::checks(&error.command, start);
+    failed.retain(|check| !suite::ignores(check, error.path.as_deref()));
+    !failed.is_empty() && failed.iter().all(|failed| passed.iter().any(|pass| suite::covers(pass, failed)))
+}
+
+/// The command as it runs from the root of the project, where it is read again later.
+fn named(command: &str, start: &Path, root: &Path) -> String {
+    let folders = |start: &Path| place::checks(command, start).into_iter().map(|check| check.folder).collect::<Vec<_>>();
+    if start == root || folders(start) == folders(root) {
+        return command.to_owned();
+    }
+    let start = start.strip_prefix(root).unwrap_or(start).to_string_lossy().into_owned();
+    format!("cd {} && {command}", command::visible_words(&[start]).join(""))
 }
 
 /// The command was wrong, not the program: a script that does not exist, bad arguments, or a module of
@@ -242,14 +279,14 @@ fn last_run(store: &Store, command: &str) -> Result<Option<(i64, Option<bool>)>>
 }
 
 /// Turns the path a tool printed into one relative to the project, when it belongs to it.
-fn resolve(store: &Store, directory: Option<&str>, found: &Found) -> Result<Option<String>> {
+fn resolve(store: &Store, folder: Option<&Path>, found: &Found) -> Result<Option<String>> {
     let Some(path) = found.path.as_deref() else { return Ok(None) };
     let path = Path::new(path);
     if path.is_absolute() {
         return Ok(store.rel_path(path));
     }
-    if let Some(directory) = directory {
-        let inside = store.root.join(directory).join(path);
+    if let Some(folder) = folder {
+        let inside = folder.join(path);
         if inside.exists() {
             return Ok(store.rel_path(&inside));
         }

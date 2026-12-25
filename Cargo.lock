@@ -52,6 +52,7 @@ dependencies = [
  "anyhow",
  "atlas",
  "block2",
+ "digest 0.1.2",
  "include_dir",
  "index",
  "keeper",

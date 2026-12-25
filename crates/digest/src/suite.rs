@@ -1,0 +1,191 @@
+//! Whether a check that passed includes another one that failed. Anything not understood does not count.
+
+use crate::place::Check;
+use std::{collections::BTreeSet, fs, path::Path};
+
+/// Whether `pass` proves that everything `failed` checks is fine now.
+pub(crate) fn covers(pass: &Check, failed: &Check) -> bool {
+    let Some(folder) = pass.folder.as_deref().filter(|_| pass.folder == failed.folder) else { return false };
+    pass.words == failed.words || includes(&pass.words, &failed.words, folder).unwrap_or(false)
+}
+
+/// Whether the error of a file cannot come from this check: a plain build does not read the tests.
+pub(crate) fn ignores(check: &Check, path: Option<&str>) -> bool {
+    let is_test = path.is_some_and(|path| path.ends_with(".rs") && (path.starts_with("tests/") || path.contains("/tests/")));
+    is_test
+        && matches!(check.words.get(..2), Some([tool, verb]) if tool == "cargo" && matches!(verb.as_str(), "build" | "b" | "run"))
+        && !check.words.iter().any(|word| matches!(word.as_str(), "--tests" | "--test" | "--all-targets"))
+}
+
+fn includes(pass: &[String], failed: &[String], folder: &Path) -> Option<bool> {
+    if pass.iter().chain(failed).any(|word| word.contains(['$', '`'])) {
+        return None;
+    }
+    let (tool, pass_args) = pass.split_first()?;
+    let failed_args = failed.strip_prefix(std::slice::from_ref(tool))?;
+    match tool.as_str() {
+        "cargo" => {
+            let (pass, failed) = (Cargo::read(pass_args)?, Cargo::read(failed_args)?);
+            let has_packages = pass.workspace
+                || !failed.workspace
+                    && pass.packages.is_empty() == failed.packages.is_empty()
+                    && failed.packages.is_subset(&pass.packages);
+            Some(!pass.is_partial && pass.setup == failed.setup && has_packages)
+        }
+        "pytest" => {
+            let (pass, failed) = (pytest(pass_args)?, pytest(failed_args)?);
+            let is_inside = |path: &String| {
+                Path::new(path).is_relative() && !path.starts_with("..")
+                    && (pass.paths.is_empty() || pass.paths.iter().any(|dir| Path::new(path).starts_with(dir)))
+            };
+            let is_whole = pass.paths.is_empty() || !failed.paths.is_empty();
+            Some(!pass.is_partial && is_whole && failed.paths.iter().all(is_inside) && !pytest_is_narrowed(folder))
+        }
+        "go" => {
+            let (pass, failed) = (go(pass_args)?, go(failed_args)?);
+            let is_here = |path: &String| path == "." || path.starts_with("./");
+            Some(!pass.is_partial && pass.paths == ["./..."] && failed.paths.iter().all(is_here))
+        }
+        "vitest" | "jest" => {
+            let skip = |args: &[String]| args.iter().filter(|arg| *arg != "run").cloned().collect::<Vec<_>>();
+            Some(skip(pass_args).is_empty() && by_name(&skip(failed_args)))
+        }
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            let script = pass.last()?;
+            let is_test = ["test", "unit", "e2e", "spec"].iter().any(|word| script.contains(word));
+            let is_plain = pass_args.len() == 1 || pass_args.len() == 2 && pass_args[0] == "run";
+            Some(is_test && is_plain && by_name(failed.strip_prefix(pass)?))
+        }
+        _ => None,
+    }
+}
+
+/// Only names of files and tests, which choose some of them.
+fn by_name(args: &[String]) -> bool {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-t" | "--testNamePattern" => _ = args.next(),
+            "--" => {}
+            _ if arg.starts_with('-') => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+#[derive(Default)]
+struct Cargo {
+    workspace: bool,
+    packages: BTreeSet<String>,
+    /// Features, profile and the like: with others, other code is tested.
+    setup: BTreeSet<String>,
+    is_partial: bool,
+}
+
+impl Cargo {
+    fn read(args: &[String]) -> Option<Self> {
+        let mut found = Self::default();
+        let mut is_test = false;
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let (option, value) = match arg.split_once('=') {
+                Some((option, value)) if arg.starts_with("--") => (option, Some(value.to_owned())),
+                _ => (arg.as_str(), None),
+            };
+            let mut value = || value.clone().or_else(|| args.next().cloned());
+            match option {
+                "test" | "t" if !is_test => is_test = true,
+                "--no-fail-fast" | "--locked" | "--offline" | "--frozen" => {}
+                "-j" | "--jobs" | "--target-dir" | "--message-format" => _ = value()?,
+                "--workspace" | "--all" => found.workspace = true,
+                "-p" | "--package" => _ = found.packages.insert(value()?),
+                "--test" | "--bin" | "--exclude" => {
+                    value()?;
+                    found.is_partial = true;
+                }
+                "--lib" | "--bins" | "--tests" | "--doc" => found.is_partial = true,
+                "--release" | "-r" => _ = found.setup.insert("--release".into()),
+                "--all-features" | "--no-default-features" => _ = found.setup.insert(option.into()),
+                "--features" | "-F" | "--profile" | "--target" | "--config" => {
+                    found.setup.insert(format!("{option}={}", value()?));
+                }
+                _ if option.starts_with('+') && !is_test => _ = found.setup.insert(option.into()),
+                "--" => break,
+                _ if option.starts_with('-') || !is_test => return None,
+                _ => found.is_partial = true,
+            }
+        }
+        // What is left goes to the test program.
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--show-output" => {}
+                "--test-threads" => _ = args.next()?,
+                _ if arg.starts_with("--test-threads=") => {}
+                "--exact" => found.is_partial = true,
+                "--skip" => {
+                    args.next()?;
+                    found.is_partial = true;
+                }
+                _ if arg.starts_with('-') => return None,
+                _ => found.is_partial = true,
+            }
+        }
+        is_test.then_some(found)
+    }
+}
+
+#[derive(Default)]
+struct Chosen {
+    paths: Vec<String>,
+    is_partial: bool,
+}
+
+fn pytest(args: &[String]) -> Option<Chosen> {
+    let mut found = Chosen::default();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-x" | "-s" | "-l" | "--exitfirst" | "--no-header" | "--ff" | "--failed-first" => {}
+            "-n" | "--maxfail" | "--tb" => _ = args.next()?,
+            _ if ["-r", "--maxfail=", "--durations="].iter().any(|start| arg.starts_with(start)) => {}
+            "--lf" | "--last-failed" | "--sw" => found.is_partial = true,
+            "-k" | "-m" => {
+                args.next()?;
+                found.is_partial = true;
+            }
+            _ if arg.starts_with('-') => return None,
+            _ => found.paths.push(arg.trim_start_matches("./").trim_end_matches('/').replacen("::", "/", 1)),
+        }
+    }
+    Some(found)
+}
+
+/// Whether the project's own settings may leave tests out of a run without options.
+fn pytest_is_narrowed(folder: &Path) -> bool {
+    ["pyproject.toml", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg"].iter().any(|name| {
+        fs::read_to_string(folder.join(name)).is_ok_and(|text| {
+            ["testpaths", "addopts", "norecursedirs", "python_files"].iter().any(|option| text.contains(option))
+        })
+    })
+}
+
+fn go(args: &[String]) -> Option<Chosen> {
+    let mut found = Chosen::default();
+    let mut args = args.strip_prefix(&["test".to_owned()])?.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-failfast" => {}
+            "-count" | "-timeout" => _ = args.next()?,
+            "-run" => {
+                args.next()?;
+                found.is_partial = true;
+            }
+            _ if arg.starts_with("-count=") || arg.starts_with("-timeout=") => {}
+            _ if arg.starts_with("-run=") => found.is_partial = true,
+            _ if arg.starts_with('-') => return None,
+            _ => found.paths.push(arg.clone()),
+        }
+    }
+    Some(found)
+}

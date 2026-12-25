@@ -472,6 +472,9 @@ impl Watch {
                     && !self.stores.contains_key(&project.id)
                     && let Ok(store) = Store::open(&project.root)
                 {
+                    if let Err(error) = digest::repair(&store) {
+                        eprintln!("cannot repair the errors of {}: {error:#}", project.name);
+                    }
                     self.stores.insert(project.id.clone(), (store, 0));
                 }
             }

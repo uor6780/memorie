@@ -24,7 +24,7 @@ pub use launch::launch;
 pub use install::{Installed, install, install_with, installed, savings, uninstall};
 pub use savings::Savings;
 pub use path::{command_name, link_command};
-pub use join::{check_place, check_root, command, find_client, install_launcher, is_copy, launcher, newer_app};
+pub use join::{check_place, check_root, command, find_client, install_launcher, is_copy, kept_newer, launcher, newer_app};
 pub use options::{ConnectOption, Kind, Manual, connect_options};
 
 use anyhow::{Error, bail};

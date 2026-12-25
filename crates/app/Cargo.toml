@@ -13,6 +13,7 @@ path = "src/main.rs"
 store.workspace = true
 index.workspace = true
 agent.workspace = true
+digest.workspace = true
 atlas.workspace = true
 keeper.workspace = true
 meter.workspace = true

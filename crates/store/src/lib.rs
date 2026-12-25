@@ -546,6 +546,39 @@ impl Store {
         )? > 0)
     }
 
+    /// Brings an open error of another memory with its history. `None` when this memory already has it, which then
+    /// only learns that it is older.
+    pub fn adopt_error(&self, error: &ErrorRow) -> Result<Option<i64>> {
+        self.atomic(|| {
+            let added = self.conn.execute(
+                "INSERT OR IGNORE INTO errors
+                   (fingerprint, message, path, line, command, first_ts, last_ts, seen, reopened)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    error.fingerprint,
+                    error.message,
+                    error.path,
+                    error.line,
+                    error.command,
+                    error.first_ts,
+                    error.last_ts,
+                    error.seen,
+                    error.reopened
+                ],
+            )?;
+            if added == 0 {
+                self.conn.execute(
+                    "UPDATE errors SET first_ts = min(first_ts, ?2) WHERE fingerprint = ?1",
+                    params![error.fingerprint, error.first_ts],
+                )?;
+                return Ok(None);
+            }
+            let id = self.conn.last_insert_rowid();
+            self.index_error(id)?;
+            Ok(Some(id))
+        })
+    }
+
     /// Whether an error still says something about the project.
     pub fn is_live_error(&self, id: i64) -> Result<bool> {
         Ok(self

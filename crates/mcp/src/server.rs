@@ -53,7 +53,9 @@ impl Server {
     }
 
     pub fn for_project(root: &Path) -> Result<Self> {
-        Ok(Self::with(Projects::fixed(Store::open(root)?, false)))
+        let store = Store::open(root)?;
+        let _ = digest::repair(&store);
+        Ok(Self::with(Projects::fixed(store, false)))
     }
 
     /// Finds the project from the current folder, the client's roots or the agent's own words.

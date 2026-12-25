@@ -79,6 +79,8 @@ fn answer(agent: Agent, input: &str) -> Result<String> {
     }
     let store = Store::open(&root)?;
     store.conn.busy_timeout(WRITE_WAIT)?;
+    // Tried again by the next hook when another process is writing.
+    let _ = digest::repair(&store);
     if connect::status(&root, agent) && !is_first(&store, agent, &input)? {
         return Ok("{}".to_owned());
     }
@@ -137,6 +139,17 @@ fn respond(store: &Store, agent: Agent, input: &Value) -> Result<String> {
         _ => None,
     };
     Ok(answer.unwrap_or_else(|| json!({})).to_string())
+}
+
+/// A command that was saved.
+struct Run {
+    /// The event with the original output.
+    event: i64,
+    report: RunReport,
+    /// The redacted output.
+    text: String,
+    /// The memory with its errors, when it is not the one of the chat.
+    place: Option<Store>,
 }
 
 struct Call<'a> {
@@ -356,13 +369,13 @@ impl Call<'_> {
         let Some(output) = tools::output(self.agent, command, response) else {
             return Ok(None);
         };
-        let (event, report, text) = self.save_run(command, &output.text, output.ok)?;
+        let Run { event, report, text, place } = self.save_run(command, &output.text, output.ok)?;
         // An agent that knows it failed says so, or sends another event.
         if report.ok != Some(false) && response["interrupted"] != true {
             let (root, command) = (self.store.root.clone(), command.to_owned());
             within(SHORTEN_LIMIT, move || share::after_command(&root, &command));
         }
-        let known = self.known_errors(&report)?;
+        let known = self.known_errors(&report, place.as_ref())?;
         // Codex can only swap the text by reporting a failure, so successes stay as they are.
         let may_condense = self.agent == Agent::Claude || report.ok == Some(false);
         let short = may_condense
@@ -400,56 +413,74 @@ impl Call<'_> {
         }
         let command = self.input["tool_input"]["command"].as_str().unwrap_or_default();
         let ok = (self.input["is_interrupt"] != true).then_some(false);
-        let (_, report, _) = self.save_run(command, self.text("error"), ok)?;
-        let known = self.known_errors(&report)?;
+        let Run { report, place, .. } = self.save_run(command, self.text("error"), ok)?;
+        let known = self.known_errors(&report, place.as_ref())?;
         self.context(known)
     }
 
-    /// Returns the event with the original output, what the run changed and the redacted output.
-    fn save_run(
-        &self,
-        command: &str,
-        output: &str,
-        ok: Option<bool>,
-    ) -> Result<(i64, RunReport, String)> {
+    /// The command and its output stay in the project of the chat. What it says about a project, the errors it
+    /// shows or closes, goes to the one where it ran, and nowhere when that is not a known project.
+    fn save_run(&self, command: &str, output: &str, ok: Option<bool>) -> Result<Run> {
+        let homes = digest::homes(command, self.folder(), &self.store.root);
         let command = digest::redact(command);
-        let output = digest::redact(output);
+        let text = digest::redact(output);
+        let event = NewEvent {
+            session: self.session.to_owned(),
+            agent: self.agent.to_string(),
+            kind: "tool".to_owned(),
+            tool: Some("Bash".to_owned()),
+            path: None,
+            title: shorten(first_line(&command), TITLE_CHARS),
+            body: format!("$ {command}\n{text}"),
+        };
+        let mut run = Run { event: 0, report: digest::judge(&command, &text, ok), text, place: None };
+        let is_here = homes.iter().flatten().any(|home| *home == self.store.root);
         self.store.atomic(|| {
-            let event = self.store.add_event(&NewEvent {
-                session: self.session.to_owned(),
-                agent: self.agent.to_string(),
-                kind: "tool".to_owned(),
-                tool: Some("Bash".to_owned()),
-                path: None,
-                title: shorten(first_line(&command), TITLE_CHARS),
-                body: format!("$ {command}\n{output}"),
-            })?;
-            let mut report = digest::record_run(
-                self.store,
-                self.session,
-                self.agent.as_str(),
-                &command,
-                &output,
-                ok,
-            )?;
-            // A one-off script that fails is no error of the project. Nothing would ever close it, and
-            // every new chat would hear about it.
-            if !report.is_check {
-                for error in report.new_errors.iter().chain(&report.known_errors).filter(|error| error.path.is_none()) {
-                    self.store.close_error(error.id)?;
-                }
-                report.known_errors.retain(|error| error.path.is_some());
+            run.event = self.store.add_event(&event)?;
+            // A pass counts everywhere it ran. Anything else has to come from one place.
+            if is_here && (homes.len() == 1 || run.report.ok == Some(true)) {
+                run.report = self.save_report(self.store, &command, &run.text, ok)?;
             }
-            Ok((event, report, output))
-        })
+            Ok(())
+        })?;
+        if homes.len() == 1 || run.report.ok == Some(true) {
+            for home in homes.iter().flatten().filter(|home| **home != self.store.root) {
+                // Another project's memory may be busy or damaged; this chat goes on.
+                let saved = Store::open(home).and_then(|store| {
+                    store.conn.busy_timeout(WRITE_WAIT)?;
+                    let report = store.atomic(|| self.save_report(&store, &command, &run.text, ok))?;
+                    Ok((store, report))
+                });
+                if let Ok((store, report)) = saved
+                    && !is_here
+                {
+                    (run.place, run.report) = (Some(store), report);
+                }
+            }
+        }
+        Ok(run)
+    }
+
+    fn save_report(&self, store: &Store, command: &str, output: &str, ok: Option<bool>) -> Result<RunReport> {
+        let mut report = digest::record_run_from(store, self.session, self.folder(), command, output, ok)?;
+        // A one-off script that fails is no error of the project. Nothing would ever close it, and
+        // every new chat would hear about it.
+        if !report.is_check {
+            for error in report.new_errors.iter().chain(&report.known_errors).filter(|error| error.path.is_none()) {
+                store.close_error(error.id)?;
+            }
+            report.known_errors.retain(|error| error.path.is_some());
+        }
+        Ok(report)
     }
 
     /// Reminds the agent of errors that were seen before and of what was already tried.
-    fn known_errors(&self, report: &RunReport) -> Result<Option<String>> {
+    fn known_errors(&self, report: &RunReport, place: Option<&Store>) -> Result<Option<String>> {
+        let store = place.unwrap_or(self.store);
         let mut lines = Vec::new();
         for error in report.known_errors.iter().take(KNOWN_ERRORS) {
             let item = format!("error:{}:{}", error.id, error.reopened);
-            if !self.store.mark_sent(self.session, &item)? {
+            if !store.mark_sent(self.session, &item)? {
                 continue;
             }
             let mut line = format!(
@@ -463,9 +494,9 @@ impl Call<'_> {
             }
             lines.push(line);
             let Some(path) = &error.path else { continue };
-            for note in self.store.notes_for_path(path)? {
+            for note in store.notes_for_path(path)? {
                 if note.kind == "failed_attempt"
-                    && self.store.mark_sent(self.session, &format!("note:{}", note.id))?
+                    && store.mark_sent(self.session, &format!("note:{}", note.id))?
                 {
                     lines.push(format!("- Already tried: {}", shorten(&note.text, 400)));
                 }

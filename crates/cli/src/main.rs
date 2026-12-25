@@ -213,6 +213,7 @@ fn run(command: &str, words: Vec<String>) -> Result<()> {
             let client = args.word("an agent; see memorie agents")?;
             args.finish()?;
             let exe = agent::install_launcher(&program()?)?;
+            tell_newer(&mut out)?;
             let is_automatic = agent::clients()
                 .iter()
                 .any(|known| known.id == client && known.scope == agent::Scope::Project);
@@ -485,7 +486,10 @@ fn existing(start: &Path, root: &Path) -> Result<Store> {
         "there is no Memorie project in {}; 'memorie open' adds it",
         root.display()
     );
-    Store::open(&root)
+    let store = Store::open(&root)?;
+    // Tried again later when another process is writing.
+    let _ = digest::repair(&store);
+    Ok(store)
 }
 
 fn known(name: &str) -> Result<(&'static str, &'static str)> {
@@ -509,8 +513,16 @@ fn program() -> Result<PathBuf> {
     Ok(exe)
 }
 
-/// Says that the app was updated but not opened, so agents still run the command of the one before.
+/// Says when agents run another version than this one: a newer one, or the one before an update that was not opened.
 fn tell_newer(out: &mut impl Write) -> Result<()> {
+    if let Some(version) = agent::kept_newer() {
+        writeln!(
+            out,
+            "Agents keep using Memorie {version}, which is newer than this one ({}).",
+            env!("CARGO_PKG_VERSION")
+        )?;
+        return Ok(());
+    }
     if let Some(app) = agent::newer_app() {
         writeln!(out, "Agents still use the Memorie from before {} changed; open it once to update them.", app.display())?;
     }
