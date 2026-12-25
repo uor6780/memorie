@@ -71,6 +71,8 @@ Usage: memorie <command>
   export                       Print the project's memory as JSON
   mcp                          Serve the memory over MCP, for any client
   hook <claude|codex>          Handle an agent's hook (used by agents)
+  update                       Install the newest version now. Memorie also does it by itself, once a day at most
+      --check  Only say if there is one      --off  Not by itself      --on  By itself again
   version                      Print the version
   help [command]               Show this text, or only the part about one command
 
@@ -106,6 +108,13 @@ fn main() -> ExitCode {
     if command == "hook" {
         let words: Vec<String> = words.map(|word| word.to_string_lossy().into_owned()).collect();
         hook(&words);
+        return ExitCode::SUCCESS;
+    }
+    let words: Vec<OsString> = words.collect();
+    if command == "update" && words.iter().any(|word| word == "--auto") {
+        // It runs unseen, so it says nothing and never fails.
+        panic::set_hook(Box::new(|_| {}));
+        let _ = panic::catch_unwind(|| update::auto(&agent::launchers()?));
         return ExitCode::SUCCESS;
     }
     let words = iter::once(command).chain(words).map(OsString::into_string).collect::<Result<Vec<_>, _>>();
@@ -226,6 +235,20 @@ fn run(command: &str, words: &[String]) -> Result<()> {
         "--version" | "-V" | "version" => {
             args.finish()?;
             writeln!(out, "memorie {}", env!("CARGO_PKG_VERSION"))?;
+        }
+        "update" => {
+            let (check, off, on) = (args.flag("--check"), args.flag("--off"), args.flag("--on"));
+            args.finish()?;
+            anyhow::ensure!(u8::from(check) + u8::from(off) + u8::from(on) <= 1, "choose one of --check, --off and --on");
+            let said = if off || on {
+                update::set_on(on)?;
+                if on { "New versions install themselves." } else { "New versions no longer install themselves; 'memorie update' does it." }.to_owned()
+            } else if check {
+                update::check()?
+            } else {
+                update::now(&agent::launchers()?)?
+            };
+            writeln!(out, "{said}")?;
         }
         "open" => {
             let start = args.next_word().map_or(start, PathBuf::from);

@@ -30,7 +30,8 @@ In our tests the new chat did the work right 12 times of 12. [Every run, and whe
 telemetry: nothing it stores is sent to us.
 
 - **You control it.** Read, export or erase what it knows, and disconnect any agent, whenever you want.
-- **You decide when to update.** New versions improve it, and none installs itself.
+- **It updates itself.** Once a day at most it asks our site for a new version, checks its signature and installs it. The request carries nothing
+  about you or your projects; the web host sees the connection, like any web server. `memorie update --off` turns it off.
 - **It is secured.** Known kinds of passwords and keys are removed before text is saved, only your user account can open the memory's folder, and
   the installer checks every download before using it.
 
@@ -70,7 +71,7 @@ downloads, so the app opens without its warning. Then connect Claude Code, once 
 ```
 
 Start a new chat in any Git project and it appears in Memorie. `uninstall claude` in place of `install claude` takes the connection
-back out. To do both steps at once, end the first line with `sh -s -- --connect claude`. To update, run the first line again.
+back out. To do both steps at once, end the first line with `sh -s -- --connect claude`. New versions then install themselves.
 
 **Or with the disk image:** [download Memorie.dmg](https://getmemorie.pages.dev/Memorie.dmg), drag it to Applications and open it. Apple
 has not signed it, so allow the first opening in System Settings, Privacy & Security, Open Anyway. You can also

@@ -9,7 +9,8 @@ no telemetry, and the makers of Memorie receive nothing from the program.
 - **Erase it:** a project, with the bin button in the window; everything, by [deleting one folder](trust.md#remove-everything). It is kept
   until you do, except the oldest long command outputs, [past 256 MB in a project](usage.md#what-is-stored-and-where).
 - **Disconnect it:** `memorie uninstall <agent>`.
-- **Update it when you want.** New versions improve Memorie. It never looks for them or installs them by itself: [you do](usage.md#update).
+- **Choose how it updates.** New versions install themselves. `memorie update --off` stops that, and then it asks for nothing; `memorie update` installs one
+  by hand. [How](usage.md#update).
 
 ## What it keeps
 
@@ -32,7 +33,10 @@ no telemetry, and the makers of Memorie receive nothing from the program.
   indexed. [What that covers](trust.md#redaction).
 - **Access:** the folder and its databases can be opened only by your user account. They are not encrypted by Memorie; FileVault, in the
   settings of your Mac, encrypts the whole disk.
-- **Network:** the program has no code to open connections, and its window can load nothing from outside.
+- **Network:** once a day at most, it runs the `curl` of macOS to ask getmemorie.pages.dev for a new version, and downloads it if there is one. The
+  request carries nothing about you, your computer or your projects. As with any page, Cloudflare, which hosts the site, sees the connection and
+  the address it comes from. Its window can load nothing from outside.
+- **Updates:** a new version is installed only if it is signed with the key of Memorie's releases. [What is checked](trust.md#network).
 - **Downloads:** the installer checks the SHA-256 and the app's signature seal, and every release from 0.1.1 carries
   [proof of the source it was built from](trust.md#check-it-yourself).
 
@@ -45,4 +49,4 @@ no telemetry, and the makers of Memorie receive nothing from the program.
    `memorie share --off`. Whoever can read the repository can read them, and copies stay there. You join a map only if you say yes: your agent
    recommends it once, and a no is remembered. Prompts, replies, command output and errors are never part of it. [What is shared](trust.md#sharing-the-map).
 
-The website and the downloads are served by Cloudflare, and the source by GitHub. They see the request, as with any page.
+The website, the downloads and the daily question for a new version are served by Cloudflare, and the source by GitHub. They see the request, as with any page.

@@ -3,10 +3,12 @@
 mod assets;
 mod check;
 mod clipboard;
+mod look;
 #[cfg(target_os = "macos")]
 mod menu;
 #[cfg(target_os = "macos")]
 mod unseen;
+mod updates;
 mod worker;
 
 use anyhow::{Context, Result, bail};
@@ -82,6 +84,8 @@ fn run(mut check: Option<Check>) -> Result<()> {
         .with_title("Memorie")
         .with_inner_size(LogicalSize::new(1240.0, 800.0))
         .with_min_inner_size(LogicalSize::new(860.0, 560.0))
+        // The page, the title bar and the window follow the theme of the app, so nothing opens in the other one.
+        .with_theme(look::chosen())
         // A check is never seen and never takes the keyboard.
         .with_visible(shown)
         .with_focused(shown)
@@ -170,6 +174,10 @@ fn run(mut check: Option<Check>) -> Result<()> {
         check::clock(proxy.clone());
     }
 
+    if shown {
+        updates::start();
+    }
+
     let mut gone: Vec<Instant> = Vec::new();
     events.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
@@ -228,6 +236,22 @@ fn run(mut check: Option<Check>) -> Result<()> {
                         }
                     }
                     Command::Copy { agent, manual } => job(Job::Copy(agent, manual)),
+                    Command::Theme { dark } => {
+                        let theme = if dark { Theme::Dark } else { Theme::Light };
+                        window.set_theme(Some(theme));
+                        let _ = view.set_background_color(background(theme));
+                        if let Err(error) = look::choose(theme) {
+                            evaluate(&worker::message(&format!("{error:#}")));
+                        }
+                    }
+                    Command::Restart if check.is_none() => match updates::reopen() {
+                        Ok(()) => *flow = ControlFlow::Exit,
+                        Err(error) => {
+                            eprintln!("cannot restart: {error:#}");
+                            evaluate(&worker::message("Memorie could not restart. Quit it and open it again"));
+                        }
+                    },
+                    Command::Restart => {}
                     Command::Visible(on) => job(Job::Visible(on)),
                     Command::Connecting(on) => job(Job::Connecting(on)),
                     Command::Forget { project } => job(Job::Forget(project)),

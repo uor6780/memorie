@@ -33,6 +33,11 @@ pub fn launcher() -> Result<PathBuf> {
     Ok(base.join("bin").join(PROGRAM))
 }
 
+/// Every place where agents may look for the program: the launcher, and the one that earlier versions named.
+pub fn launchers() -> Result<Vec<PathBuf>> {
+    Ok(vec![launcher()?, store::data_dir()?.join("bin").join(PROGRAM)])
+}
+
 /// Refuses a program in a disk image, or in the temporary place macOS runs a download from: every agent would
 /// lose it when the image is ejected.
 pub fn check_place(exe: &Path) -> Result<()> {
@@ -89,15 +94,7 @@ pub fn newer_app() -> Option<PathBuf> {
     (!is_same).then(|| app.to_owned())
 }
 
-/// A version, in an order where `1.2.0-beta` comes before `1.2.0`.
 type Version = (u64, u64, u64, bool);
-
-fn version(text: &str) -> Option<Version> {
-    let (numbers, is_final) = text.split_once('-').map_or((text, true), |(numbers, _)| (numbers, false));
-    let mut numbers = numbers.split('.').map(|number| number.parse().ok());
-    let found = (numbers.next()??, numbers.next()??, numbers.next()??, is_final);
-    numbers.next().is_none().then_some(found)
-}
 
 /// The version a program carries in its file. The ones up to 0.1.2 carry none.
 fn version_in(program: &[u8]) -> Option<Version> {
@@ -105,7 +102,7 @@ fn version_in(program: &[u8]) -> Option<Version> {
     while let Some(at) = rest.windows(MARK.len()).position(|part| part == MARK.as_bytes()) {
         rest = &rest[at + MARK.len()..];
         let text = rest.split(|&byte| byte == b';').next().filter(|text| text.len() < 40);
-        if let Some(found) = text.and_then(|text| version(std::str::from_utf8(text).ok()?)) {
+        if let Some(found) = text.and_then(|text| update::version(std::str::from_utf8(text).ok()?)) {
             return Some(found);
         }
     }

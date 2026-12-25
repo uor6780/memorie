@@ -5,7 +5,7 @@ Please do not open a public issue for a security problem. Report it in private w
 
 ## Supported versions
 
-Only the latest version gets fixes. Memorie does not update itself: [install the new version](../docs/usage.md#update) when you choose.
+Only the latest version gets fixes. Memorie [updates itself](../docs/usage.md#update) unless you turn that off.
 
 ## What to expect
 
@@ -19,8 +19,8 @@ an agent, its provider or a dependency belong to their own projects, unless Memo
 
 ## What protects your memory
 
-It stays on your computer, in a folder that only your user account can open. Known kinds of secrets are removed before saving, the program has no
-code to open network connections, and the installer checks each download. Nobody else, the makers of Memorie included, has a copy.
+It stays on your computer, in a folder that only your user account can open. Known kinds of secrets are removed before saving, the program
+connects only through `curl`, to ask for new versions, and `git`, for shared maps, and every download is checked. Nobody else, the makers of Memorie included, has a copy.
 
 ## Threat model
 
@@ -32,7 +32,7 @@ code to open network connections, and the installer checks each download. Nobody
 | Secrets in the memory | Removes known kinds before saving and skips files that usually hold them | Unknown kinds get through, and the database is not encrypted |
 | A malicious repository | Does not run the project's code. Refuses project settings that are links to places outside, turns off Git's `fsmonitor`, and ignores a `.memorie/` folder until you connect it | Its text is indexed and can reach an agent. `connect` approves the server name `memorie`, so review changes to a shared `.mcp.json` |
 | Other users of the computer | Creates the databases for your user only | An administrator, or any program running as you, can read them |
-| A replaced download | Publishes a SHA-256 and, from 0.1.1, build provenance from GitHub Actions | There is no Apple Developer ID signature. The checksum comes from the same site as the download |
+| A replaced download | Publishes a SHA-256 and, from 0.1.1, build provenance from GitHub Actions | Updates by themselves also need the signature of the release key. There is no Apple Developer ID signature. The first install has only the checksum, which comes from the same site as the download |
 
 [What Memorie writes and how to check it](../docs/trust.md), [privacy](../docs/PRIVACY.md) and
 [dependencies](../docs/THIRD_PARTY.md).

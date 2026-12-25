@@ -1,5 +1,5 @@
 /* Drives the interface in a headless Chrome shell: node ui/test/run.mjs [folder for captures]
-   CHROME sets another browser, and ONLY=moving, ONLY=camera, ONLY=steady, ONLY=tidy or ONLY=home runs just that part. The page is served from memory with the fixture in place of the app's data.js. */
+   CHROME sets another browser, and ONLY=moving, ONLY=camera, ONLY=steady, ONLY=tidy, ONLY=theme or ONLY=home runs just that part. The page is served from memory with the fixture in place of the app's data.js. */
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync} from 'node:fs';
@@ -39,6 +39,25 @@ const last = async () => JSON.stringify(await js('sent.at(-1)')), seen = sel => 
 
 
 const key = async (k, code, modifiers) => { for (const type of ['rawKeyDown','keyUp']) await cdp('Input.dispatchKeyEvent', {type, key:k, code, windowsVirtualKeyCode:k.toUpperCase().charCodeAt(0), modifiers}); };
+
+/* The button only asks: the app changes the window, and the page follows the window. */
+async function themes() {
+  const set = value => cdp('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme', value}]}), name = () => js('document.querySelector("#theme").getAttribute("aria-label")');
+  const size = (width, height) => cdp('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor:shots ? 3 : 1, mobile:false});
+  const covers = () => js(`(() => { const t = document.querySelector('#theme').getBoundingClientRect(); return [...document.querySelectorAll('button,a,.hc-card')].filter(e => e.id !== 'theme' && e.checkVisibility({visibilityProperty:true})).filter(e => { const r = e.getBoundingClientRect(), p = e.closest('#list')?.getBoundingClientRect(), b = p ? Math.min(r.bottom, p.bottom) : r.bottom; return r.width && r.left < t.right && r.right > t.left && r.top < t.bottom && b > t.top; }).map(e => e.id || e.className).join(); })()`);
+  await set('light');
+  for (const [w,h] of [[1240,800],[860,560]]) for (const [page,hash] of [['home','#home'],['map','#project/driftmap']]) {
+    await size(w,h); await open('few', hash); await wait(1500);
+    for (const fold of ['open','folded']) { if (fold === 'folded') { await click('#fold'); await wait(900); }
+      for (const [now,next] of [['light','dark'],['dark','light']]) { await set(now); await wait(900); const at = `${page} ${w} ${fold} ${now}`;
+        await check(`${at}: the button names the other theme`, async () => await name() === `Switch to ${next} mode` && await js('document.querySelector("#theme").title') === await name()); check(`${at}: it covers nothing`, !await covers(), await covers());
+        await click('#theme'); await check(`${at}: a click asks the app`, async () => await last() === JSON.stringify({cmd:'theme', on:next === 'dark'}), last); await mouse('mouseMoved', w-24, h/2); await wait(300); await shot(`theme-${at.replaceAll(' ', '-')}`); } }
+    await click('#unfold'); await js('localStorage.clear()'); }
+  await js('document.querySelector("#theme").focus()'); await cdp('Input.dispatchKeyEvent', {type:'keyDown', key:'Enter', code:'Enter', windowsVirtualKeyCode:13, text:'\r'}); await check('the keyboard reaches it', async () => await js('document.activeElement.id') === 'theme' && /"theme"/.test(await last()));
+  await js('memorieUpdated()'); await check('an update offers to restart', async () => await seen('#say .again')); await check('and takes no focus', async () => await js('document.activeElement.id') === 'theme'); await shot('theme-update'); await click('#say .again'); await check('Restart asks the app', async () => await last() === '{"cmd":"restart"}', last);
+  await js('memorieMessage("Something else")'); await check('a message covers the offer for a while', async () => !(await seen('#say .again'))); await click('#say'); await check('and the offer comes back', async () => await seen('#say .again')); await click('#say button:last-child'); await check('until it is closed', async () => !(await seen('#say')));
+  await cdp('Emulation.setDeviceMetricsOverride', {width:1440, height:900, deviceScaleFactor:1, mobile:false});
+}
 
 /* What once made the window freeze, flash or go blank after a while. */
 async function steady() {
@@ -201,12 +220,12 @@ try {
     await js('memorieUpdate([])'); await wait(300); await check('welcome again without projects', async () => await seen('#start'));
   }
   await js('sent.length = 0; memorieNotice({id:"x:2", kind:"restored", paths:["a.ts"], text:"a.ts is back"})'); await wait(6500); await check('notice stays while it is read', async () => await seen('#notice')); await wait(2600); await check('notice tidies itself away', async () => !(await seen('#notice')) && await last() === '{"cmd":"notice_seen","id":"x:2"}');
-  await js('memorieMessage("Memorie was updated. Quit it and open it again to use the new version")'); await wait(13000); await check('news of an update stays until it is closed', async () => await seen('#say')); await click('#say button'); await check('and is closed with its button', async () => !(await seen('#say')));
   await open('few', '#project/driftmap'); await wait(700); await js('localStorage.setItem("memorie-way", "tidy")'); await click('#fold'); await open('few', '#project/driftmap'); await wait(500); await check('it stays folded after a reload', async () => await seen('#unfold') && await js('document.body.classList.contains("folded")')); await click('#unfold'); await check('the old choice of arrangement is forgotten', async () => await js('localStorage.getItem("memorie-way")') === null); await js('localStorage.clear()');
   let ms = await open('big', '#project/big'); await wait(1200); await check('2000 files', async () => await js('document.querySelectorAll("#world .n").length') <= 151, async () => `${await js('document.querySelectorAll("#world .n").length')} nodes, ${ms} ms`); await key('Tab', 'Tab', 0); await check('hidden files are counted', async () => { for (let i = 0, n = await js('document.querySelectorAll("#world .n.folder").length'); i < n; i++) { await js(`document.querySelectorAll('#world .n.folder')[${i}].focus()`); if (await js('!document.querySelector("#tip").hidden && /\\d+ small files? (is|are) not drawn$/.test(document.querySelector("#tip").textContent)')) return true; } }, () => js('document.querySelector("#tip").textContent')); await js('document.activeElement.blur()'); await shot('big');
   ms = await js('(() => { const t = performance.now(), p = structuredClone(window.MEMORIE); p[0].raw += "\\npkg1/new.ts|99|1 KB|1|C|0|New|"; memorieUpdate(p); return Math.round(performance.now()-t); })()'); console.log('     live update of 2000 files in', ms, 'ms');
   await open('big', '#home'); await wait(900); await shot('big-home');
   ms = await open('many', '#home'); await wait(900); await check('60 projects', async () => await js('document.querySelectorAll(".hc-card").length') === 60, async () => `${ms} ms`); await shot('many'); }
+  if (!process.env.ONLY || process.env.ONLY === 'theme') await themes();
   if (!process.env.ONLY || process.env.ONLY === 'moving') await moving();
   if (!process.env.ONLY || process.env.ONLY === 'camera') await camera();
   if (!process.env.ONLY || process.env.ONLY === 'steady') await steady();

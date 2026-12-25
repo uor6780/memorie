@@ -15,6 +15,7 @@ atlas.workspace = true
 meter.workspace = true
 prefix.workspace = true
 share.workspace = true
+update.workspace = true
 rusqlite.workspace = true
 regex.workspace = true
 anyhow.workspace = true

@@ -21,7 +21,7 @@ a{color:inherit;text-decoration:none;cursor:default}
 svg{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 
 /* Sidebar */
-.side{background:var(--side);border-right:1px solid var(--line);padding:10px 7px 0;display:flex;flex-direction:column;min-height:0;position:relative;z-index:2}
+.side{background:var(--side);border-right:1px solid var(--line);padding:10px 7px 42px;display:flex;flex-direction:column;min-height:0;position:relative;z-index:2}
 .side svg{width:14px;height:14px;flex:none;stroke-width:1.3}
 .side button,.home{color:var(--soft)}
 .top{display:flex;align-items:center;gap:2px;height:32px;padding-left:8px}
@@ -231,3 +231,14 @@ body.folded{grid-template-columns:0 1fr}.folded .side{visibility:hidden;padding:
 #unfold{left:14px;top:14px;z-index:5;width:30px;height:28px;display:grid;place-items:center}#unfold svg{width:15px;height:15px;stroke-width:1.3}
 #unfold:hover{background:light-dark(#fafafa,#2e2e2e)}
 .folded .card.path{margin-top:38px}
+/* Light or dark: at the foot of the sidebar, and in the same corner of the page when the sidebar is closed */
+#theme{position:fixed;left:9px;bottom:9px;z-index:5;width:26px;height:26px;border-radius:6px;display:grid;place-items:center;color:var(--soft)}
+#theme:hover{background:var(--hover);color:var(--ink)}
+#theme svg{width:14px;height:14px;stroke-width:1.3}
+#theme .sun{display:none}
+@media (prefers-color-scheme:dark){#theme .sun{display:block}#theme .moon{display:none}}
+.folded #theme{left:14px;bottom:14px;width:30px;height:30px;border-radius:9px;background:var(--card);box-shadow:var(--lift)}
+.folded #theme:hover{background:light-dark(#fafafa,#2e2e2e)}
+.folded .tools{left:52px}
+.folded .home-cards .hc-col{width:min(1104px,100% - 112px)}
+#say .again{width:auto;padding:0 9px;background:light-dark(#3a3a3a,#d6d6d6)}#say .again:hover{background:light-dark(#4a4a4a,#c4c4c4)}#say.stays .again+button{margin-left:-6px}#say :focus-visible{outline-color:var(--bg)}

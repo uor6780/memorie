@@ -30,6 +30,7 @@ stored, the agent is told to use the memory in every task, and Claude Code's `ge
 | `memorie share --get` | The shared map, into this computer's database, and the same references and `share.json`. It joins the updates |
 | `memorie share --off` | Stops the updates on this computer, or says no to a map you never joined, which changes no file of the project. If you had joined, removes `MEMORIE.md` and its line from the project, and the references. The branch in the remote stays |
 | `memorie faults --to <file>` | A list of Memorie's own faults in the file you name. Off by default, and never sent |
+| `memorie update`, and the same by itself | The new `Memorie.app` in place of the old one, the launcher, and the settings of the agents you connected. In the data folder, `update.checked`, the time of the last check, and `update.off` if you turned it off |
 | `memorie keeper --run` | Changes to notes in the database, reversible with `--undo` |
 
 A setting you already have is kept: Memorie says so and leaves it. It stops if another server, skill or agent has its name.
@@ -105,24 +106,37 @@ branch `memorie-map`.
 
 ## Network
 
-The program itself opens no connections: it uses no socket and no HTTP client. In projects where the map is shared, it runs your own
+**Updates.** Once a day at most, when a chat starts or the app is open, the installed app runs `/usr/bin/curl` to read `latest.json` and its signature
+from `https://getmemorie.pages.dev`. The request says only `Memorie` as its user agent: nothing about you, your computer, your projects or the version you
+have. Cloudflare, the web host, sees the connection and its address, like any web server. If there is a newer version, it downloads it, and
+installs it only when all of this holds:
+
+- `latest.json` has a valid Ed25519 signature of the key built into the program.
+- The file has the size and the SHA-256 that `latest.json` says.
+- The app inside is Memorie, of that same version, newer than yours; its signature seal is whole, and it runs on your computer.
+
+The new app takes the place of the old one in one step, and if anything fails the old one stays. Then it points the launcher to the new
+version and renews the settings of the agents you had connected, with the choices you made. `memorie update --off` turns this off and `--on` turns it back on.
+A build of your own never updates itself.
+
+The program itself opens no connections: it uses no socket and no HTTP client, and runs other programs for it. In projects where the map is shared, it runs your own
 `git fetch` and `git push` for the branch `memorie-map`, and Git connects to the project's remote with your access. If the remote has no
 such branch, `--get` reads the map from the address in `MEMORIE.md`, which must be plain `https` or a repository on
 your computer, and sends nothing there.
 
 The window loads its page from inside the program, blocks
-other addresses and has a content policy that starts with `default-src 'none'`. There is no telemetry and no update check: a new version arrives only when you [install it](usage.md#update).
+other addresses and has a content policy that starts with `default-src 'none'`. There is no telemetry.
 
 Three more things around it use the network:
 
-- `install.sh` downloads the app.
+- `install.sh` downloads the app the first time.
 - What Memorie adds to a chat reaches your agent's provider, like the rest of the chat.
 - `memorie keeper --run --agent claude`, only when you type it, runs your own `claude` command with your notes. That goes to
   Anthropic and may cost money.
 
 ## Permissions
 
-It runs as your user, without `sudo`, and is not sandboxed: it can read what you can. It starts other programs: `git` (which uses your Git access to
+It runs as your user, without `sudo`, and is not sandboxed: it can read what you can. It starts other programs: `curl`, `tar`, `codesign` and `plutil` for updates, `git` (which uses your Git access to
 fetch and push a shared map), `claude`, `id`
 for the greeting in the window, the clipboard tool, and your login shell once to read its `PATH`, which runs your shell's
 start files. The data folder and the launcher's folder are for your user only (mode 700); if
@@ -176,7 +190,7 @@ has none. `<repository>` is the owner and name that [the source link](https://ge
 gh attestation verify Memorie.tar.gz --repo <repository>
 ```
 
-Look for network calls. Git's own connections for a shared map belong to the `git` process, so they do not show here.
+Look for network calls. The connections for a shared map belong to the `git` process, and those for updates to `curl`, so they do not show here.
 The first command lists the system functions for connections that a program imports, and should print nothing.
 The second lists open connections while Memorie runs:
 
@@ -203,6 +217,7 @@ See what an install changes: copy `~/.claude/settings.json` before, and compare 
 | When the agent is told to recommend one, and to use the memory | [memorie-share](../skills/memorie-share/SKILL.md), [memorie](../skills/memorie/SKILL.md) |
 | Redaction patterns | [redact.rs](../crates/digest/src/redact.rs) |
 | Data folder, private files, secret file names | [paths.rs](../crates/store/src/paths.rs) |
+| How updates are asked for, checked and installed | [lib.rs](../crates/update/src/lib.rs) |
 | Fault list off by default | [faults.rs](../crates/agent/src/faults.rs) |
 | MCP tools | [tools.rs](../crates/mcp/src/tools.rs) |
 | Window with no outside pages | [assets.rs](../crates/app/src/assets.rs), [main.rs](../crates/app/src/main.rs) |

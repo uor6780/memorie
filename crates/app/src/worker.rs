@@ -162,12 +162,13 @@ fn work(
                 force = refreshed.elapsed() >= FULL_REFRESH || app::measured() != measured;
                 if force && page.visible && !told && is_replaced(started_as.as_ref()) {
                     told = true;
-                    run(message(UPDATED));
+                    run(UPDATED.into());
                 }
             }
             Some(Job::Refresh) => force = true,
             Some(Job::Ready) => {
                 page.ready = true;
+                told = false;
                 TOLD.lock().unwrap_or_else(PoisonError::into_inner).clear();
                 if let Some(text) = old_copy() {
                     run(message(&text));
@@ -180,9 +181,9 @@ fn work(
             Some(Job::Visible(now)) => {
                 force = now && !page.visible;
                 page.visible = now;
-                if force && is_replaced(started_as.as_ref()) {
+                if force && !told && is_replaced(started_as.as_ref()) {
                     told = true;
-                    run(message(UPDATED));
+                    run(UPDATED.into());
                 }
             }
             Some(Job::Connecting(on)) => {
@@ -409,7 +410,9 @@ fn launcher() -> Result<PathBuf> {
     Ok(READY.get_or_init(|| launcher).clone())
 }
 
-const UPDATED: &str = "Memorie was updated. Quit it and open it again to use the new version";
+/// The page offers to restart. It never happens by itself.
+const UPDATED: &str = "window.memorieUpdated?.();";
+
 fn old_copy() -> Option<String> {
     let (theirs, own) = (agent::kept_newer()?, env!("CARGO_PKG_VERSION"));
     Some(format!("This is an older copy, Memorie {own}. Your agents use {theirs}. Open the newer one"))
@@ -441,7 +444,7 @@ fn watch_registry(dir: &Path, jobs: Sender<Job>) -> Result<notify::RecommendedWa
 }
 
 /// The command agents call, installed next to the app.
-fn command_line() -> Result<PathBuf> {
+pub fn command_line() -> Result<PathBuf> {
     let app = env::current_exe()?;
     agent::check_place(&app)?;
     let exe = app.with_file_name(format!("memorie{}", env::consts::EXE_SUFFIX));

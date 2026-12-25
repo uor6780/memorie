@@ -11,6 +11,10 @@ pub enum Command {
     Ready,
     /// The text that connects an agent, by itself or by hand.
     Copy { agent: String, manual: bool },
+    /// The person chose light or dark.
+    Theme { dark: bool },
+    /// Quit and open the version that took the place of this one.
+    Restart,
     Visible(bool),
     /// The card that connects an agent is on screen.
     Connecting(bool),
@@ -54,6 +58,8 @@ pub fn parse(body: &str) -> Option<Command> {
                 _ => return None,
             },
         },
+        "theme" => Command::Theme { dark: message.on? },
+        "restart" => Command::Restart,
         "visible" => Command::Visible(message.on?),
         "connecting" => Command::Connecting(message.on?),
         "forget" => Command::Forget { project: project? },
@@ -113,6 +119,8 @@ mod tests {
     fn accepts_what_the_page_sends() {
         assert_eq!(parse(r#"{"cmd":"ready"}"#), Some(Command::Ready));
         assert_eq!(parse(r#"{"cmd":"connecting","on":true}"#), Some(Command::Connecting(true)));
+        assert_eq!(parse(r#"{"cmd":"restart"}"#), Some(Command::Restart));
+        assert_eq!(parse(r#"{"cmd":"theme","on":true}"#), Some(Command::Theme { dark: true }));
         assert_eq!(
             parse(r#"{"cmd":"note_status","project":"0123456789abcdef","note":"7","status":"stale"}"#),
             Some(Command::NoteStatus {
@@ -145,6 +153,7 @@ mod tests {
             r#"{"cmd":"run"}"#,
             r#"{"cmd":"open_folder"}"#,
             r#"{"cmd":"connecting"}"#,
+            r#"{"cmd":"theme","on":"blue"}"#,
             r#"{"cmd":"copy"}"#,
             r#"{"cmd":"copy","agent":"codex"}"#,
             r#"{"cmd":"copy","agent":"codex","mode":"/etc/passwd"}"#,

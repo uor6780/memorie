@@ -146,6 +146,11 @@ async function tour() {
   const key = () => { window.dispatchEvent(new KeyboardEvent('keydown', {key: 'b', metaKey: true, bubbles: true, cancelable: true})); };
   await step('close the sidebar', key, () => document.body.classList.contains('folded') && !$('#unfold').hidden);
   await step('open the sidebar', key, () => !document.body.classList.contains('folded') && $('#unfold').hidden);
+  const isDark = () => matchMedia('(prefers-color-scheme: dark)').matches, theme = () => { const was = isDark(); click('#theme'); return () => isDark() !== was; };
+  await step('the other theme on the map', theme, null);
+  await step('the other theme on home', () => { location.hash = 'home'; }, onHome);
+  await step('the first theme again', theme, null);
+  await step('back to the project', () => { location.hash = `project/${first}`; }, onProject(first));
   const size = (w, h) => () => { const was = innerWidth; post({resize: [w, h]}); return () => innerWidth !== was && $$('#space canvas').every(c => Math.abs(c.getBoundingClientRect().width-$('#space').clientWidth) < 2); };
   await step('smaller window', size(900, 600), null);
   await step('larger window', size(1240, 800), null);

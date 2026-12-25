@@ -210,6 +210,7 @@ impl Call<'_> {
         if self.is_subagent() {
             return Ok(None);
         }
+        update::start();
         let hint = if matches!(source, "compact" | "resume") { None } else { self.shared() };
         match source {
             "compact" => self.context(self.after_compaction()),

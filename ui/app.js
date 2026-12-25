@@ -361,8 +361,10 @@ $('main').addEventListener('pointermove', e => { const r = $('main').getBounding
 q.addEventListener('keydown', e => { if (e.key === 'ArrowDown' && !offers.hidden) { e.preventDefault(); return offers.querySelector('button').focus(); } if (e.key === 'Enter' && !S.P) { const R = wanted()[0]; if (R) location.hash = 'project/'+R.id; } else if (e.key === 'Enter') { const n = hits().find(n => n.kind !== 'folder'); if (n) act(n); else if (S.q.trim() && !offers.hidden) offers.querySelector('button').click(); } });
 addEventListener('keydown', e => { if (e.key === '/' && !document.activeElement?.matches('input')) { e.preventDefault(); return q.focus(); } if (e.key === 'Escape' && !menu.hidden) { shutMenu(); return sift.focus(); } if (!S.P) { if (e.key === 'Escape' && q.value) { q.value = ''; projects(); } return; } if (e.key === 'Escape') { if (S.sel || S.pin || S.flow) select(null); else { S.q = q.value = ''; paint(); remember(); } } });
 
-/* ---------- Theme: always the one of the device ---------- */
-media.addEventListener('change', defs);
+/* ---------- Theme: the one of the device until the person chooses. The app changes the window, and the page follows it ---------- */
+const lamp = $('#theme'), lamps = () => { lamp.title = `Switch to ${dark() ? 'light' : 'dark'} mode`; lamp.setAttribute('aria-label', lamp.title); };
+media.addEventListener('change', () => { defs(); lamps(); }); lamps();
+lamp.addEventListener('click', () => send({cmd:'theme', on:!dark()}));
 
 /* ---------- Routes ---------- */
 function remember() { if (coming !== null) return; const p = new URLSearchParams(); if (S.sel) p.set('node',S.sel.id); if (S.q.trim()) p.set('q',S.q.trim()); try { history.replaceState(history.state,'',`#project/${S.P.id}${[...p].length ? '?'+p : ''}`); } catch {} }
@@ -492,9 +494,10 @@ function fold(shut) { document.body.classList.toggle('folded', shut); $('.side')
 $('#fold').addEventListener('click', () => { fold(true); $('#unfold').focus({preventScroll:true}); }); $('#unfold').addEventListener('click', () => { fold(false); $('#fold').focus({preventScroll:true}); });
 addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); fold(!document.body.classList.contains('folded')); } });
 $('#open').addEventListener('click', () => { location.hash = 'welcome'; });
-const say = $('#say'); let hush = 0; /* Twelve seconds in view, or until it is pressed. An update asks for something, so it stays until it is closed. */
-function message(text) { const stays = /^Memorie was updated/.test(text || ''); clearInterval(hush); say.textContent = text || ''; say.hidden = !text; say.classList.toggle('stays', stays); if (stays) say.insertAdjacentHTML('beforeend', '<button type="button" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg></button>'); let left = 48; if (text && !stays) hush = setInterval(() => { if (!document.hidden && !say.matches(':hover') && !--left) message(''); }, 250); }
-say.addEventListener('click', () => message(''));
+const say = $('#say'); let hush = 0, updated = false; /* Twelve seconds in view, or until it is pressed. */
+function message(text) { clearInterval(hush); say.classList.toggle('stays', !text && updated); say.hidden = !text && !updated; if (!text && updated) return void (say.innerHTML = 'Memorie was updated<button type="button" class="again">Restart</button><button type="button" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg></button>'); say.textContent = text || ''; let left = 48; if (text) hush = setInterval(() => { if (!document.hidden && !say.matches(':hover') && !--left) message(''); }, 250); }
+window.memorieUpdated = () => { updated = true; if (say.hidden) message(''); }; // The offer stays until it is taken or closed; a message only covers it for a while.
+say.addEventListener('click', e => { const b = e.target.closest('button'); if (say.classList.contains('stays')) { if (!b) return; if (b.matches('.again')) return send({cmd:'restart'}); updated = false; } message(''); });
 
 /* ---------- Live updates from the app ---------- */
 let pressed = false, later = null; addEventListener('pointerdown', () => { pressed = true; }, true); for (const t of ['pointerup','pointercancel','blur']) addEventListener(t, () => { pressed = false; if (later) { const l = later; later = null; setTimeout(() => window.memorieUpdate(l)); } }, true);

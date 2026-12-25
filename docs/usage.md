@@ -27,7 +27,7 @@ is kept and how to see what you save.
 </picture>
 
 Search, matching and all automatic steps are plain code. Memorie contains no AI, opens no
-connections itself and is not a proxy between the agent and its provider. Where you [share the map](#share-the-map-with-your-team),
+connections itself, except to [ask for new versions](#update) through `curl`, and is not a proxy between the agent and its provider. Where you [share the map](#share-the-map-with-your-team),
 it runs your own `git` to fetch and push it.
 
 ## Install
@@ -44,14 +44,22 @@ Settings, Privacy & Security, Open Anyway. [What gets written and how to check i
 
 ## Update
 
-Memorie never updates itself or looks for new versions; you choose when. [The releases](https://getmemorie.pages.dev/releases)
-list what is new. To update:
+From 0.1.6 new versions install themselves. Once a day at most, when a chat starts or the app is open, Memorie asks its site for a new version, checks
+its signature and installs it. [What it asks and checks](trust.md#network). [The releases](https://getmemorie.pages.dev/releases) list what is new.
+
+| Command | What it does |
+| --- | --- |
+| `memorie update` | Check and install now |
+| `memorie update --check` | Only say if there is a new version |
+| `memorie update --off`, `--on` | Stop or allow updates by itself |
+
+It needs an app in a folder you can write to, such as Applications; one opened from the disk image does not update. To update by hand, or from 0.1.5 or earlier:
 
 - **With the install line:** run it again. It also renews the settings, skills and subagents of the agents you connected for every project.
 - **With `Memorie.dmg`:** replace the app, open it once, and run `memorie install claude`, or the agent you use, to renew them.
   Until you run it, a new Claude Code chat gets what was said and where the work stands, but not the files its first request needs.
 
-If the window was open, quit it and open it again. From 0.1.3, a chat that is already open passes to the new version by itself; one started with
+If the window was open, press Restart in its notice, or quit it and open it again. From 0.1.3, a chat that is already open passes to the new version by itself; one started with
 0.1.2 or earlier has to be restarted once.
 
 Your memory and your own settings stay as they are. **Coming from 0.1.2 or earlier,** renewing Claude Code also takes out the `skillListingBudgetFraction` and
