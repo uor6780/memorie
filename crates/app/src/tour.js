@@ -113,7 +113,9 @@ async function step(name, act, shown, ready) {
   await snapshot(name);
 }
 async function tour() {
-  const ids = window.MEMORIE.map(p => p.id), [first, second = first] = ids;
+  const ids = window.MEMORIE.map(p => p.id);
+  // The map is walked in a project with folders, when there is one.
+  const foldered = p => window.MemorieFormat.read(p.raw).files.some(f => f.dir), first = (window.MEMORIE.find(foldered) || window.MEMORIE[0]).id, second = ids.find(id => id !== first) || first;
   await step('home', () => { location.hash = 'home'; stir(); }, onHome);
   for (const [i, id] of ids.entries()) await step(`open project ${i+1} (first time)`, () => click(side(id)), onProject(id));
   const last = ids.at(-1), before = ids.at(-2);
@@ -130,9 +132,11 @@ async function tour() {
   await step('project to project', () => click(side(second)), onProject(second));
   await step('10 quick clicks', async () => { for (let i = 0; i < 10; i++) { click(side(i % 2 ? first : second)); await sleep(45); } }, onProject(first));
   let folder, all; const there = kind => async () => { await rest(); return spot(kind); };
-  await step('hover a folder', at => { fire(document.elementFromPoint(at.x, at.y), 'pointermove', at.x, at.y); }, () => !$('#tip').hidden && $('#tip').textContent.length > 0, there('folder'));
-  await step('close a folder', async at => { folder = at.id; all = nodes.length; await press(at); }, () => nodes.length < all, there('folder'));
-  await step('open the folder again', press, () => nodes.length >= all, async () => { await rest(); const stage = $('#space').getBoundingClientRect(), at = map.screen(folder); return {x: stage.left+at.x, y: stage.top+at.y}; });
+  if (foldered(window.MEMORIE.find(p => p.id === first))) {
+    await step('hover a folder', at => { fire(document.elementFromPoint(at.x, at.y), 'pointermove', at.x, at.y); }, () => !$('#tip').hidden && $('#tip').textContent.length > 0, there('folder'));
+    await step('close a folder', async at => { folder = at.id; all = nodes.length; await press(at); }, () => nodes.length < all, there('folder'));
+    await step('open the folder again', press, () => nodes.length >= all, async () => { await rest(); const stage = $('#space').getBoundingClientRect(), at = map.screen(folder); return {x: stage.left+at.x, y: stage.top+at.y}; });
+  } else post({step: 'folders', skipped: 'no project has folders'});
   await step('select a file', press, () => !$('#panel').hidden && !!$('#panel h1'), there('file'));
   await step('close the card', () => click('#panel .close'), () => $('#panel').hidden);
   if (!$('#errors').disabled) {

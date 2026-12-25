@@ -35,7 +35,7 @@ agents are in [`guides/`](../guides/) and are built into the program. [agents.md
 | Crate | Job |
 | --- | --- |
 | `store` | SQLite database, types, data folder and list of projects |
-| `digest` | Removes secrets, condenses output, reads errors, decides whether a turn is finished |
+| `digest` | Removes secrets, condenses output, reads errors, decides which project and check they belong to |
 | `index` | Scans project files, splits them into chunks and finds links between them |
 | `atlas` | The agent face: writes the map as text, saves batches, holds the guides and the `.memorie/` folder |
 | `watch` | Follows file changes in a project and updates the memory |

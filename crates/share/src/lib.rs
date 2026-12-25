@@ -380,7 +380,13 @@ fn exchange(store: &Store, git: &Git, state: &mut State, may_push: bool) -> Resu
         }
         state.published |= tip.is_some();
         state.gone = false;
-        let parent = tip.clone().or_else(|| git.commit_at(&kept));
+        // A branch made anew starts from what this memory shares now. Neither the records nor the history of a deleted
+        // one come back, because deleting it is how something is taken out of the repository.
+        let is_anew = tip.is_none() && source.is_some();
+        if is_anew {
+            (state.map, state.held, state.own) = Default::default();
+        }
+        let parent = if is_anew { None } else { tip.clone().or_else(|| git.commit_at(&kept)) };
         let old = match &parent {
             Some(commit) => git.file(commit, "map.json", map::MAX_BYTES)?,
             None => None,

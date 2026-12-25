@@ -17,7 +17,7 @@ stored, the agent is told to use the memory in every task, and Claude Code's `ge
 
 | You run | It writes |
 | --- | --- |
-| [`install.sh`](../scripts/install.sh) | `Memorie.app` in `/Applications`, or in `~/Applications` when that is not writable. No agent settings, unless you add `--connect claude`. No `sudo` |
+| [`install.sh`](../scripts/install.sh) | `Memorie.app` in `/Applications`, or in `~/Applications` when that is not writable. No agent settings the first time, unless you add `--connect claude`. An update points the launcher to the new version and renews the settings of the agents you connected. No `sudo` |
 | Open the app | The launcher `~/.memorie/bin/memorie`; a `memorie` link in the first suitable folder of your `PATH` among `~/.local/bin`, `/opt/homebrew/bin`, `~/bin` and `~/.cargo/bin`; its own data |
 | `memorie install claude` | The same launcher. The user-level server `memorie`, added by running `claude mcp add`. In `~/.claude/settings.json`: the hooks below and, depending on how large your chats start, `autoCompactWindow`. It takes out the `skillListingBudgetFraction` and `skillOverrides` that versions up to 0.1.2 wrote, and only those. The skills `memorie`, `memorie-map` and `memorie-share` in `~/.claude/skills`. The subagents `general-purpose.md` and `memorie-light.md` in `~/.claude/agents`. A record of these changes in the data folder |
 | `… --no-savings` | The same without the compaction and the subagents |
@@ -48,7 +48,7 @@ and after the agent runs `git push`, `pull`, `fetch`, `merge` or `gh pr merge`. 
 | `SubagentStart` | Refreshes the index and gives some subagents project facts |
 | `UserPromptSubmit` | Stores your prompt. Can add matching files and notes |
 | `PreToolUse` on edits | Reads the proposed change. Can add notes on the file, or say that a file like the new one already exists |
-| `PostToolUse` on edits, `Bash` and `memory_note` | Stores the change, or the command and its output. Can replace long output with a shorter text; the original stays in the database after redaction. Errors go to the known project where the command ran |
+| `PostToolUse` on edits, `Bash` and `memory_note` | Stores the change, or the command and its output. Can replace long output with a shorter text; the original stays in the database after redaction, within [256 MB for each project](usage.md#what-is-stored-and-where). Errors go to the known project where the command ran |
 | `PostToolUseFailure` on `Bash` | Stores the command and its error |
 | `PreCompact` | Reads the transcript and stores a summary of the chat's state. Can add instructions for the compaction |
 | `Stop` | Stores the last reply |
@@ -88,6 +88,13 @@ branch `memorie-map`.
   `memorie notes`: redaction does not remove names or other personal data.
 - **After that it updates both ways**, without asking each time, until `memorie share --off`. The branch stays in the
   remote until someone deletes it, and copies stay with those who loaded it.
+- **Ignoring a file later does not remove what was already shared about it.** To remove it, while Git does not ignore the file:
+  1. Ask your agent to rewrite that file's purpose, links and flows in the memory without the text, and to replace its notes.
+  2. Run `memorie share --sync`. The map no longer has the old text, but the branch's history does.
+  3. To clear the history, once everyone who joined has synced: `memorie share --off`, `git push origin --delete memorie-map`, ignore the
+     file, and `memorie share`. Without step 1 this sends the old text again.
+
+  Copies that others already downloaded stay with them.
 - **You decide whether to join one.** In a repository with a `MEMORIE.md`, your agent is told to recommend it once, in one line, and to run
   `memorie share --get` only when you say yes or had already asked for it. **From then on your own purposes, links, flows and notes for
   that project are sent too**, if you can push there. A no runs `memorie share --off`: it changes no file and the map is not offered again.

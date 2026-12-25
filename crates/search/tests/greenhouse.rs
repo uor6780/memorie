@@ -138,12 +138,11 @@ fn greenhouse() -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
-/// Prompts with the right file first, in the first three, and named in the packet.
-fn measure(prompts: &[(&str, &[&str])]) -> [usize; 3] {
+/// Prompts with the right file first, in the first three.
+fn measure(prompts: &[(&str, &[&str])]) -> [usize; 2] {
     let (_dir, store) = greenhouse();
-    let (mut first, mut third, mut delivered, mut longest) = (0, 0, 0, 0);
-    let mut sizes = Vec::new();
-    for (index, (prompt, expected)) in prompts.iter().enumerate() {
+    let (mut first, mut third) = (0, 0);
+    for (prompt, expected) in prompts {
         // A note or an error about the right file leads the agent there just as well.
         let names: Vec<String> = search::search(&store, prompt, 3)
             .unwrap()
@@ -151,31 +150,22 @@ fn measure(prompts: &[(&str, &[&str])]) -> [usize; 3] {
             .map(|hit| hit.path.unwrap_or(hit.reference))
             .collect();
         let rank = names.iter().position(|name| expected.contains(&name.as_str()));
-        let packet = search::packet(&store, &format!("s{index}"), prompt, 3000).unwrap();
-        let useful = packet.as_ref().is_some_and(|text| expected.iter().any(|path| text.contains(path)));
         first += usize::from(rank == Some(0));
         third += usize::from(rank.is_some());
-        delivered += usize::from(useful);
-        if let Some(packet) = &packet {
-            longest = longest.max(packet.chars().count());
-            sizes.push(packet.chars().count());
-        }
-        if rank != Some(0) || !useful {
-            println!("{prompt:?}: {names:?}, packet: {}, useful: {useful}", packet.is_some());
+        if rank != Some(0) {
+            println!("{prompt:?}: {names:?}");
         }
     }
-    sizes.sort();
-    println!("top-1 {first}, top-3 {third}, useful packet {delivered} of {}", prompts.len());
-    println!("packet characters: median {}, longest {longest}", sizes[sizes.len() / 2]);
-    [first, third, delivered]
+    println!("top-1 {first}, top-3 {third} of {}", prompts.len());
+    [first, third]
 }
 
 #[test]
 fn finds_the_right_file_in_another_project() {
-    let [first, third, delivered] = measure(PROMPTS);
-    assert!(first >= 24 && third >= 27 && delivered >= 21);
-    let [first, third, delivered] = measure(LATER);
-    assert!(first >= 8 && third >= 9 && delivered >= 6);
+    let [first, third] = measure(PROMPTS);
+    assert!(first >= 24 && third >= 27);
+    let [first, third] = measure(LATER);
+    assert!(first >= 8 && third >= 9);
 }
 
 #[test]
@@ -184,7 +174,7 @@ fn stays_silent_on_unrelated_prompts() {
     let alarms: Vec<_> = SILENT
         .iter()
         .chain(LATER_SILENT)
-        .filter_map(|prompt| Some((prompt, search::packet(&store, prompt, prompt, 3000).unwrap()?)))
+        .filter_map(|prompt| Some((prompt, search::reminders(&store, prompt, prompt, 3000).unwrap()?)))
         .collect();
     println!("false alarms: {} of {}: {alarms:#?}", alarms.len(), SILENT.len() + LATER_SILENT.len());
     assert!(alarms.is_empty());

@@ -47,11 +47,13 @@ Settings, Privacy & Security, Open Anyway. [What gets written and how to check i
 Memorie never updates itself or looks for new versions; you choose when. [The releases](https://getmemorie.pages.dev/releases)
 list what is new. To update:
 
-1. Quit Memorie and run the install line again, or replace the app with the one in the new `Memorie.dmg`.
-2. Open the app once.
-3. Run `memorie install claude`, or the agent you use, to bring its settings, skills and subagents up to date. Then start a new chat.
+- **With the install line:** run it again. It also renews the settings, skills and subagents of the agents you connected for every project.
+- **With `Memorie.dmg`:** replace the app, open it once, and run `memorie install claude`, or the agent you use, to renew them.
 
-Your memory and your own settings stay as they are. **Coming from 0.1.2 or earlier,** step 3 also takes out the `skillListingBudgetFraction` and
+If the window was open, quit it and open it again. From 0.1.3, a chat that is already open passes to the new version by itself; one started with
+0.1.2 or earlier has to be restarted once.
+
+Your memory and your own settings stay as they are. **Coming from 0.1.2 or earlier,** renewing Claude Code also takes out the `skillListingBudgetFraction` and
 `skillOverrides` entries that Memorie wrote, so Claude sees again what each skill is for. It keeps yours.
 
 ## Install from source
@@ -69,7 +71,7 @@ To build the macOS app, with the command inside it:
 
 ```sh
 scripts/bundle-macos.sh
-open target/Memorie.app
+open target/bundle.noindex/Memorie.app
 ```
 
 `scripts/package-macos.sh` makes the file for a release, `dist/Memorie.dmg`, for Apple silicon and Intel. The app needs
@@ -225,7 +227,7 @@ every secret.
 A project folder that you rename or move on the same disk keeps its memory: it is found again with the next chat there, or with `memorie open`. If a database is damaged, Memorie sets it aside in the same folder and
 starts a new one; it deletes nothing.
 
-Nothing expires by itself. To erase a project's memory, disconnect its agents and use the bin button in the desktop
+Long command outputs share 256 MB in each project: past that, the text of the oldest is emptied first. Nothing else expires by itself. To erase a project's memory, disconnect its agents and use the bin button in the desktop
 window, or close Memorie and delete its folder in `projects`. `memorie export` shows the project's id.
 
 [When text leaves your computer](PRIVACY.md#when-text-leaves-your-computer).

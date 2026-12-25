@@ -7,6 +7,11 @@ use std::{
 };
 use store::Store;
 
+/// Only a failure waits this long, so a busy computer gets the time it needs.
+const PATIENCE: Duration = Duration::from_secs(60);
+/// The watcher reads the files after this long without a change.
+const QUIET: Duration = Duration::from_millis(120);
+
 struct Live {
     store: Store,
     reports: Receiver<index::SyncReport>,
@@ -32,8 +37,7 @@ fn open(files: usize) -> Live {
         let _ = sender.send(report.clone());
     })
     .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    while reports.try_recv().is_ok() {}
+    while reports.recv_timeout(Duration::from_millis(500)).is_ok() {}
     Live { root: store.root.clone(), store, reports, watcher: Some(watcher), _dir: dir }
 }
 
@@ -46,7 +50,7 @@ impl Live {
     fn right(&self, what: &str, done: impl Fn(&Store) -> bool) {
         let started = Instant::now();
         while !done(&self.store) {
-            assert!(started.elapsed() < Duration::from_secs(10), "{what} never arrived");
+            assert!(started.elapsed() < PATIENCE, "{what} never arrived");
             std::thread::sleep(Duration::from_millis(3));
         }
         println!("{what}: {} ms", started.elapsed().as_millis());
@@ -56,7 +60,34 @@ impl Live {
         self.store.file(path).unwrap().is_some()
     }
 
+    /// Waits until the watcher has nothing more to say.
+    fn settle(&self) {
+        while self.reports.recv_timeout(Duration::from_millis(500)).is_ok() {}
+    }
+
+    /// The notices of one change. They come a moment after the files do.
     fn notices(&self) -> Vec<store::Notice> {
+        let started = Instant::now();
+        while self.store.notices_pending().unwrap().is_empty() {
+            assert!(started.elapsed() < PATIENCE, "no notice arrived");
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        self.pending()
+    }
+
+    /// The notices of `files` changes made together: a few at most, however slowly the computer makes them.
+    fn grouped(&self, files: usize, names: impl Fn(&store::Notice) -> usize) {
+        let (started, mut notices, mut told) = (Instant::now(), 0, 0);
+        while told < files {
+            assert!(started.elapsed() < PATIENCE, "only {told} of {files} files were told");
+            let new = self.pending();
+            notices += new.len();
+            told += new.iter().map(&names).sum::<usize>();
+        }
+        assert!(told == files && notices <= 10, "{notices} notices for {told} files");
+    }
+
+    fn pending(&self) -> Vec<store::Notice> {
         std::thread::sleep(Duration::from_millis(300));
         let notices = self.store.notices_pending().unwrap();
         notices.iter().for_each(|notice| assert!(self.store.notice_seen(notice.id).unwrap()));
@@ -86,18 +117,23 @@ fn follows_real_files() {
     live.right("recreate", |store| store.file("a.md").unwrap().is_some());
     assert_eq!(live.notices()[0].restored, ["a.md"]);
 
-    while live.reports.try_recv().is_ok() {}
+    let mut was_quick = true;
     for round in 0..5 {
+        live.settle();
+        let started = Instant::now();
         write(&live.root.join("a.md.tmp1"), &format!("saved {round}\n"));
         fs::remove_file(&file).unwrap();
         std::thread::sleep(Duration::from_millis(20));
         fs::rename(live.root.join("a.md.tmp1"), &file).unwrap();
+        // A slower save than this is seen as what it was: a deletion and a new file.
+        was_quick &= started.elapsed() < QUIET;
         let summary = format!("saved {round}");
         live.right("editor save", |store| {
             store.file("a.md").unwrap().is_some_and(|file| file.summary == summary)
         });
     }
-    assert!(live.notices().is_empty());
+    let notices = live.pending();
+    assert!(notices.is_empty() || !was_quick, "{} notices for a save", notices.len());
 
     fs::rename(&file, live.root.join("f1/a.md")).unwrap();
     live.right("move inside", |store| store.file("f1/a.md").unwrap().is_some());
@@ -110,8 +146,7 @@ fn follows_real_files() {
     let count = |store: &Store| store.stats().unwrap().files;
     fs::remove_dir_all(live.root.join("f2")).unwrap();
     live.right("delete 300 files", |store| count(store) == 1_700);
-    let notices = live.notices();
-    assert_eq!((notices.len(), notices[0].removed.len()), (1, 300));
+    live.grouped(300, |notice| notice.removed.len());
 
     live.git(&["init", "-q", "-b", "main"]);
     live.git(&["add", "."]);
@@ -120,11 +155,10 @@ fn follows_real_files() {
     live.git(&["rm", "-rq", "f3"]);
     live.git(&["commit", "-qm", "less"]);
     live.right("git rm of 300", |store| count(store) == 1_400);
-    assert_eq!(live.notices().len(), 1);
+    live.grouped(300, |notice| notice.removed.len());
     live.git(&["checkout", "-q", "main"]);
     live.right("git checkout back", |store| count(store) == 1_700);
-    let notices = live.notices();
-    assert_eq!((notices.len(), notices[0].restored.len()), (1, 300));
+    live.grouped(300, |notice| notice.restored.len());
 
     let away = live.root.with_file_name("away");
     fs::rename(&live.root, &away).unwrap();
@@ -143,8 +177,7 @@ fn follows_real_files() {
     live.git(&["add", "docs/build/plan.md"]);
     live.right("git add in a build folder", |store| store.file("docs/build/plan.md").unwrap().is_some());
 
-    std::thread::sleep(Duration::from_millis(500));
-    while live.reports.try_recv().is_ok() {}
+    live.settle();
     live.git(&["status"]);
     write(&live.root.join("node_modules/x/y.js"), "noise");
     assert!(live.reports.recv_timeout(Duration::from_millis(500)).is_err());

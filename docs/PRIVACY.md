@@ -7,7 +7,7 @@ no telemetry, and the makers of Memorie receive nothing from the program.
 
 - **See it:** in the window, or with `memorie notes`, `memorie show <id>` and `memorie export`.
 - **Erase it:** a project, with the bin button in the window; everything, by [deleting one folder](trust.md#remove-everything). It is kept
-  until you do.
+  until you do, except the oldest long command outputs, [past 256 MB in a project](usage.md#what-is-stored-and-where).
 - **Disconnect it:** `memorie uninstall <agent>`.
 - **Update it when you want.** New versions improve Memorie. It never looks for them or installs them by itself: [you do](usage.md#update).
 
@@ -15,6 +15,7 @@ no telemetry, and the makers of Memorie receive nothing from the program.
 
 - **In the memory:** your prompts, the agent's last replies, file changes, commands with their output, errors, notes, a summary of the state of a chat before it is
   compacted, and an index of the project's text files. It is [one folder on your computer](usage.md#what-is-stored-and-where).
+- **If the app fails:** the last failure, in `app-fault.txt` in the same folder. It is sent to nobody.
 - **What it only reads:** Claude Code's transcripts and settings, to count tokens and see which tools you use, and your first name, which
   the window asks the system for to greet you. The name is not saved or given to agents.
 

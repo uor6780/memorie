@@ -5,7 +5,7 @@ mod rank;
 mod similar;
 mod terms;
 
-pub use pack::{brief, file_context, packet, reminders};
+pub use pack::{file_context, reminders};
 pub use similar::{original, similar};
 
 use anyhow::Result;
@@ -35,7 +35,7 @@ pub struct Similar {
     pub score: f64,
 }
 
-/// Everything that matches `q`, best first, however weak. `packet` is the one that holds back.
+/// Everything that matches `q`, best first, however weak. `reminders` is the one that holds back.
 pub fn search(store: &Store, q: &str, limit: usize) -> Result<Vec<Hit>> {
     let mut query = rank::Query::asked(q);
     let mut found = rank::rank_asked(store, &query, limit)?;

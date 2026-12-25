@@ -1,7 +1,7 @@
 //! What agents read: compact text, most important first, never above the size asked for.
 
 use crate::{
-    Gap, SMALL_PROJECT,
+    Gap,
     batch::{one_line, restore_search},
     brief::{is_chain, is_personal, same_command},
     project::{Project, parents},
@@ -11,8 +11,6 @@ use std::{cmp::Reverse, collections::{BTreeMap, HashMap, HashSet}, fs, io::Read,
 use store::{Flow, Note, Purpose, Store};
 
 const LINE: usize = 240;
-/// A purpose in the few lines given at the start of a chat.
-const GLANCE_LINE: usize = 90;
 /// Files nobody described shown per folder, so that one folder of look-alikes does not fill the map.
 const SIBLINGS: usize = 4;
 /// Below this, a file with no description is not a key file.
@@ -113,49 +111,6 @@ pub fn overview(store: &Store, max_chars: usize) -> Result<String> {
     ];
     let foot = "DEEPER: open the files named above that fit your task; map of a folder/, file or flow name says more; search for the rest.";
     Ok(fit(&head, sections, foot, max_chars))
-}
-
-/// The few lines worth having before any question: what the project, its folders and its flows are.
-/// `None` for a small project, or when nobody has described anything the file names do not say.
-pub fn glance(store: &Store, max_chars: usize) -> Result<Option<String>> {
-    let project = Project::load(store)?;
-    let tokens: i64 = project.files.values().map(|file| file.tokens).sum();
-    if tokens < SMALL_PROJECT {
-        return Ok(None);
-    }
-    let brief = |text: &str| -> String {
-        let text = clean(text);
-        match text.chars().count() > GLANCE_LINE {
-            true => text.chars().take(GLANCE_LINE - 3).collect::<String>() + "...",
-            false => text,
-        }
-    };
-    let flows = store.flows()?;
-    let mut folders: Vec<(&String, i64)> = project
-        .folders
-        .iter()
-        .filter(|(path, _)| project.purpose("folder", path).is_some())
-        .map(|(path, folder)| (path, folder.weight))
-        .collect();
-    folders.sort_by_key(|(path, weight)| (path.matches('/').count(), Reverse(*weight), path.as_str()));
-    let about = project.purposes.get("project");
-    if about.is_none() && folders.is_empty() && flows.is_empty() {
-        return Ok(None);
-    }
-    let name = store.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut head = format!("PROJECT {}", brief(&name));
-    if let Some(about) = about {
-        head += &format!(": {}", clean(&about.purpose));
-    }
-    head += &format!(" ({} files, about {} tokens)", project.files.len(), short(tokens));
-    let folders = folders
-        .into_iter()
-        .filter_map(|(path, _)| Some(format!("{path}/: {}", brief(&project.purpose("folder", path)?.purpose))))
-        .collect();
-    let flows = flows.iter().map(|flow| brief(&flow.name)).collect();
-    let sections = vec![Section::new("FOLDERS", 70, folders), Section::new("FLOWS", 30, flows)];
-    let foot = "MORE: memory_map (or `memorie map`) for the whole map, a folder/, a file or a flow.";
-    Ok(Some(fit(&head, sections, foot, max_chars)))
 }
 
 /// Names of the subfolders nobody described, for a folder with nothing better to say.

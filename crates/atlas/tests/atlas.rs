@@ -246,23 +246,6 @@ fn hidden_letters_and_borrowed_names_do_not_get_in() {
 }
 
 #[test]
-fn a_glance_is_short_and_only_for_large_projects() {
-    let (dir, store) = shop();
-    atlas::apply(&store, "claude", &batch()).unwrap();
-    assert_eq!(atlas::glance(&store, 750).unwrap(), None);
-
-    let root = dir.path().join("shop");
-    fs::write(root.join("src/long.ts"), "export const value = 1; // a long line\n".repeat(4000)).unwrap();
-    index::sync(&store, Duration::from_secs(20)).unwrap();
-    let text = atlas::glance(&store, 750).unwrap().unwrap();
-    for expected in ["Sells tickets", "src/orders/: Order lifecycle", "Buy a ticket", "memory_map"] {
-        assert!(text.contains(expected), "{expected} is missing from {text}");
-    }
-    assert!(!text.contains("checkout.ts"), "{text}");
-    assert!(text.chars().count() <= 750, "{text}");
-}
-
-#[test]
 fn the_map_has_no_dead_reference_and_no_empty_section() {
     let (_dir, store) = shop();
     let long = "Never hold a seat without a lock ".repeat(30);

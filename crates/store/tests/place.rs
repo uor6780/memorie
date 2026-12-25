@@ -147,3 +147,20 @@ fn a_busy_memory_says_so() {
     one.conn.execute_batch("COMMIT").unwrap();
     two.add_note(&note("Free")).unwrap();
 }
+
+#[test]
+fn who_has_something_to_save_outlasts_a_long_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("memory.db");
+    let (one, two) = (Store::open_at(&db, dir.path()).unwrap(), Store::open_at(&db, dir.path()).unwrap());
+    let second = std::time::Duration::from_secs(1);
+    two.conn.busy_timeout(second).unwrap();
+    one.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    thread::scope(|scope| {
+        scope.spawn(move || two.touch_session("s", "claude").unwrap());
+        thread::sleep(second * 2);
+        one.conn.execute_batch("COMMIT").unwrap();
+    });
+    let store = Store::open_at(&db, dir.path()).unwrap();
+    assert_eq!(store.sessions().unwrap().len(), 1);
+}

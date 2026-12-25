@@ -9,15 +9,13 @@ mod view;
 pub use batch::apply;
 pub use brief::brief;
 pub use bridge::{allow_files, files_allowed, files_allowed_in, ingest, publish};
-pub use view::{glance, overview, todo, zoom};
+pub use view::{overview, todo, zoom};
 
 use serde::Serialize;
 use std::fmt;
 
 /// Default size of a view: about 1,200 tokens.
 pub const MAX_CHARS: usize = 4800;
-/// Below this many tokens of content an agent reads the project faster than its map.
-pub const SMALL_PROJECT: i64 = 20_000;
 pub const MAX_PURPOSE: usize = 160;
 pub const MAX_WHY: usize = 200;
 /// Problems written out in a report, so a broken batch cannot flood an agent.

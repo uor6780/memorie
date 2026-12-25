@@ -824,3 +824,29 @@ fn flows_and_notes_about_ignored_files_stay_here_and_delete_nothing() {
         assert!(person.run(&["export"]).contains("Secret idea two"));
     }
 }
+
+#[test]
+fn a_branch_made_anew_leaves_out_what_is_ignored_now() {
+    let (world, ana) = World::new();
+    fs::create_dir_all(ana.project.join("private")).unwrap();
+    fs::write(ana.project.join("private/plan.md"), "x").unwrap();
+    ana.learn(&json!({
+        "files": [{ "path": "private/plan.md", "purpose": "Secret purpose" }],
+        "links": [{ "from": "src/cart.rs", "to": "private/plan.md", "kind": "uses", "why": "Secret link" }],
+        "flows": [{ "name": "Plan", "steps": [{ "path": "private/plan.md", "does": "Secret step" }] }],
+        "notes": [{ "kind": "finding", "text": "Secret note", "files": ["private/plan.md"] }]
+    }));
+    ana.run(&["share"]);
+    assert!(world.map().contains("Secret note"));
+    fs::write(ana.project.join(".gitignore"), "private/\n").unwrap();
+    git(&ana.project, &["push", "-q", "origin", "--delete", "memorie-map"]);
+    ana.run(&["share"]);
+    ana.run(&["share", "--sync"]);
+    let history = git(&world.remote(), &["log", "-p", "memorie-map"]);
+    assert!(!history.contains("Secret") && !history.contains("private/"), "{history}");
+    assert!(history.contains("Adds up the cart") && history.contains("Prices are in cents"));
+    // The memory keeps them.
+    fs::remove_file(ana.project.join(".gitignore")).unwrap();
+    ana.run(&["map"]);
+    assert!(ana.run(&["export"]).contains("Secret note"));
+}

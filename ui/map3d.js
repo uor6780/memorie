@@ -52,7 +52,7 @@ function mount(host, scene, on = {}, from = null) {
   scene = {...scene, nodes:scene.nodes.map(n => ({...n})), whole:scene.whole?.map(n => ({...n}))};
   /* a comment mark never sits on the logo of its page: it moves to the left edge */
   for (const L of [scene.nodes, scene.whole || []]) { const taken = new Map(); for (const m of L) if ((m.kind === 'idea' || m.kind === 'chat') && m.w <= 40) { const f = L.filter(n => n.kind === 'file' && Math.abs(n.x-m.x) < n.w/2+14 && Math.abs(n.y-m.y) < n.h/2+14).sort((a,b) => Math.hypot(a.x-m.x,a.y-m.y)-Math.hypot(b.x-m.x,b.y-m.y))[0];
-    if (f && m.x+m.w/2 > f.x-2 && m.y-m.h/2 < f.y) { const k = taken.get(f) || 0; taken.set(f,k+1); m.x = f.x-f.w/2-2; m.y = f.y+3+k*15; } } }
+    if (f && m.x < f.x+f.w/2+7 && m.x+m.w/2 > f.x-2 && m.y-m.h/2 < f.y) { const k = taken.get(f) || 0; taken.set(f,k+1); m.x = f.x-f.w/2-3; m.y = f.y-5-k*15; } /* above the size, which is at the foot of the page */ } }
   const by = new Map(), nodes = scene.nodes.map(n => { const m = {n, id:n.id, l:1, a:1, vl:0, name:0, big:0, phase:seed(n.id)*6.28}; by.set(n.id,m); return m; });
   /* closed folders keep their room and depth: opening or closing one moves neither the rest nor the camera */
   const kept = scene.whole || (scene.nodes.some(n => !n.gone) ? scene.nodes.filter(n => !n.gone) : scene.nodes), x0 = Math.min(...kept.map(n => n.x-n.w/2)), x1 = Math.max(...kept.map(n => n.x+n.w/2)), y0 = Math.min(...kept.map(n => n.y-n.h/2)), y1 = Math.max(...kept.map(n => n.y+n.h/2+12));
@@ -174,14 +174,17 @@ function mount(host, scene, on = {}, from = null) {
       hold = 1-(1-Q.keep.v)*f, off = un(R2,[(v[0]/w+Q.pox.v*f)*near*hold,(v[1]/w+Q.poy.v*f)*near*hold,-near]);
     view = {R:R2, eye:[P[0]-off[0],P[1]-off[1],P[2]-off[2]]};
   }
-  function fit(now) { D0 = Math.max(Math.max(H0/2+26,(W0/2+26)*vh/vw)/TAN+20, vh/2/TAN/.84); place(); for (const [k,v] of [['x',0],['y',0],['dist',D0],['yaw',0],['pitch',0]]) { cam[k].to = v; if (now === true) { cam[k].v = v; cam[k].d = 0; } } wake(); }
+  /* the whole map, kept clear of what sits in the top right corner: it goes down just as far as it needs */
+  let home = 0, before = null; const kin = kept.map(n => { const w = n.reach || n.w/2; return [n.x+w-CX, n.y-n.h/2-CY]; });
+  function fit(now) { const [cw,ch] = on.corner?.() || [0,0]; before = null; for (let m = 0;; m += 8) { D0 = Math.max(Math.max((H0/2+26)*vh/Math.max(80,vh-m),(W0/2+26)*vh/vw)/TAN+20, vh/2/TAN/.84); home = m*D0*TAN/vh; const k = vh/2/TAN/D0; if (m > ch+16 || !cw || !kin.some(([x,y]) => vw/2+x*k > vw-cw-8 && vh/2+m/2+y*k < ch+8)) break; }
+    place(); for (const [k,v] of [['x',0],['y',home],['dist',D0],['yaw',0],['pitch',0]]) { cam[k].to = v; if (now === true) { cam[k].v = v; cam[k].d = 0; } } wake(); }
   const aim = () => { const m = (state.lit && by.get(hover)) || by.get(state.focus) || (state.lit && by.get(state.selected)); cam.keep.to = by.has(hover) || !m ? cam.keep.to : .45; if (hover) cam.keep.to = 1;
     const was = cam.f.to; cam.f.to = m ? 1 : 0; if (m && (m !== pivot || !was)) {
     /* what is pointed at stays exactly where it is seen now */
     let ox = 0, oy = 0; if (m.id === hover && view && m.x !== undefined) { const s = project([m.x,m.y,m.z]), u = vh/2/TAN, v = mul(basis(cam.yaw.to,cam.pitch.to),[m.X-cam.x.to,m.Y-cam.y.to,m.Z]), w = Math.max(60,cam.dist.to-v[2]); ox = (s[0]-vw/2)/u-v[0]/w; oy = (vh/2-s[1])/u-v[1]/w; }
     const fresh = cam.f.v < .02; pivot = m; for (const [k,v] of [['px',m.X],['py',m.Y],['pz',m.Z],['pox',ox],['poy',oy]]) { cam[k].to = v; if (fresh) { cam[k].v = v; cam[k].d = 0; } } } if (m) frameLit(); wake(); };
 
-  const atRest = (c = cam, d = D0) => Math.abs(c.dist.to-d) < 1 && Math.abs(c.x.to) < 1 && Math.abs(c.y.to) < 1; /* the whole map in view, whichever way it is turned */
+  const atRest = (c = cam, d = D0, y = home) => Math.abs(c.dist.to-d) < 1 && Math.abs(c.x.to) < 1 && Math.abs(c.y.to-y) < 1; /* the whole map in view, whichever way it is turned */
   function measure() { const w = host.clientWidth || 1, h = host.clientHeight || 1, r = Math.min(devicePixelRatio || 1,window.memorieMapScale || 2), first = vw === 1, rest = atRest(), turned = [cam.yaw.to,cam.pitch.to]; if (w === vw && h === vh && r === px) return; vw = w; vh = h; px = r; canvas.width = Math.round(w*r); canvas.height = Math.round(h*r); if (first || rest) { fit(true); [cam.yaw.v,cam.pitch.v] = [cam.yaw.to,cam.pitch.to] = turned; } if (pivot) aim(); draw(0); /* a new size empties the canvas: it is filled again before anyone sees it */ wake(); }
   function draw(dt) {
     if (!tex || gl.isContextLost()) return;
@@ -254,9 +257,9 @@ function mount(host, scene, on = {}, from = null) {
 
   /* a newer version of the same project goes on from the camera and the light of the one before */
   function resume(o) {
-    const dx = o.cx-CX, dy = CY-o.cy, rest = atRest(o.cam,o.d0); if (!rest) { D0 = o.d0; place(); }
+    const dx = o.cx-CX, dy = CY-o.cy, rest = atRest(o.cam,o.d0,o.home); if (!rest) { D0 = o.d0; home = o.home; place(); before = o.before && {...o.before, x:o.before.x+dx, y:o.before.y+dy, mine:o.before.mine && [o.before.mine[0]+dx, o.before.mine[1]+dy, o.before.mine[2]]}; }
     for (const k in cam) Object.assign(cam[k],o.cam[k]); for (const k of ['x','px']) { cam[k].v += dx; cam[k].to += dx; } for (const k of ['y','py']) { cam[k].v += dy; cam[k].to += dy; }
-    if (rest) { cam.x.to = cam.y.to = 0; cam.dist.to = D0; }
+    if (rest) { cam.x.to = 0; cam.y.to = home; cam.dist.to = D0; }
     Object.assign(push,o.push); Object.assign(turn,o.turn); clock = o.clock; mouse = o.mouse; hover = by.has(o.hover) ? o.hover : null; heldAt = performance.now(); held = mouse || held; wrap.style.cursor = hover ? 'pointer' : 'grab';
     pivot = by.get(o.pivot) || null; if (pivot) for (const [k,v] of [['px',pivot.X],['py',pivot.Y],['pz',pivot.Z]]) cam[k].to = v; else cam.f.to = 0;
     for (const m of nodes) { const w = o.nodes.get(m.id); if (w) for (const k of ['l','f','name','big']) m[k] = w[k] || 0; else m.a = 0; }
@@ -264,10 +267,22 @@ function mount(host, scene, on = {}, from = null) {
 
   return {
     ready,
-    leaveOff() { return {cx:CX, cy:CY, d0:D0, cam, push, turn, clock, mouse, hover, pivot:pivot?.id, nodes:by}; },
+    leaveOff() { return {cx:CX, cy:CY, d0:D0, home, before, cam, push, turn, clock, mouse, hover, pivot:pivot?.id, nodes:by}; },
     setState(s) { state = {...state, ...s}; aim(); },
     zoom(f) { zoomAt(f,vw/2,vh/2); },
     fit() { fit(calm.matches); },
+    /* what was opened or found comes close enough to be read; null goes back to where the person was, unless they moved since */
+    show(ids) {
+      const goal = () => [cam.x.to,cam.y.to,cam.dist.to], same = (a,b) => a.every((v,i) => Math.abs(v-b[i]) < 1);
+      if (before && !same(before.mine,goal())) before = null;
+      if (!ids) { if (before) { [cam.x.to,cam.y.to,cam.dist.to] = [before.x,before.y,before.dist]; before = null; wake(); } return; }
+      const L = ids.map(i => by.get(i)).filter(Boolean); if (!L.length || vw < 2) return; const was = goal(), read = vh/2/TAN/1.1; /* a name is about 12 px */
+      const b = [Math.min(...L.map(m => m.X-m.n.w/2)),Math.max(...L.map(m => m.X+m.n.w/2)),Math.min(...L.map(m => m.Y-m.n.h/2-14)),Math.max(...L.map(m => m.Y+m.n.h/2))], z = L.reduce((s,m) => s+m.Z,0)/L.length;
+      const need = Math.max((b[1]-b[0])/2*vh/Math.max(120,vw-120),(b[3]-b[2])/2*vh/Math.max(120,vh-140))/TAN, d = Math.max(read,need)+z;
+      if (L.length === 1 && view) { const m = L[0], s = project([m.X,m.Y,m.Z]), seen1 = s[0] > 60 && s[0] < vw-60 && s[1] > 60 && s[1] < vh-60; if (d < cam.dist.to || !seen1) { const dist = Math.min(d,cam.dist.to), u = (dist-m.Z)*TAN*2/vh, sx = clamp(s[0],vw*.3,vw*.7)-vw/2, sy = clamp(s[1],vh*.3,vh*.7)-vh/2; cam.dist.to = dist; cam.x.to = m.X-sx*u; cam.y.to = m.Y+sy*u; } }
+      else if (d < D0) { cam.dist.to = d; cam.x.to = (b[0]+b[1])/2; cam.y.to = (b[2]+b[3])/2; } else { cam.dist.to = D0; cam.x.to = 0; cam.y.to = home; }
+      before = {...(before || {x:was[0],y:was[1],dist:was[2]}), mine:goal()}; if (pivot && cam.f.to) aim(); wake();
+    },
     screen(id) { const m = by.get(id); if (!m || !view) return null; const s = at(m); return {x:s[0], y:s[1], w:m.n.w*s[2], h:m.n.h*s[2]}; },
     destroy() { if (dead) return; dead = true; cancelAnimationFrame(raf); clearTimeout(leaveT); for (const [t,n,f] of ev) t.removeEventListener(n,f); ro.disconnect(); io.disconnect(); mo.disconnect(); wrap.remove(); /* out of the page first: a lost context flashes. Giving one back takes tens of milliseconds, so each waits for its own quiet frame */ setTimeout(() => air?.destroy(), 250); setTimeout(() => { if (gl.isContextLost()) return; if (tex) gl.deleteTexture(tex); tex = null; gl.bindVertexArray(null); for (const [v,...b] of made) { gl.deleteVertexArray(v); for (const o of b) gl.deleteBuffer(o); } canvas.width = canvas.height = 1; if (SPARE.length < 2) SPARE.push({canvas, gl, PN, PL}); else gl.getExtension('WEBGL_lose_context')?.loseContext(); }, 350); }
   };

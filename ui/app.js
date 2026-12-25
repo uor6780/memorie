@@ -3,7 +3,8 @@
 const $ = s => document.querySelector(s), esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const clamp = (v,a,b) => Math.max(a, Math.min(b, v)), f1 = v => +v.toFixed(1), PI = Math.PI;
 const WHO = {Y:'You', C:'Claude Code', X:'Codex'}, byName = id => ({you:'You', memorie:'Memorie'})[id] || (window.MEMORIE_AGENTS || []).find(a => a.id === id)?.name || id || '';
-const ago = m => { if (m < 1) return 'just now'; const [n,u] = m < 60 ? [Math.round(m),'minute'] : m < 1440 ? [Math.round(m/60),'hour'] : [Math.round(m/1440),'day']; return n === 1 && u === 'day' ? 'yesterday' : `${n} ${u}${n === 1 ? '' : 's'} ago`; };
+const plain = s => String(s || '').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase(); // Searches ignore capitals and accents.
+const ago = m => { if (m < 1) return 'just now'; const [n,u] = m < 59.5 ? [Math.round(m),'minute'] : m < 1410 ? [Math.round(m/60),'hour'] : [Math.round(m/1440),'day']; return n === 1 && u === 'day' ? 'yesterday' : `${n} ${u}${n === 1 ? '' : 's'} ago`; };
 const ctx = document.createElement('canvas').getContext('2d'), widths = new Map();
 const tw = (s,size) => { let w = widths.get(s); if (w === undefined) { ctx.font = '600 20px -apple-system,system-ui,sans-serif'; widths.set(s, w = ctx.measureText(s).width/20); } return w*size; };
 const seeded = s => { let h = 2166136261; for (const c of s) h = Math.imul(h^c.charCodeAt(0), 16777619); return () => ((h = Math.imul(h^h>>>15, 2246822507)+0x6D2B79F5|0)>>>0)/4294967296; };
@@ -17,7 +18,7 @@ function parse(src) {
   const root = add({id:'/', kind:'core', name:src.name || 'Untitled'}), folder = p => { if (!p) return root; if (by.has(p)) return by.get(p); const c = p.lastIndexOf('/'), parent = folder(p.slice(0, Math.max(0,c))), n = add({id:p, kind:'folder', name:p.slice(c+1), parent}); parent.kids.push(n); return n; };
   const files = kept.map(f => { const parent = folder(f.dir), n = add({...f, id:f.path, kind:'file', parent}); parent.kids.push(n); return n; }), find = FORMAT.finder(files);
   for (const [d,names] of hidden) folder(d).more = names;
-  const loose = notes.sort((a,b) => b.w-a.w).slice(0, 120).map(n => { let id = '#'+n.name.toLowerCase().replace(/[^a-z0-9]+/g,'-'); while (by.has(id)) id += '-'; return add({...n, id}); });
+  const loose = notes.sort((a,b) => b.w-a.w).slice(0, 120).map(n => { let id = '#'+n.name.slice(0,60).toLowerCase().replace(/[^a-z0-9]+/g,'-'); while (by.has(id)) id += '-'; return add({...n, id}); });
   for (const n of nodes) for (const r of new Set(n.refs.map(r => find(r, n.dir)))) if (r && r !== n) { const e = {a:n, b:r}; n.ends.push({o:r,e}); if (n.kind !== 'file') r.ends.push({o:n,e}); }
   const spot = s => by.get(String(s || '').replace(/^(file|folder):/,'').replace(/\/+$/,'')), wide = [];
   for (const p of src.purposes || []) { const n = p.subject === 'project' ? root : spot(p.subject); if (n && p.purpose) n.about = p; }
@@ -58,7 +59,7 @@ const close = (L,p,c,d,q,m) => { const x0 = Math.min(p[0],c[0],d[0],q[0])-m, x1 
 const frame = z => { const b = [1e9,1e9,-1e9,-1e9]; for (const [x,y] of z) { if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; } return b; }, apart = (a,b) => a[0] > b[2] || b[0] > a[2] || a[1] > b[3] || b[1] > a[3];
 function* growing(P) {
   const rnd = seeded(P.name+'b'), open = n => { for (let p = n.parent; p; p = p.parent) if (P.shut.has(p)) return false; return true; };
-  for (const n of P.nodes) { n.x = undefined; n.foot = 0; n.label = false; n.note = null; n.marks = []; }
+  for (const n of P.nodes) { n.x = undefined; n.foot = 0; n.label = false; n.marks = []; }
   const hubs = P.nodes.filter(n => (n.kind === 'folder' || n.kind === 'core') && open(n));
   for (const f of hubs) { f.text = f.tag; const core = f.kind === 'core', w = tw(f.text, core ? 21 : 13); f.hw = core ? w/2+20 : Math.max(20, w/2+3); f.hh = core ? 24 : 25;
     f.files = P.shut.has(f) ? [] : f.kids.filter(k => k.kind === 'file'); f.sub = P.shut.has(f) ? [] : f.kids.filter(k => k.kind === 'folder'); if (P.shut.has(f)) f.text += `  ${count(f)}`; }
@@ -173,7 +174,7 @@ function around(l, walls, B) { // The shortest way through the free space on a f
   d += `L${F(o[o.length-1])}`; pts.push(o[o.length-1]); while (pts.length < 17) { let m = 1, g = 0; for (let i = 1; i < pts.length; i++) { const w = Math.hypot(pts[i][0]-pts[i-1][0], pts[i][1]-pts[i-1][1]); if (w > g) { g = w; m = i; } } pts.splice(m, 0, [(pts[m][0]+pts[m-1][0])/2, (pts[m][1]+pts[m-1][1])/2]); }
   l.path = d; l.p = o[0]; l.q = o[o.length-1]; l.pts = pts; l.over = 0; }
 const seat = (files, P) => { // A mark sits on the edge of its page, away from the ends of the links and from the notes.
-  for (const f of files) { if (!f.marks.length) continue; const ends = P.links.filter(l => !l.more).flatMap(l => l.a === f ? [l.p] : l.b === f ? [l.q] : []), room = ([x,y]) => Math.min(14, ...ends.map(p => Math.hypot(p[0]-x,p[1]-y)), ...P.notes.map(n => Math.max(Math.abs(n.x-x)-n.hw, Math.abs(n.y-y)-n.hh)+4)), spots = [[f.x-f.hw+1,f.y-1], [f.x+f.hw+4,f.y+1], [f.x-3,f.y-f.hh-1]], best = Math.max(...spots.map(room)), spot = spots.find(s => room(s) === best);
+  for (const f of files) { if (!f.marks.length) continue; const ends = P.links.filter(l => !l.more).flatMap(l => l.a === f ? [l.p] : l.b === f ? [l.q] : []), room = ([x,y]) => Math.min(14, ...ends.map(p => Math.hypot(p[0]-x,p[1]-y)), ...P.notes.map(n => Math.max(Math.abs(n.x-x)-n.hw, Math.abs(n.y-y)-n.hh)+4)), spots = [[f.x-f.hw-2,f.y-5], [f.x+f.hw+8,f.y-1], [f.x-3,f.y-f.hh-1]], best = Math.max(...spots.map(room)), spot = spots.find(s => room(s) === best);
     f.marks.forEach((n,i) => { [n.x,n.y] = spot; n.hw = n.hh = 8; n.first = i === 0; }); } };
 /* A project with closed folders is its whole arrangement without what is inside them: nothing else moves, and opening a
    folder again puts its files back where they were. */
@@ -200,7 +201,7 @@ function glyph(n, mini) {
 const FOLDER = 'M-17-11.5Q-17-14-14.5-14H-6Q-4.6-14-3.7-13L-1.8-10.5H14.5Q17-10.5 17-8V10Q17 12.5 14.5 12.5H-14.5Q-17 12.5-17 10Z', FLAP = 'M-17-5.5H17V10Q17 12.5 14.5 12.5H-14.5Q-17 12.5-17 10Z';
 const at = n => `transform="translate(${f1(n.x)} ${f1(n.y)})"`;
 function nodeSvg(n, mini) {
-  const open = `<g class="n ${n.kind}${n.lines && !n.marked ? ' note' : ''}" data-id="${esc(n.id)}" tabindex="-1" role="button" aria-label="${esc(n.name)}"`;
+  const open = `<g class="n ${n.kind}${n.lines && !n.marked ? ' note' : ''}" data-id="${esc(n.id)}" tabindex="-1" role="button" aria-label="${esc(n.name.slice(0,200))}"`;
   if (n.kind === 'core') return `<g class="n core" data-id="/" tabindex="-1" role="button" aria-label="${esc(n.name)}" ${at(n)}><rect class="cast" x="${f1(-n.hw)}" y="-19" width="${f1(n.hw*2)}" height="43" rx="13"/><rect class="hub" x="${f1(-n.hw)}" y="-21" width="${f1(n.hw*2)}" height="42" rx="13"/><text class="title" font-size="21" y="7.2" xml:space="preserve">${esc(n.text)}</text></g>`;
   if (n.kind === 'folder') return `${open} ${at(n)}><rect class="hit" x="${f1(-n.hw-3)}" y="-28" width="${f1(n.hw*2+6)}" height="56" rx="8"/><g transform="translate(0 -9)"><path class="cast" transform="translate(0 2.5)" d="${FOLDER}"/><path class="back" d="${FOLDER}"/><path class="flap" d="${FLAP}"/></g><text class="fn" font-size="13" y="19" xml:space="preserve">${esc(n.text)}</text></g>`;
   if (n.kind !== 'file') { if (mini && n.marked) return ''; if (n.marked) return n.first ? `${open} ${at(n)}><circle class="hit" r="11"/><path class="bub" transform="scale(.82)" d="${BUBBLE}"/></g>` : '';
@@ -221,7 +222,7 @@ let SRC = window.MEMORIE || []; const cache = new Map(), load = id => { if (!cac
 const sheet = id => { let P = ready(load(id)); if (P?.fold) { const ids = new Set(P.fold.filter(f => P.by.get(f)?.kind === 'folder')); P.fold = null; if (ids.size) cache.set(id, P = folded(P, ids)); } return P; };
 const S = {P:null, v:{x:0,y:0,k:1}, sel:null, hover:null, q:'', live:[]}, map = $('#map'), world = $('#world'), card = $('#panel'), tip = $('#tip'), q = $('#q'); let anim = 0, nameK = 0, nameAt = 0;
 const size = () => { const r = $('main').getBoundingClientRect(); return [r.width, r.height]; };
-const hits = () => { const t = S.q.trim().toLowerCase(); return t ? S.live.filter(n => n.kind !== 'core' && (n.name.toLowerCase().includes(t) || n.more?.some(m => m.toLowerCase().includes(t)))).sort((a,b) => (b.w||0)-(a.w||0)) : []; };
+const hits = () => { const t = plain(S.q.trim()); return t ? S.live.filter(n => n.kind !== 'core' && (plain(n.name).includes(t) || n.more?.some(m => plain(m).includes(t)))).sort((a,b) => (b.w||0)-(a.w||0)) : []; };
 const errorText = n => `<b>${n || 'No'}</b> ${n === 1 ? 'error' : 'errors'}`;
 const ERRORS = {kind:'errors'}; // The counter as something that can be pointed at: it lights the files that have errors now.
 function focusOf(t) { // What belongs to the thing under the pointer: nodes, links, branches and spokes that stay lit.
@@ -240,17 +241,19 @@ function focusOf(t) { // What belongs to the thing under the pointer: nodes, lin
   return F; }
 const marked = () => S.live.some(n => n.err); // Errors can be in files outside the map: then nothing is lit.
 function paint() {
-  const P = S.P; if (!P) return; const found = S.q.trim() && !S.flow ? hits() : null, t = S.flow ||  S.sel || (S.pin && marked() ? ERRORS : found ? null : S.hover?.kind === 'core' || S.hover === ERRORS && !marked() ? null : S.hover);
+  const P = S.P; if (!P) return; const found = S.q.trim() && !S.flow ? hits() : null, t = S.flow ||  S.sel || (S.pin && marked() ? ERRORS : found?.length ? null : S.hover?.kind === 'core' || S.hover === ERRORS && !marked() ? null : S.hover);
   const F = t ? focusOf(t) : {lit:new Set(found || []), on:new Set(), limbs:new Set(), twigs:new Set()}; S.route = [];
   if (S.sel) for (const k of F.on) S.route.push(...k.pts);
-  map.classList.toggle('focus', !!(t || found)); map.classList.toggle('errs', t === ERRORS); $('#errors').setAttribute('aria-pressed', !!S.pin); const E = S.els;
+  map.classList.toggle('focus', !!(t || found?.length)); map.classList.toggle('errs', t === ERRORS); $('#errors').setAttribute('aria-pressed', !!S.pin); const E = S.els;
   E.links.forEach((g,i) => g.classList.toggle('lit', F.on.has(P.links[i]))); E.stems.forEach(([g,n]) => g.classList.toggle('lit', F.lit.has(n)));
   E.limbs.forEach(g => g.classList.toggle('lit', F.limbs.has(g.dataset.b))); E.twigs.forEach(g => g.classList.toggle('lit', F.twigs.has(g.dataset.t)));
   for (const n of S.live) if (n.el) { n.el.classList.toggle('lit', F.lit.has(n)); n.el.classList.toggle('sel', n === S.sel); }
-  S.lit = t || found ? F.lit : null; names(); $('#hits').textContent = found ? found.length : ''; tipAt(); state3(); }
+  S.lit = t || found?.length ? F.lit : null; names(); $('#hits').textContent = found ? found.length || 'Nothing found' : ''; tipAt(); state3(); near3(found); }
+let close3 = ''; function near3(found) { // What is opened or found comes near, and the view goes back when it is let go.
+  const ids = S.sel ? [S.sel.id] : found?.length ? found.map(n => n.id) : null, key = S.P.id+(ids ? '\n'+ids.join('\n') : ''); if (!D3 || key === close3) return; close3 = key; D3.show(ids); }
 function tipAt() { const over = S.hover?.pts && S.hover.e?.why ? S.hover.e : null; if (over && S.mouse) { tip.hidden = false; tip.textContent = `${over.why}\n${byName(over.by)}`; const [w] = size(), [x,y] = S.mouse; tip.style.left = clamp(x+14, 6, w-tip.offsetWidth-6)+'px'; tip.style.top = (y-tip.offsetHeight-12 < 6 ? y+18 : y-tip.offsetHeight-12)+'px'; return; }
   const n = S.tip, hub = n?.kind === 'folder' || n?.kind === 'core', weight = hub ? S.P.sizes?.[n.kind === 'core' ? '' : n.id] : '', left = hub && !S.P.shut.has(n) && n.more ? n.more.length : 0; tip.hidden = !n || n === S.sel || !(n.marked || weight || left || n.kind === 'file' && (n.tag !== n.name || !n.nm?.classList.contains('on'))); tip.classList.toggle('weight', !!weight && !tip.hidden); if (tip.hidden) return;
-  tip.textContent = n.marked ? n.host.marks.map(m => m.name).join('\n') : hub ? weight || '' : n.name; if (left) { const small = document.createElement('small'); small.textContent = `${left} small ${left === 1 ? 'file is' : 'files are'} not drawn`; tip.append(small); } const {x,y,k} = S.v, [w] = size(), tw2 = tip.offsetWidth, b = D3 ? box3(n) : {x:n.x*k+x, y:n.y*k+y, h:n.hh*2*k}; if (!b) { tip.hidden = true; return; } let ty = b.y-b.h/2-8-tip.offsetHeight; if (ty < 6) ty = b.y+b.h/2+10; tip.style.left = clamp(b.x-tw2/2, 6, w-tw2-6)+'px'; tip.style.top = ty+'px'; }
+  tip.textContent = n.marked ? n.host.marks.map(m => m.name.length > 120 ? m.name.slice(0,119).trimEnd()+'\u2026' : m.name).join('\n') : hub ? weight || '' : n.name; if (left) { const small = document.createElement('small'); small.textContent = `${left} small ${left === 1 ? 'file is' : 'files are'} not drawn`; tip.append(small); } const {x,y,k} = S.v, [w] = size(), tw2 = tip.offsetWidth, b = D3 ? box3(n) : {x:n.x*k+x, y:n.y*k+y, h:n.hh*2*k}; if (!b) { tip.hidden = true; return; } let ty = b.y-b.h/2-8-tip.offsetHeight; if (ty < 6) ty = b.y+b.h/2+10; tip.style.left = clamp(b.x-tw2/2, 6, w-tw2-6)+'px'; tip.style.top = ty+'px'; }
 function names() { // The main files are always named, every file once there is room or when it stands out.
   const k = S.v.k, big = k > S.k0*1.6, size = l => Math.min(l, 13/k); for (const n of S.live) if (n.kind === 'file' && n.el) { n.nm.classList.toggle('on', !!(n.label || big || S.lit?.has(n))); n.nm.classList.toggle('lit', !!S.lit?.has(n)); if (nameAt !== k) { const fs = size(n.ls); n.nm.setAttribute('font-size', fs.toFixed(2)); n.nm.setAttribute('y', f1(n.hh+fs*1.12+.6)); n.el.querySelector('.kb').style.display = n.fs*k < 5.5 ? 'none' : ''; } } nameAt = k; }
 function view(v) { S.v = v; world.setAttribute('transform', `translate(${v.x} ${v.y}) scale(${v.k})`); place(); tipAt(); if (Math.abs(v.k/nameK-1) > .04) { nameK = v.k; names(); } }
@@ -279,7 +282,7 @@ function mount3(keep, other) { // The new version is drawn underneath and shown 
   const old = keep && D3 ? shown3 : null, from = old && !other ? old.view.leaveOff() : undefined; if (old) { if (old.drawn || !past.size) { for (const d of past) drop(d); past.add(old); } else drop(old); shown3 = D3 = null; } else unmount3();
   if (!window.MemorieMap3D?.mount || /[?&]flat\b/.test(location.search)) return; const P = S.P, node = id => S.P === P && id != null ? P.by.get(id) : null;
   $('#project').classList.add('three'); const layer = document.createElement('div'); layer.className = 'layer'; $('#space').prepend(layer);
-  try { D3 = window.MemorieMap3D.mount(layer, scene(), {hover:id => { if (S.P === P) hover(node(id) || S.over || null); }, link:l => { if (S.P !== P) return; S.over = l ? P.links.find(k => k.a.id === l.a && k.b.id === l.b) : null; hover(S.over || S.tip || null); }, select:id => { if (S.P === P) act(node(id)); }, folder:id => { const f = node(id); if (f?.kind === 'folder') act(f); }}, from); } catch { D3 = null; }
+  try { D3 = window.MemorieMap3D.mount(layer, scene(), {hover:id => { if (S.P === P) hover(node(id) || S.over || null); }, link:l => { if (S.P !== P) return; S.over = l ? P.links.find(k => k.a.id === l.a && k.b.id === l.b) : null; hover(S.over || S.tip || null); }, select:id => { if (S.P === P) act(node(id)); }, corner:() => { const c = $('#facts'); return c.hidden ? [0,0] : [14+c.offsetWidth, 14+c.offsetHeight]; }, folder:id => { const f = node(id); if (f?.kind === 'folder') act(f); }}, from); } catch { D3 = null; }
   if (!D3) return unmount3(); const me = shown3 = {view:D3, layer, drawn:false}; if (!old && !still.matches) layer.style.opacity = 0;
   D3.ready.then(() => { me.drawn = true; if (layer.style.opacity) { layer.style.opacity = ''; layer.animate({opacity:[0,1]}, 150); } if (shown3 === me) for (const d of past) drop(d); }); state3(); }
 function state3() { if (!D3) return; const t = S.sel || S.hover, ids = S.lit ? new Set([...S.lit].filter(n => n.id).map(n => n.id)) : null; D3.setState({lit:ids, selected:S.sel ? S.sel.id : null, focus:t && t.id ? t.id : null}); cancelAnimationFrame(follow); if (S.sel || S.tip) chase(); }
@@ -306,7 +309,7 @@ let walk = 0; function openFlow(f) { clearInterval(walk); S.flow = f || null; S.
   walk = setInterval(() => { if (S.step >= L.length) return clearInterval(walk); S.step++; window.MemorieRest.news(); mark(); }, 620); }
 function openCard() { const n = S.sel; if (S.flow) return; card.classList.remove('path'); card.hidden = !n; if (!n) return; const own = S.P.flows.filter(f => f.steps.some(s => s.n === n));
   const pic = n.kind === 'file' && iconOf(n) ? `<svg aria-hidden="true"><use href="#i-${iconOf(n)}" width="22" height="22"/></svg>` : `<svg viewBox="-10 -11 20 22" aria-hidden="true">${n.kind === 'file' ? `<g transform="scale(.4)"><path class="page" d="${PAGE}"/></g>` : glyph(n)}</svg>`;
-  card.innerHTML = `${CLOSE}<header>${pic}<h1>${esc(n.name)}</h1></header>${n.about ? `<p class="about">${esc(n.about.purpose)}<small>${esc(byName(n.about.author))}${n.about.old ? ', may be old' : ''}</small></p>` : ''}${n.kind === 'idea' ? '' : `<div class="nums"><span><b>${n.times}</b>${n.times === 1 ? 'change' : 'changes'}</span>${n.size ? `<span><b>${esc(n.size)}</b>size</span>` : ''}</div>`}${n.err ? `<p class="why"><b>${n.err} ${n.err === 1 ? 'error' : 'errors'}:</b> ${esc(n.why)}</p>` : ''}${n.text ? `<p class="last">${esc(n.text)}</p>` : ''}<p class="by">${esc([WHO[n.who], ago(n.when)].filter(Boolean).join(', '))}</p>${n.kind === 'idea' && n.note ? `<button class="done" type="button">${/^(todo|task)$/i.test(n.what) ? 'Mark as done' : 'No longer true'}</button>` : ''}${own.length ? `<div class="flows">${own.slice(0,4).map(flowRow).join('')}</div>` : ''}`; }
+  card.innerHTML = `${CLOSE}<div class="all"><header>${pic}<h1${n.name.length+(n.text || '').length > 160 ? ' class="long"' : ''}>${esc(n.name)}</h1></header>${n.about ? `<p class="about">${esc(n.about.purpose)}<small>${esc(byName(n.about.author))}${n.about.old ? ', may be old' : ''}</small></p>` : ''}${n.kind === 'idea' ? '' : `<div class="nums"><span><b>${n.times}</b>${n.times === 1 ? 'change' : 'changes'}</span>${n.size ? `<span><b>${esc(n.size)}</b>size</span>` : ''}</div>`}${n.err ? `<p class="why"><b>${n.err} ${n.err === 1 ? 'error' : 'errors'}:</b> ${esc(n.why)}</p>` : ''}${n.text ? `<p class="last">${esc(n.text)}</p>` : ''}<p class="by">${esc([WHO[n.who], ago(n.when)].filter(Boolean).join(', '))}</p>${n.kind === 'idea' && n.note ? `<button class="done" type="button">${/^(todo|task)$/i.test(n.what) ? 'Mark as done' : 'No longer true'}</button>` : ''}${own.length ? `<div class="flows">${own.slice(0,4).map(flowRow).join('')}</div>` : ''}</div>`; }
 function select(n) { clearInterval(walk); shutErrors(); S.flow = null; S.sel = n; S.hover = null; S.pin = false; clearTimeout(wait); S.at = null; openCard(); paint(); place(); remember(); if (n) reveal(n); }
 function reveal(n) { const [w,h] = size(), v = S.to || S.v, x = n.x*v.k+v.x, y = n.y*v.k+v.y, dx = clamp(x,60,w-60)-x, dy = clamp(y,60,h-60)-y; if (dx || dy) go({k:v.k, x:v.x+dx, y:v.y+dy}); }
 card.addEventListener('click', e => { if (e.target.closest('.close')) return select(null); const f = e.target.closest('[data-flow]'), s = e.target.closest('[data-step]'); if (f) return openFlow(S.P.flows.find(x => x.name === f.dataset.flow)); if (s) return select(S.P.by.get(s.dataset.step) || null); const b = e.target.closest('.done'); if (b) { b.disabled = true; send({cmd:'note_status', project:S.P.id, note:S.sel.note, status:'stale'}); } });
@@ -347,7 +350,7 @@ map.addEventListener('keydown', e => { const n = hit(e); if (!n) return; if (e.k
 map.addEventListener('wheel', e => { e.preventDefault(); if (!zooming) { zooming = true; calm(); } clearTimeout(quiet); quiet = setTimeout(() => { zooming = false; const under = document.elementFromPoint(e.clientX, e.clientY); if (under && map.contains(under)) hover(target({target:under, clientX:e.clientX, clientY:e.clientY})); }, 160); const r = map.getBoundingClientRect(); zoom(e.clientX-r.left, e.clientY-r.top, Math.exp(-clamp(e.deltaMode ? e.deltaY*16 : e.deltaY,-120,120)*(e.ctrlKey ? .01 : .0022))); }, {passive:false});
 $('.zoom').addEventListener('click', e => { const z = e.target.closest('button')?.dataset.z, [w,h] = size(); if (D3 && z) return z === 'fit' ? D3.fit() : D3.zoom(z === 'in' ? 1.4 : 1/1.4); if (z === 'fit') go(whole()); else if (z) zoom(w/2,h/2,z === 'in' ? 1.4 : 1/1.4,true); });
 q.addEventListener('input', () => { if (!S.P) return projects(); S.q = q.value; clearInterval(walk); S.flow = S.sel = null; S.pin = false; offer(); openCard(); paint(); remember(); });
-const offers = $('#flows'); function offer() { const t = q.value.trim().toLowerCase(), L = S.P ? S.P.flows.filter(f => f.name.toLowerCase().includes(t)).slice(0,6) : []; offers.innerHTML = L.map(flowRow).join(''); offers.hidden = !L.length || document.activeElement !== q && !offers.contains(document.activeElement); }
+const offers = $('#flows'); function offer() { const t = plain(q.value.trim()), L = S.P ? S.P.flows.filter(f => plain(f.name).includes(t)).slice(0,6) : []; offers.innerHTML = L.map(flowRow).join(''); offers.hidden = !L.length || document.activeElement !== q && !offers.contains(document.activeElement); }
 q.addEventListener('focus', offer); q.addEventListener('blur', e => { if (!offers.contains(e.relatedTarget)) offers.hidden = true; });
 offers.addEventListener('pointerdown', e => e.preventDefault()); offers.addEventListener('focusout', e => { if (e.relatedTarget !== q && !offers.contains(e.relatedTarget)) offers.hidden = true; });
 offers.addEventListener('click', e => { const b = e.target.closest('[data-flow]'), f = b && S.P?.flows.find(x => x.name === b.dataset.flow); if (!f) return; offers.hidden = true; S.q = q.value = ''; openFlow(f); });
@@ -369,14 +372,14 @@ const preview = R => { ready(R); R = R.whole || R; const b = bounds(R), bw = Mat
 let leave = null, shown0 = ''; const brief = window.MemorieHome.ago, quit = () => { if (typeof leave === 'function') leave(); leave = null; };
 /* Two folders with the same start must not look the same, so a long place loses its beginning. */
 const where = p => { if (!p || p.length <= 27) return p; const s = p.split(/[\\/]/), end = s.slice(-2).join('/'); return '\u2026/'+(end.length <= 25 ? end : s.at(-1)); };
-const wanted = () => { const t = S.P ? '' : q.value.trim().toLowerCase(); return ordered(recent().filter(R => (!F0.errors || R.errors) && R.name.toLowerCase().includes(t))); };
+const wanted = () => { const t = S.P ? '' : plain(q.value.trim()); return ordered(recent().filter(R => (!F0.errors || R.errors) && plain(R.name).includes(t))); };
 function listed() { const L = wanted(), box = $('#list'), at = coming ?? S.P?.id, on = box.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null;
   box.innerHTML = L.map(R => `<a class="item" href="#project/${esc(R.id)}" ${R.id === at ? 'aria-current="page"' : ''}><b>${esc(R.name)}</b><small><svg viewBox="0 0 16 16" aria-hidden="true">${ICON[R.kind] || ICON.folder}</svg><span${R.place ? ` title="${esc(R.place)}"` : ''}>${esc(where(R.place) || PLACE[R.kind] || PLACE.folder)}</span></small></a>`).join('') || '<p class="none">No projects found</p>';
   if (coming !== null) for (const a of [$('.home'), $('#open')]) a.removeAttribute('aria-current'); if (on) [...box.querySelectorAll('a')].find(a => a.getAttribute('href') === on)?.focus({preventScroll:true}); }
 let composing = false; // Text being composed in Home's search would be lost by drawing Home again.
 function projects() { listed(); const L = ordered(recent());
   sift.classList.toggle('used', F0.errors || F0.sort !== 'recent'); for (const b of menu.querySelectorAll('button')) b.setAttribute('aria-checked', b.dataset.sort ? b.dataset.sort === F0.sort : F0.errors);
-  const el = $('#home'); if (S.P || greeting || el.hidden) return; const cards = L.map(R => ({id:R.id, name:R.name, kind:R.kind, cut:R.cut, errors:R.errors, when:R.when, size:R.sizes?.[''] || '', used:R.used || null, saved:Number(R.saved) || 0, href:`#project/${R.id}`})), now = JSON.stringify(L.map(R => [R.id, R.cut, R.mark, R.errors, R.sizes?.[''] || '', R.used?.by || '', Number(R.saved) || 0]));
+  const el = $('#home'); if (S.P || greeting || el.hidden) return; const cards = L.map(R => ({id:R.id, name:R.name, kind:R.kind, errors:R.errors, when:R.when, size:R.sizes?.[''] || '', used:R.used || null, saved:Number(R.saved) || 0, href:`#project/${R.id}`})), now = JSON.stringify(L.map(R => [R.id, R.mark, !!R.missing, R.place || '', R.errors, R.sizes?.[''] || '', R.used?.by || '', Number(R.saved) || 0]));
   if (leave && now === shown0) { for (const a of el.querySelectorAll('a')) { const t = a.querySelector('.hc-when'), R = t && L.find(R => a.getAttribute('href') === '#project/'+R.id); if (R) t.textContent = brief(lately(R)); } return; }
   if (leave && composing) return; const field = el.querySelector('input'), typed = field && {value:field.value, here:field === document.activeElement, caret:[field.selectionStart, field.selectionEnd, field.selectionDirection]};
   const top = $('main').scrollTop, on = el.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null; quit(); el.innerHTML = ''; shown0 = now; el.className = 'mounted';
@@ -480,13 +483,14 @@ function fold(shut) { document.body.classList.toggle('folded', shut); $('.side')
 $('#fold').addEventListener('click', () => { fold(true); $('#unfold').focus({preventScroll:true}); }); $('#unfold').addEventListener('click', () => { fold(false); $('#fold').focus({preventScroll:true}); });
 addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); fold(!document.body.classList.contains('folded')); } });
 $('#open').addEventListener('click', () => { location.hash = 'welcome'; });
-const say = $('#say'); let hush = 0; function message(text, stay) { clearTimeout(hush); say.textContent = text || ''; say.hidden = !text; if (text && !stay) hush = setTimeout(() => { say.hidden = true; }, 4500); }
+const say = $('#say'); let hush = 0; function message(text) { clearInterval(hush); say.textContent = text || ''; say.hidden = !text; let left = 48; if (text) hush = setInterval(() => { if (!document.hidden && !say.matches(':hover') && !--left) message(''); }, 250); } // Twelve seconds in view, or until it is pressed.
+say.addEventListener('click', () => message(''));
 
 /* ---------- Live updates from the app ---------- */
 let pressed = false, later = null; addEventListener('pointerdown', () => { pressed = true; }, true); for (const t of ['pointerup','pointercancel','blur']) addEventListener(t, () => { pressed = false; if (later) { const l = later; later = null; setTimeout(() => window.memorieUpdate(l)); } }, true);
 function next3(P, src) { // The same project with news: whatever is still there keeps its place.
   const W = P.whole || P, Q = parse(src); Q.fold = P.shut.size ? [...P.shut].map(f => f.id) : P.fold; if (W.area) Q.fixed = {area:W.area, at:new Map(W.nodes.filter(n => n.x !== undefined).map(n => [n.id, [n.x,n.y]]))}; else Q.fixed = P.fixed; return Q; }
-const renew = (P, src) => { const fresh = new Map(FORMAT.read(src.raw).files.map(f => [f.path, f.when])); for (const n of P.nodes) if (fresh.has(n.id)) n.when = fresh.get(n.id); for (const k of ['kind','cut','missing','sizes','used','saved']) P[k] = src[k]; P.place = src.root; if (fresh.size) P.when = Math.min(...fresh.values()); };
+const renew = (P, src) => { const fresh = new Map(FORMAT.read(src.raw).files.map(f => [f.path, f.when])); for (const n of P.nodes) if (fresh.has(n.id)) n.when = fresh.get(n.id); for (const k of ['kind','missing','sizes','used','saved']) P[k] = src[k]; P.place = src.root; if (fresh.size) P.when = Math.min(...fresh.values()); };
 function update(list) { window.MemorieRest.news(); SRC = window.MEMORIE = list; const had = S.P; ahead();
   for (const [id,P] of [...cache]) { const src = list.find(s => s.id === id); if (!src) { stop(P); cache.delete(id); continue; }
     if (FORMAT.mark(src) !== P.mark) { stop(P); cache.set(id, next3(P, src)); continue; }
@@ -506,7 +510,7 @@ let arranging = false; function renewed() { const had = S.P, P = sheet(had.id); 
   bar(); linked(); projects(); }
 window.memorieUpdate = list => { if (!Array.isArray(list)) return; if (pressed || arranging) later = list; else update(list); };
 window.memorieOpened = id => { window.MemorieRest.news(); if (greeting) opened(id); };
-window.memorieMessage = text => message(String(text || ''));
+window.memorieMessage = text => { message(String(text || '')); const b = card.querySelector('.done:disabled'); if (b) b.disabled = false; }; // What was asked for may have failed: it can be tried again.
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => e.preventDefault());
 
 document.addEventListener('memorierest', () => { if (D3 && (S.sel || S.tip) && !window.MemorieRest.still) { cancelAnimationFrame(follow); chase(); } });

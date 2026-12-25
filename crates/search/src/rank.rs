@@ -100,6 +100,13 @@ impl Query {
     /// For somebody who asked to search: what a prompt would only be noise in still has to be looked for.
     pub fn asked(text: &str) -> Self {
         let mut query = Self::new(text);
+        // In 'fn go' the common word is the name; in a sentence it is only grammar.
+        let all = plain_concepts(text, MAX_CONCEPTS);
+        if !query.concepts.is_empty() && all.len() <= 3 {
+            let new = |word: &str| !words(&query.concepts.iter().map(|known| known.word.as_str()).collect::<Vec<_>>().join(" ")).iter().any(|known| known == word);
+            let left: Vec<Concept> = all.into_iter().filter(|concept| new(&concept.word)).collect();
+            query.concepts.extend(left.into_iter().map(|concept| Concept { weak: true, ..concept }));
+        }
         if !query.concepts.is_empty() || !query.paths.is_empty() || !query.identifiers.is_empty() {
             return query;
         }

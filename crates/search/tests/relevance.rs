@@ -146,11 +146,11 @@ fn shop() -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
-/// Hits in first place, hits in the first three, and prompts that got a packet, in percent.
-fn measure(name: &str, prompts: &[(&str, &[&str])]) -> [usize; 3] {
+/// Hits in first place and hits in the first three, in percent.
+fn measure(name: &str, prompts: &[(&str, &[&str])]) -> [usize; 2] {
     let (_dir, store) = shop();
-    let mut counts = [0; 3];
-    for (index, (prompt, expected)) in prompts.iter().enumerate() {
+    let mut counts = [0; 2];
+    for (prompt, expected) in prompts {
         let names: Vec<String> = search::search(&store, prompt, 3)
             .unwrap()
             .into_iter()
@@ -160,23 +160,22 @@ fn measure(name: &str, prompts: &[(&str, &[&str])]) -> [usize; 3] {
             })
             .collect();
         let rank = names.iter().position(|name| expected.contains(&name.as_str()));
-        let delivered = search::packet(&store, &format!("s{index}"), prompt, 3000).unwrap().is_some();
-        for (count, hit) in counts.iter_mut().zip([rank == Some(0), rank.is_some(), delivered]) {
+        for (count, hit) in counts.iter_mut().zip([rank == Some(0), rank.is_some()]) {
             *count += usize::from(hit);
         }
-        if rank != Some(0) || !delivered {
-            println!("{prompt:?}: {names:?}, delivered: {delivered}");
+        if rank != Some(0) {
+            println!("{prompt:?}: {names:?}");
         }
     }
-    println!("{name}: top-1, top-3, delivered {counts:?} of {}", prompts.len());
+    println!("{name}: top-1, top-3 {counts:?} of {}", prompts.len());
     counts.map(|count| count * 100 / prompts.len())
 }
 
 #[test]
 fn finds_what_the_prompt_is_about() {
     for (name, prompts) in [("main", PROMPTS), ("held out", HELD_OUT)] {
-        let [first, third, delivered] = measure(name, prompts);
-        assert!(first >= 80 && third >= 90 && delivered >= 70);
+        let [first, third] = measure(name, prompts);
+        assert!(first >= 80 && third >= 90);
     }
 }
 
@@ -184,7 +183,7 @@ fn finds_what_the_prompt_is_about() {
 fn stays_silent_without_a_clear_match() {
     let (_dir, store) = shop();
     for prompt in SILENT {
-        let packet = search::packet(&store, "s", prompt, 3000).unwrap();
+        let packet = search::reminders(&store, "s", prompt, 3000).unwrap();
         assert!(packet.is_none(), "{prompt:?} got {packet:?}");
     }
 }

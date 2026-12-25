@@ -20,7 +20,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const SCHEMA_VERSION: i64 = 3;
@@ -30,7 +30,12 @@ const TOOL_BYTES: i64 = 256 << 20;
 /// Shorter outputs are always kept.
 const LONG_OUTPUT: i64 = 2_000;
 /// How many events pass between two looks at that room.
-const TRIM_EVERY: i64 = 256;
+const TRIM_EVERY: i64 = 64;
+/// Outputs emptied in one look, so the hook that does it stays quick. More than can arrive between two looks.
+const TRIM_BATCH: i64 = 128;
+/// Who already waited this long has something to save, not to look up, so it goes on waiting up to `LAST_WAIT`.
+const PATIENT: Duration = Duration::from_secs(1);
+const LAST_WAIT: Duration = Duration::from_secs(4);
 const MOMENT: &str = "memorie:moment:";
 const ERROR_COLUMNS: &str =
     "id, fingerprint, message, path, line, command, first_ts, last_ts, seen, status, reopened";
@@ -175,15 +180,40 @@ impl Store {
             return work();
         }
         let run = || {
-            let tx = rusqlite::Transaction::new_unchecked(
-                &self.conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
+            let tx = self.begin()?;
             let value = work()?;
             tx.commit()?;
             Ok(value)
         };
         run().map_err(explain)
+    }
+
+    /// SQLite looks for the lock ever more rarely while it waits, so with many processes writing the unlucky
+    /// ones gave up and lost what they had to save. Those look often until they get it.
+    fn begin(&self) -> Result<rusqlite::Transaction<'_>> {
+        let start = || {
+            rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)
+        };
+        let error = match start() {
+            Err(error) if is_busy(&error) => error,
+            begun => return Ok(begun?),
+        };
+        let waited: i64 = self.conn.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
+        let waited = Duration::from_millis(waited.max(0) as u64);
+        if waited < PATIENT {
+            return Err(error.into());
+        }
+        self.conn.busy_timeout(Duration::ZERO)?;
+        let until = Instant::now() + LAST_WAIT;
+        let begun = loop {
+            std::thread::sleep(Duration::from_millis(3));
+            match start() {
+                Err(error) if is_busy(&error) && Instant::now() < until => {}
+                begun => break begun,
+            }
+        };
+        self.conn.busy_timeout(waited)?;
+        Ok(begun?)
     }
 
     /// `path` relative to the root with '/', or `None` when it is outside the project. Links are
@@ -378,13 +408,15 @@ impl Store {
     // Sessions and events
 
     pub fn touch_session(&self, id: &str, agent: &str) -> Result<()> {
-        self.conn
-            .prepare_cached(
-                "INSERT INTO sessions (id, agent, started, last_seen) VALUES (?1, ?2, ?3, ?3)
-                 ON CONFLICT (id) DO UPDATE SET last_seen = excluded.last_seen",
-            )?
-            .execute(params![id, agent, now()])?;
-        Ok(())
+        self.atomic(|| {
+            self.conn
+                .prepare_cached(
+                    "INSERT INTO sessions (id, agent, started, last_seen) VALUES (?1, ?2, ?3, ?3)
+                     ON CONFLICT (id) DO UPDATE SET last_seen = excluded.last_seen",
+                )?
+                .execute(params![id, agent, now()])?;
+            Ok(())
+        })
     }
 
     /// Most recently used first.
@@ -453,21 +485,21 @@ impl Store {
                 )?;
             }
             if id % TRIM_EVERY == 0 {
-                self.trim_outputs(TOOL_BYTES)?;
+                self.trim_outputs(TOOL_BYTES, TRIM_BATCH)?;
             }
             Ok(id)
         })
     }
 
-    /// Empties the oldest long tool outputs until the rest fits in `room` bytes. Prompts, replies and
+    /// Empties the oldest long tool outputs, at most `batch`, until the rest fits in `room` bytes. Prompts, replies and
     /// the list of what was done all stay.
-    fn trim_outputs(&self, room: i64) -> Result<usize> {
+    fn trim_outputs(&self, room: i64, batch: i64) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE events SET body = '[not kept: this output was old and long]' WHERE id IN
                (SELECT id FROM (SELECT id, SUM(octet_length(body)) OVER (ORDER BY id DESC) AS used
                                 FROM events WHERE kind = 'tool' AND octet_length(body) > ?1)
-                WHERE used > ?2)",
-            [LONG_OUTPUT, room],
+                WHERE used > ?2 ORDER BY id LIMIT ?3)",
+            [LONG_OUTPUT, room, batch],
         )?)
     }
 
@@ -774,11 +806,11 @@ impl Store {
 
     /// Returns true the first time `item` is marked for this chat.
     pub fn mark_sent(&self, session: &str, item: &str) -> Result<bool> {
-        Ok(self
-            .conn
-            .prepare_cached("INSERT OR IGNORE INTO sent (session, item) VALUES (?1, ?2)")?
-            .execute([session, item])?
-            > 0)
+        self.atomic(|| {
+            let mut mark =
+                self.conn.prepare_cached("INSERT OR IGNORE INTO sent (session, item) VALUES (?1, ?2)")?;
+            Ok(mark.execute([session, item])? > 0)
+        })
     }
 
     pub fn was_sent(&self, session: &str, item: &str) -> Result<bool> {
@@ -790,9 +822,10 @@ impl Store {
 
     /// Call it when the chat lost its history (clear or compact).
     pub fn clear_sent(&self, session: &str) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM sent WHERE session = ?1", [session])?;
-        Ok(())
+        self.atomic(|| {
+            self.conn.execute("DELETE FROM sent WHERE session = ?1", [session])?;
+            Ok(())
+        })
     }
 
     /// Returns true only the first time it is called for a turn.
@@ -835,13 +868,15 @@ impl Store {
         chars_in: usize,
         chars_out: usize,
     ) -> Result<()> {
-        self.conn
-            .prepare_cached(
-                "INSERT INTO usage (ts, session, kind, chars_in, chars_out)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?
-            .execute(params![now(), session, kind, chars_in as i64, chars_out as i64])?;
-        Ok(())
+        self.atomic(|| {
+            self.conn
+                .prepare_cached(
+                    "INSERT INTO usage (ts, session, kind, chars_in, chars_out)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )?
+                .execute(params![now(), session, kind, chars_in as i64, chars_out as i64])?;
+            Ok(())
+        })
     }
 
     pub fn stats(&self) -> Result<Stats> {
@@ -993,9 +1028,11 @@ mod tests {
         let long = "x".repeat(3_000);
         let (prompt, short) = (add("prompt", long.clone()), add("tool", "ok".into()));
         let outputs: Vec<i64> = (0..4).map(|_| add("tool", long.clone())).collect();
-        assert_eq!(store.trim_outputs(7_000).unwrap(), 2);
-        assert_eq!(store.trim_outputs(7_000).unwrap(), 0);
         let size = |id: i64| store.event(id).unwrap().unwrap().body.len();
+        assert_eq!(store.trim_outputs(7_000, 1).unwrap(), 1);
+        assert!(size(outputs[0]) < 100 && size(outputs[1]) == 3_000);
+        assert_eq!(store.trim_outputs(7_000, 9).unwrap(), 1);
+        assert_eq!(store.trim_outputs(7_000, 9).unwrap(), 0);
         assert!(size(outputs[0]) < 100 && size(outputs[1]) < 100);
         assert_eq!((size(outputs[2]), size(outputs[3]), size(prompt), size(short)), (3_000, 3_000, 3_000, 2));
     }

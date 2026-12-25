@@ -45,7 +45,7 @@ For macOS 14.5 or later, in a terminal:
 curl -fsSL https://getmemorie.pages.dev/install.sh | sh
 ```
 
-It checks the download's checksum, puts Memorie in Applications and changes no agent settings. macOS does not mark terminal
+It checks the download's checksum, puts Memorie in Applications and connects no agent. macOS does not mark terminal
 downloads, so the app opens without its warning. Then connect Claude Code, once for every project:
 
 ```sh
@@ -53,7 +53,7 @@ downloads, so the app opens without its warning. Then connect Claude Code, once 
 ```
 
 Start a new chat in any Git project and it appears in Memorie. `uninstall claude` in place of `install claude` takes the connection
-back out. To do both steps at once, end the first line with `sh -s -- --connect claude`. To update, run the first line again, then open Memorie.
+back out. To do both steps at once, end the first line with `sh -s -- --connect claude`. To update, run the first line again.
 
 **Or with the disk image:** [download Memorie.dmg](https://getmemorie.pages.dev/Memorie.dmg), drag it to Applications and open it. Apple
 has not signed it, so allow the first opening in System Settings, Privacy & Security, Open Anyway. You can also

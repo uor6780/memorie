@@ -67,15 +67,22 @@ fn text_of_files_shown_by_other_tools_is_exact() {
     }
 }
 
+/// Under 5 seconds in one of four tries. A busy computer can delay one; work that grows out of hand is slow in all.
+fn is_quick(work: impl Fn()) -> bool {
+    (0..4).any(|_| {
+        let started = Instant::now();
+        work();
+        started.elapsed().as_secs() < 5
+    })
+}
+
 #[test]
 fn long_outputs_with_many_problems_are_quick() {
     let out: String = (0..40_000).map(|n| format!("src/a{n}.rs:4: error: broken\n")).collect();
     let before = format!("first line\n{out}");
     let after = format!("{out}last line\n");
     let earlier = [Earlier { id: 3, command: "./report", shown: &before }];
-    let started = Instant::now();
-    shorten_output("./report", &after, 3_000, 9, &earlier, false);
-    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    assert!(is_quick(|| drop(shorten_output("./report", &after, 3_000, 9, &earlier, false))));
 }
 
 #[test]
@@ -103,9 +110,8 @@ fn huge_outputs_are_quick() {
     for out in [&mixed, &wide, &same, &bars] {
         let before = format!("start\n{out}");
         for cmd in ["grep -rn needle a", "./run", "cargo test"] {
-            let started = Instant::now();
-            shorten_output(cmd, out, 3_000, 9, &[Earlier { id: 1, command: cmd, shown: &before[..before.len() / 2] }], false);
-            assert!(started.elapsed().as_secs() < 5, "{cmd} {}: {:?}", &out[..20], started.elapsed());
+            let earlier = [Earlier { id: 1, command: cmd, shown: &before[..before.len() / 2] }];
+            assert!(is_quick(|| drop(shorten_output(cmd, out, 3_000, 9, &earlier, false))), "{cmd} {}", &out[..20]);
         }
     }
 }
