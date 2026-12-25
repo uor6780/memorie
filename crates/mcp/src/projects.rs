@@ -157,6 +157,7 @@ impl Projects {
         }
         if !self.open.contains_key(root) {
             let store = Store::open(root)?;
+            let _ = digest::repair(&store);
             let open = Open { store, _watcher: None, in_use: false };
             self.open.insert(root.to_owned(), open);
         }

@@ -25,13 +25,12 @@ use store::{
 const POLL: Duration = Duration::from_secs(1);
 /// With the window away, only agents that use files still need an answer.
 const HIDDEN_POLL: Duration = Duration::from_secs(5);
-/// Connections change outside the memory, and the ages shown on screen grow old.
+/// Sizes change outside the memory, and the ages shown on screen grow old.
 const FULL_REFRESH: Duration = Duration::from_secs(30);
 /// How often to look for agents that were installed or connected outside the app.
 const AGENTS_POLL: Duration = Duration::from_secs(3);
 /// How often a memory that could not be opened is tried again.
 const RETRY: Duration = Duration::from_secs(10);
-const ANY_AGENT: &str = "other";
 const FIRST_SCAN: Duration = Duration::from_secs(5);
 /// Before starting again after a fault.
 const REST: Duration = Duration::from_secs(2);
@@ -52,12 +51,8 @@ pub enum Job {
     Files,
     /// The watcher of a project, or nothing when it could not start.
     Watching(String, Option<watch::Watcher>),
-    Connect(String, String, bool),
-    CopyConnect(String, String),
-    CopyBuild(String),
     Forget(String),
     NoticeSeen(String, i64),
-    Tidy(String),
     NoteStatus(String, i64, String),
 }
 
@@ -87,7 +82,7 @@ struct Page {
     connecting: bool,
 }
 
-/// Does the jobs in the order they were asked for, so that connecting and then disconnecting ends disconnected.
+/// Does the jobs in the order they were asked for, so that what was copied last is what stays copied.
 fn hands(
     jobs: &Sender<Job>,
     run: &(impl Fn(String) + Send + Clone + 'static),
@@ -211,7 +206,7 @@ fn work(
                 force = true;
             }
             Some(other) => {
-                let is_copy = matches!(other, Job::Copy(..) | Job::CopyConnect(..) | Job::CopyBuild(_));
+                let is_copy = matches!(other, Job::Copy(..));
                 let _ = if is_copy { &copies } else { &changes }.send(other);
                 continue;
             }
@@ -263,40 +258,8 @@ fn perform(job: Job, run: &impl Fn(String)) -> Result<()> {
             run(format!("window.memorieCopied?.({}, '{mode}', {});", app::script(&agent), copied.is_ok()));
             copied?;
         }
-        Job::Connect(id, agent, on) => {
-            let project = known(&id)?;
-            let name = agent_name(&agent);
-            if on {
-                agent::connect(&project.root, &agent, &launcher()?)?;
-                let next = agent::after_connect(&project.root, &agent);
-                run(message(format!("{name} is connected. {next}").trim_end()));
-            } else {
-                agent::disconnect(&project.root, &agent)?;
-                run(message(&format!("{name} is disconnected")));
-            }
-        }
-        Job::CopyConnect(id, agent) => {
-            let (root, exe) = (known(&id)?.root, launcher()?);
-            // An agent nobody knows may only be able to read files, so those are prepared too.
-            if agent == ANY_AGENT {
-                agent::connect(&root, &agent, &exe)?;
-            }
-            clipboard::copy(&agent::manual(&root, &agent, &exe))?;
-            run(message(&format!("Copied. Paste it into {}", agent_name(&agent))));
-        }
-        Job::CopyBuild(id) => {
-            known(&id)?;
-            clipboard::copy(&build_prompt(&launcher()?))?;
-            run(message("Copied. Paste it into your agent"));
-        }
         Job::NoticeSeen(id, notice) => {
             Store::open(&registered(&id)?.root)?.notice_seen(notice)?;
-        }
-        // Without an agent the Keeper only makes the changes plain code is sure about.
-        Job::Tidy(id) => {
-            let store = Store::open(&known(&id)?.root)?;
-            let report = keeper::run(&store, keeper::RunOpts::default())?;
-            run(message(&sentence(&report.message)));
         }
         Job::NoteStatus(id, note, status) => {
             let store = Store::open(&known(&id)?.root)?;
@@ -327,27 +290,6 @@ pub fn open(folder: &Path) -> Result<(Project, Store)> {
     let store = Store::open(&root)?;
     index::sync(&store, FIRST_SCAN)?;
     Ok((registry::touch(&root)?, store))
-}
-
-fn agent_name(id: &str) -> String {
-    agent::clients()
-        .into_iter()
-        .find(|client| client.id == id)
-        .filter(|client| client.id != ANY_AGENT)
-        .map_or_else(|| "your agent".to_owned(), |client| client.name.to_owned())
-}
-
-/// Works for an agent with the MCP tools, with only a shell, or with only files.
-fn build_prompt(exe: &Path) -> String {
-    format!(
-        "Build the Memorie map of this project, so that any agent understands it at a glance.\n\
-         1. Read the guide: call memory_guide with topic \"build-map\". Without that tool, run \
-         `\"{0}\" guide build-map`. Without a shell, read .memorie/README.md.\n\
-         2. Follow it: see what is missing, read only what you need, and save in small batches with \
-         memory_learn, or as JSON on the standard input of `\"{0}\" learn`.\n\
-         3. Write only what you checked in the files. Leave out what you do not know.",
-        exe.display()
-    )
 }
 
 /// Watches which agents have Memorie. The page asks for it as soon as it opens, so this runs whenever
@@ -564,11 +506,6 @@ pub fn message(text: &str) -> String {
     format!("window.memorieMessage?.({});", app::script(text))
 }
 
-fn sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
-}
-
 /// Notices changes made by any process without reading the memories.
 #[derive(Default)]
 struct Watch {
@@ -605,6 +542,9 @@ impl Watch {
                 if *there && !self.stores.contains_key(&project.id) {
                     match Store::open(&project.root) {
                         Ok(store) => {
+                            if let Err(error) = digest::repair(&store) {
+                                eprintln!("cannot repair the errors of {}: {error:#}", project.name);
+                            }
                             self.stores.insert(project.id.clone(), (store, 0));
                         }
                         Err(_) => self.tried = Some(Instant::now()),
@@ -765,14 +705,6 @@ mod tests {
         fs::write(dir.path().join("registry.json.tmp"), "[]").unwrap();
         fs::rename(dir.path().join("registry.json.tmp"), dir.path().join("registry.json")).unwrap();
         assert!(matches!(inbox.recv_timeout(Duration::from_secs(10)), Ok(Job::Files)));
-    }
-
-    #[test]
-    fn the_build_prompt_works_for_every_kind_of_agent() {
-        let prompt = build_prompt(Path::new("/Applications/My App/memorie"));
-        for part in ["memory_guide", "\"/Applications/My App/memorie\" guide build-map", ".memorie/README.md"] {
-            assert!(prompt.contains(part), "{part}");
-        }
     }
 
     #[test]

@@ -14,13 +14,8 @@ pub enum Command {
     Visible(bool),
     /// The card that connects an agent is on screen.
     Connecting(bool),
-    Connect { project: String, agent: String },
-    Disconnect { project: String, agent: String },
-    CopyConnect { project: String, agent: String },
-    CopyBuild { project: String },
     Forget { project: String },
     NoticeSeen { project: String, notice: i64 },
-    Tidy { project: String },
     NoteStatus { project: String, note: i64, status: String },
     /// Reported only while the app checks itself.
     PageError(String),
@@ -48,11 +43,11 @@ pub fn parse(body: &str) -> Option<Command> {
     }
     let message: Message = serde_json::from_str(body).ok()?;
     let project = message.project.filter(|id| is_project_id(id));
-    let agent = || message.agent.filter(|id| is_agent_id(id));
+    let agent = message.agent.filter(|id| is_agent_id(id));
     Some(match message.cmd.as_str() {
         "ready" => Command::Ready,
         "copy" => Command::Copy {
-            agent: agent()?,
+            agent: agent?,
             manual: match message.mode?.as_str() {
                 "auto" => false,
                 "manual" => true,
@@ -61,10 +56,6 @@ pub fn parse(body: &str) -> Option<Command> {
         },
         "visible" => Command::Visible(message.on?),
         "connecting" => Command::Connecting(message.on?),
-        "connect" => Command::Connect { agent: agent()?, project: project? },
-        "disconnect" => Command::Disconnect { agent: agent()?, project: project? },
-        "copy_connect" => Command::CopyConnect { agent: agent()?, project: project? },
-        "copy_build" => Command::CopyBuild { project: project? },
         "forget" => Command::Forget { project: project? },
         "notice_seen" => {
             let id = message.id?;
@@ -74,7 +65,6 @@ pub fn parse(body: &str) -> Option<Command> {
                 notice: notice.parse().ok()?,
             }
         }
-        "tidy" => Command::Tidy { project: project? },
         "note_status" => Command::NoteStatus {
             project: project?,
             note: match message.note? {
@@ -131,12 +121,6 @@ mod tests {
                 status: "stale".into()
             })
         );
-        for agent in ["codex", "copilot-cli", "other"] {
-            assert_eq!(
-                parse(&format!(r#"{{"cmd":"connect","project":"0123456789abcdef","agent":"{agent}"}}"#)),
-                Some(Command::Connect { project: "0123456789abcdef".into(), agent: agent.into() })
-            );
-        }
         assert_eq!(
             parse(r#"{"cmd":"notice_seen","id":"0123456789abcdef:12"}"#),
             Some(Command::NoticeSeen { project: "0123456789abcdef".into(), notice: 12 })
@@ -147,9 +131,10 @@ mod tests {
                 Some(Command::Copy { agent: "copilot-cli".into(), manual })
             );
         }
-        for cmd in ["copy_build", "forget"] {
-            assert!(parse(&format!(r#"{{"cmd":"{cmd}","project":"0123456789abcdef"}}"#)).is_some());
-        }
+        assert_eq!(
+            parse(r#"{"cmd":"forget","project":"0123456789abcdef"}"#),
+            Some(Command::Forget { project: "0123456789abcdef".into() })
+        );
     }
 
     #[test]
@@ -164,10 +149,7 @@ mod tests {
             r#"{"cmd":"copy","agent":"codex"}"#,
             r#"{"cmd":"copy","agent":"codex","mode":"/etc/passwd"}"#,
             r#"{"cmd":"copy","agent":"../x","mode":"auto"}"#,
-            r#"{"cmd":"tidy"}"#,
-            r#"{"cmd":"tidy","project":"../../etc/passwd"}"#,
-            r#"{"cmd":"connect","project":"0123456789abcdef","agent":"../x y"}"#,
-            r#"{"cmd":"copy_connect","project":"0123456789abcdef"}"#,
+            r#"{"cmd":"forget"}"#,
             r#"{"cmd":"forget","project":"../../../abcdef"}"#,
             r#"{"cmd":"notice_seen","id":"12"}"#,
             r#"{"cmd":"notice_seen","id":"../..:12"}"#,

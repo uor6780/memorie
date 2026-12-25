@@ -230,15 +230,8 @@ fn run(mut check: Option<Check>) -> Result<()> {
                     Command::Copy { agent, manual } => job(Job::Copy(agent, manual)),
                     Command::Visible(on) => job(Job::Visible(on)),
                     Command::Connecting(on) => job(Job::Connecting(on)),
-                    Command::Connect { project, agent } => job(Job::Connect(project, agent, true)),
-                    Command::Disconnect { project, agent } => {
-                        job(Job::Connect(project, agent, false));
-                    }
-                    Command::CopyConnect { project, agent } => job(Job::CopyConnect(project, agent)),
-                    Command::CopyBuild { project } => job(Job::CopyBuild(project)),
                     Command::Forget { project } => job(Job::Forget(project)),
                     Command::NoticeSeen { project, notice } => job(Job::NoticeSeen(project, notice)),
-                    Command::Tidy { project } => job(Job::Tidy(project)),
                     Command::NoteStatus { project, note, status } => {
                         job(Job::NoteStatus(project, note, status));
                     }

@@ -6,7 +6,9 @@ set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"
 source_app="${1:-$root/target/package/bundle.noindex/Memorie.app}"
 [ -d "$source_app" ] || { echo "no app at $source_app; run scripts/package-macos.sh" >&2; exit 2; }
-work="$(cd "$(mktemp -d)" && pwd -P)"
+work="$(mktemp -d)"
+# The installer shows real paths. In two steps: "cd" to an empty name would stay in the current folder.
+work="$(cd "$work" && pwd -P)"
 unset MEMORIE_HOME
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/a home" MEMORIE_BASE="file://$work/site" MEMORIE_DEST="$work/My Apps"

@@ -53,7 +53,7 @@ fn a_memory_survives_a_moved_folder_a_damaged_file_and_a_newer_version() {
     Store::open(&plain).unwrap().add_note(&note("Plain")).unwrap();
     registry::touch(&plain).unwrap();
     fs::rename(&plain, &renamed).unwrap();
-    assert!(!store::has_memory(&plain) && store::has_memory(&renamed));
+    assert!(store::has_memory(&renamed) && !store::has_memory(&base));
     assert_eq!(registry::project_above(&renamed.join("deep")), Some(renamed.clone()));
     assert_eq!(texts(&Store::open(&renamed).unwrap()), ["Plain"]);
     fs::remove_dir_all(&renamed).unwrap();

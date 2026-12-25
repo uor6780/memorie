@@ -1,7 +1,7 @@
 //! Reads shell commands well enough to know what they check and whether their exit code is reliable.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Operator {
+pub(crate) enum Operator {
     And,
     Or,
     Pipe,
@@ -10,9 +10,12 @@ enum Operator {
     End,
 }
 
-struct Segment {
-    words: Vec<String>,
-    then: Operator,
+pub(crate) struct Segment {
+    pub words: Vec<String>,
+    pub then: Operator,
+    /// Subshells, `( ... )`, that open before it and close after it.
+    pub enters: usize,
+    pub leaves: usize,
 }
 
 /// What is known about a command line before looking at its output.
@@ -31,9 +34,8 @@ pub(crate) struct Command {
     /// Checks that print nothing when they pass.
     pub silent_on_success: bool,
     pub several_checks: bool,
-    pub directory: Option<String>,
-    /// What is checked or run, without the options that do not change it. Only for a single one.
-    pub target: Option<Vec<String>>,
+    /// Every check is `cargo build` or the like, which is done when it says "Finished".
+    pub compile_only: bool,
     /// Long output from it is progress and results, never content somebody asked to read.
     pub noisy: bool,
 }
@@ -123,16 +125,19 @@ impl Command {
     pub fn parse(cmd: &str) -> Self {
         let parts = segments(cmd);
         let pipefail = cmd.contains("pipefail");
-        let is_main = |s: &Segment| check_words(&s.words) || program_words(&s.words);
         let first = parts.iter().position(is_main);
         let last = parts.iter().rposition(is_main);
         let checks = parts.iter().filter(|s| check_words(&s.words)).count();
 
         let mut canonical = String::new();
         let mut exact_exit = first.is_some() && first == last;
-        let mut success_is_exact = first.is_some();
+        // In `a || check`, the line also succeeds when the check never ran.
+        let may_skip = first.is_some_and(|at| at > 0 && parts[at - 1].then == Operator::Or);
+        let mut success_is_exact = first.is_some() && !may_skip && !goes_on_after_input(cmd);
         let mut filtered = false;
-        let mut directory = None;
+        let mut depth = 0;
+        // For each subshell, whether its start is in `canonical`.
+        let mut shells: Vec<bool> = Vec::new();
         for (at, part) in parts.iter().enumerate() {
             let name = part.words.first().map_or("", String::as_str);
             if is_filter(name) && at > 0 && parts[at - 1].then == Operator::Pipe {
@@ -141,18 +146,24 @@ impl Command {
                 if !canonical.is_empty() {
                     canonical.push_str(" && ");
                 }
+                canonical.push_str(&"(".repeat(part.enters));
+                shells.extend(std::iter::repeat_n(true, part.enters));
                 canonical.push_str(&visible_words(&part.words).join(" "));
+            }
+            shells.resize(shells.len().max(depth + part.enters), false);
+            depth += part.enters;
+            for _ in 0..part.leaves.min(depth) {
+                depth -= 1;
+                if shells.pop() == Some(true) {
+                    canonical.push(')');
+                }
             }
             filtered |= part
                 .words
                 .iter()
                 .any(|word| word.contains('>') && !word.contains(">&") && word != "2>/dev/stdout");
             if last.is_none_or(|l| at < l) {
-                if name == "cd" {
-                    directory = part.words.get(1).cloned();
-                } else if !is_main(part) && !is_setup(&part.words) {
-                    exact_exit = false;
-                }
+                exact_exit &= is_main(part) || is_setup(&part.words);
             }
             if first.is_some_and(|f| at >= f) {
                 let reliable = matches!(part.then, Operator::And | Operator::End)
@@ -177,13 +188,8 @@ impl Command {
                 || matches!(name, "echo" | "true" | ":" | "exit")
                 || (at > 0 && matches!(name, "tail" | "head" | "tee"))
         });
-        let target = match first {
-            Some(at) if first == last => Some(target_words(&parts[at].words)),
-            _ => None,
-        };
         Self {
             canonical,
-            target,
             check: checks > 0,
             program: first.is_some() && checks == 0,
             exact_exit,
@@ -191,13 +197,32 @@ impl Command {
             filtered,
             silent_on_success,
             several_checks: checks > 1,
-            directory,
+            compile_only: parts.iter().filter(|s| check_words(&s.words)).all(|s| {
+                let words = tool_words(&s.words);
+                let (verb, _) = action(&words[1..], &["--manifest-path", "-C"]);
+                words[0] == "cargo" && matches!(verb, "build" | "b" | "check" | "c" | "clippy")
+            }),
             noisy: noisy && only_noise,
         }
     }
 }
 
-fn visible_words(words: &[String]) -> Vec<String> {
+/// A check, or the project's own program.
+pub(crate) fn is_main(part: &Segment) -> bool {
+    check_words(&part.words) || program_words(&part.words)
+}
+
+/// Whether more commands follow the body of a here-document. They are not read, so the exit code may be theirs.
+fn goes_on_after_input(cmd: &str) -> bool {
+    let Some((_, rest)) = cmd.split_once("<<") else { return false };
+    let (line, body) = rest.split_once('\n').unwrap_or((rest, ""));
+    let end = line.trim_start_matches('-').trim().trim_matches(['\'', '"']);
+    let mut after = body.lines().skip_while(|line| line.trim() != end);
+    end.is_empty() || end.contains(|c: char| !c.is_alphanumeric() && c != '_') || after.next().is_none()
+        || after.any(|line| !line.trim().is_empty())
+}
+
+pub(crate) fn visible_words(words: &[String]) -> Vec<String> {
     words
         .iter()
         .filter(|word| !matches!(word.as_str(), "2>&1" | "1>&2" | "&>1"))
@@ -227,7 +252,7 @@ fn is_setup(words: &[String]) -> bool {
     }
 }
 
-fn is_variable(word: &str) -> bool {
+pub(crate) fn is_variable(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty()
             && !name.starts_with(|c: char| c.is_ascii_digit())
@@ -235,7 +260,7 @@ fn is_variable(word: &str) -> bool {
     })
 }
 
-fn segments(cmd: &str) -> Vec<Segment> {
+pub(crate) fn segments(cmd: &str) -> Vec<Segment> {
     let parts = split(cmd);
     if let [only] = parts.as_slice()
         && let [shell, flag, script] = only.words.as_slice()
@@ -253,6 +278,9 @@ fn split(cmd: &str) -> Vec<Segment> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut in_word = false;
+    let mut enters = 0;
+    // Open `$(` in the current command: their `)` closes no subshell.
+    let mut inside = 0;
     let mut chars = cmd.chars().peekable();
     macro_rules! end_word {
         () => {
@@ -265,8 +293,22 @@ fn split(cmd: &str) -> Vec<Segment> {
     macro_rules! end_segment {
         ($operator:expr) => {
             end_word!();
+            // `( ... ) 2>&1` is still the subshell.
+            if parts.last().is_some_and(|part: &Segment| part.leaves > 0) && words.iter().all(|word| word.contains('>')) {
+                words.clear();
+            }
             if !words.is_empty() {
-                parts.push(Segment { words: std::mem::take(&mut words), then: $operator });
+                parts.push(Segment {
+                    words: std::mem::take(&mut words),
+                    then: $operator,
+                    enters: std::mem::take(&mut enters),
+                    leaves: 0,
+                });
+            } else if let Some(part) = parts.last_mut()
+                && part.leaves > 0
+                && part.then == Operator::End
+            {
+                part.then = $operator;
             }
         };
     }
@@ -319,7 +361,23 @@ fn split(cmd: &str) -> Vec<Segment> {
             ';' | '\n' => {
                 end_segment!(Operator::Sequence);
             }
-            '(' | ')' if !in_word => {}
+            '(' if !in_word => enters += 1,
+            '(' => {
+                inside += 1;
+                word.push(c);
+            }
+            ')' if inside > 0 => {
+                inside -= 1;
+                in_word = true;
+                word.push(c);
+            }
+            // The end of a subshell also ends the command in it, and what comes next says how they are joined.
+            ')' => {
+                end_segment!(Operator::End);
+                if let Some(part) = parts.last_mut() {
+                    part.leaves += 1;
+                }
+            }
             c if c.is_whitespace() => {
                 end_word!();
             }
@@ -333,7 +391,7 @@ fn split(cmd: &str) -> Vec<Segment> {
         words.push(word);
     }
     if !words.is_empty() {
-        parts.push(Segment { words, then: Operator::End });
+        parts.push(Segment { words, then: Operator::End, enters, leaves: 0 });
     } else if let Some(part) = parts.last_mut()
         && part.then == Operator::Sequence
     {
@@ -411,7 +469,7 @@ fn check_script(name: &str) -> bool {
 
 const PACKAGE_OPTIONS: &[&str] = &["--filter", "-F", "-C", "--prefix", "--cwd", "--dir", "-w", "--workspace"];
 
-fn check_words(words: &[String]) -> bool {
+pub(crate) fn check_words(words: &[String]) -> bool {
     let words = tool_words(words);
     let Some((name, args)) = words.split_first() else { return false };
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
@@ -519,16 +577,24 @@ fn inline_code(name: &str, args: &[String]) -> bool {
 
 /// Drops options that cannot narrow what is checked or change which program runs. A script loses all
 /// its options, but keeps its other arguments: `main.py import` and `main.py export` are different.
-fn target_words(words: &[String]) -> Vec<String> {
+pub(crate) fn target_words(words: &[String]) -> Vec<String> {
     let mut words = tool_words(words);
     let script = matches!(
         words.first().map(String::as_str),
         Some("python" | "python3" | "py" | "node" | "ruby" | "php" | "tsx" | "ts-node")
-    ) && program_words(&words);
+    ) && program_words(&words)
+        && !words.iter().any(|word| word == "--test");
     if matches!(words.first().map(String::as_str), Some("python3" | "py")) {
         words[0] = "python".into();
     }
+    let mut is_file = false;
     words.retain(|word| {
+        // Where the output goes, in one word or in two: `>log`, `2> log`.
+        let sent = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
+        if std::mem::take(&mut is_file) || sent.starts_with(['>', '<']) {
+            is_file = sent.starts_with(['>', '<']) && sent.trim_start_matches(['>', '<', '|', '&']).is_empty();
+            return false;
+        }
         let harmless = matches!(
             word.as_str(),
             "-q" | "-qq" | "-v" | "-vv" | "--quiet" | "--verbose" | "--nocapture" | "--no-color" | "2>&1"

@@ -135,14 +135,6 @@ pub struct Stats {
     pub chars_out: i64,
 }
 
-impl Stats {
-    /// Estimated tokens kept out of chats, net of what Memorie adds. Negative while it adds more than it keeps
-    /// out. 2.2 characters per token, fitted to how much real chats with Claude Code grew.
-    pub fn saved_tokens(&self) -> i64 {
-        (self.chars_in - self.chars_out) * 10 / 22
-    }
-}
-
 /// What the project, a folder or a file is for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Purpose {

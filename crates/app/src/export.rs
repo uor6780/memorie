@@ -34,8 +34,6 @@ struct Card {
     root: String,
     /// Its folder is not there now. What is known about it is kept.
     missing: bool,
-    connected: BTreeMap<&'static str, bool>,
-    tidy: usize,
     /// How much each folder takes on disk. The empty path is the whole project.
     sizes: BTreeMap<String, String>,
     /// What is failing now, latest first.
@@ -182,11 +180,6 @@ fn fill(project: &Project, store: &Store, saved: Option<i64>) -> Result<Card> {
         name: project.name.clone(),
         root: shown_path(&project.root),
         missing: !project.root.is_dir(),
-        connected: agent::clients()
-            .iter()
-            .map(|client| (client.id, agent::status(&project.root, client.id)))
-            .collect(),
-        tidy: keeper::findings(store).map_or(0, |found| found.len()),
         sizes: sizes(&project.root)
             .into_iter()
             .map(|(folder, bytes)| (folder, size(bytes as i64)))
@@ -894,6 +887,5 @@ mod tests {
             card["flows"][0],
             serde_json::json!({"name": "Read", "steps": [{"path": "a.ts", "does": "Opens"}], "why": null, "author": "you"})
         );
-        assert_eq!(card["connected"]["claude"], false);
     }
 }

@@ -8,6 +8,19 @@ use std::{
     process,
 };
 
+/// Lets another version read the version of a program in its file, without running it.
+const MARK: &str = "memorie-program-version=";
+#[used]
+static MARKED: [u8; MARK.len() + env!("CARGO_PKG_VERSION").len() + 1] = {
+    let (mark, version) = (MARK.as_bytes(), env!("CARGO_PKG_VERSION").as_bytes());
+    let mut all = [b';'; MARK.len() + env!("CARGO_PKG_VERSION").len() + 1];
+    let mut at = 0;
+    while at < mark.len() + version.len() {
+        all[at] = if at < mark.len() { mark[at] } else { version[at - mark.len()] };
+        at += 1;
+    }
+    all
+};
 const PROGRAM: &str = if cfg!(windows) { "memorie.exe" } else { "memorie" };
 
 /// The path every configuration uses. It is short, has no spaces of its own and stays the same when
@@ -69,9 +82,64 @@ pub fn is_copy(launcher: &Path) -> bool {
 pub fn newer_app() -> Option<PathBuf> {
     let launcher = launcher().ok().filter(|launcher| is_copy(launcher))?;
     let exe = PathBuf::from(fs::read_to_string(origin(&launcher)).ok()?);
-    let is_same = fs::read(&exe).ok()? == fs::read(&launcher).ok()?;
+    let (new, old) = (fs::read(&exe).ok()?, fs::read(&launcher).ok()?);
+    // An older app put back in its place brings nothing.
+    let is_same = new == old || version_in(&new).unwrap_or_default() < version_in(&old).unwrap_or_default();
     let app = exe.ancestors().find(|dir| dir.extension().is_some_and(|end| end == "app")).unwrap_or(&exe);
     (!is_same).then(|| app.to_owned())
+}
+
+/// A version, in an order where `1.2.0-beta` comes before `1.2.0`.
+type Version = (u64, u64, u64, bool);
+
+fn version(text: &str) -> Option<Version> {
+    let (numbers, is_final) = text.split_once('-').map_or((text, true), |(numbers, _)| (numbers, false));
+    let mut numbers = numbers.split('.').map(|number| number.parse().ok());
+    let found = (numbers.next()??, numbers.next()??, numbers.next()??, is_final);
+    numbers.next().is_none().then_some(found)
+}
+
+/// The version a program carries in its file. The ones up to 0.1.2 carry none.
+fn version_in(program: &[u8]) -> Option<Version> {
+    let mut rest = program;
+    while let Some(at) = rest.windows(MARK.len()).position(|part| part == MARK.as_bytes()) {
+        rest = &rest[at + MARK.len()..];
+        let text = rest.split(|&byte| byte == b';').next().filter(|text| text.len() < 40);
+        if let Some(found) = text.and_then(|text| version(std::str::from_utf8(text).ok()?)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// The version `launcher` runs, when it works and is newer than this one. Nothing is launched to find out, and
+/// the file is only read when it is not the program that is starting.
+fn newer_than_this(launcher: &Path, exe: &Path) -> Option<Version> {
+    let current = fs::canonicalize(launcher).ok()?;
+    let is_leaving = || check_place(&current).is_err() || current.components().any(|part| part.as_os_str() == ".Trash");
+    if fs::canonicalize(exe).is_ok_and(|exe| exe == current) || !is_program(&current) || is_leaving() {
+        return None;
+    }
+    // Reads the static, so that every build keeps it.
+    let own = version_in(std::hint::black_box(&MARKED));
+    version_in(&fs::read(&current).ok()?).filter(|found| Some(*found) > own)
+}
+
+#[cfg(unix)]
+fn is_program(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata().is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_program(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// The version agents go on using because it is newer than this one.
+pub fn kept_newer() -> Option<String> {
+    let (major, minor, patch, is_final) = newer_than_this(&launcher().ok()?, &env::current_exe().ok()?)?;
+    Some(format!("{major}.{minor}.{patch}{}", if is_final { "" } else { " (preview)" }))
 }
 
 /// The file that says where the copy came from.
@@ -80,18 +148,23 @@ fn origin(launcher: &Path) -> PathBuf {
 }
 
 /// Points the launcher to `exe`. For a downloaded app, which is running and so was allowed, the launcher is a
-/// copy: an update that was not opened yet, or an app in the bin, must not stop the agents.
+/// copy: an update that was not opened yet, or an app in the bin, must not stop the agents. A launcher that works
+/// and runs a newer version stays as it is: opening an old copy of the app must not take agents back.
 pub fn install_launcher(exe: &Path) -> Result<PathBuf> {
     let launcher = launcher()?;
     if let Some(base) = launcher.parent().and_then(Path::parent) {
         store::private_dir(base)?;
     }
-    point(&launcher, exe)?;
-    let exe = if is_download(exe) { &launcher } else { exe };
+    let is_newer = newer_than_this(&launcher, exe).is_some();
+    if !is_newer {
+        point(&launcher, exe)?;
+    }
+    let exe = if is_newer || is_download(exe) { &launcher } else { exe };
     // Configurations written by earlier versions still name the one in the data folder.
     if let Ok(old) = store::data_dir().map(|dir| dir.join("bin").join(PROGRAM))
         && old != launcher
         && old.symlink_metadata().is_ok()
+        && newer_than_this(&old, exe).is_none()
     {
         let _ = point(&old, exe);
     }
