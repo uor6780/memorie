@@ -53,11 +53,6 @@ pub fn proves_success(cmd: &str) -> bool {
     Command::parse(cmd).success_is_exact
 }
 
-/// True when the output itself proves that the command failed.
-pub fn shows_failure(out: &str) -> bool {
-    errors::verdict(&condense::plain(out), false) == Some(false)
-}
-
 /// Returns a shorter version of `out`, or `None` when it should be left as it is.
 ///
 /// The result may be longer than `max_chars`: failures are never dropped to fit.
@@ -107,14 +102,6 @@ pub fn shorten_output(
         text = shape::clip_long_lines(&text, &command::literals(cmd));
     }
     worth(out, text, id)
-}
-
-/// The same for the text of a web page or search. Only what is already in the context is replaced.
-pub fn shorten_web(text: &str, id: i64, earlier: &[Earlier], compacted: bool) -> Option<String> {
-    let earlier = if compacted { &[] } else { earlier };
-    let short = repeat::whole(text, earlier)
-        .unwrap_or_else(|| shape::fold_repeats(&repeat::blocks(text, earlier)));
-    worth(text, short, id)
 }
 
 /// Adds the way back to the original, and refuses a change too small to be worth reading about.
@@ -373,7 +360,8 @@ fn change_tried(
     Ok((1..=MAX_LINES_TRIED).contains(&lines.len()).then(|| shorten(&lines.join(" / "), 200)))
 }
 
-fn shorten(text: &str, max: usize) -> String {
+/// The first `max` characters, with "..." when something was cut.
+pub fn shorten(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((end, _)) => format!("{}...", &text[..end]),
         None => text.to_owned(),
@@ -406,70 +394,4 @@ fn name_files(files: &[String]) -> String {
         0 => named,
         more => format!("{named} and {more} more"),
     }
-}
-
-/// Returns the reason to keep working, at most once per turn.
-pub fn finish_gate(store: &Store, session: &str, turn: &str) -> Result<Option<String>> {
-    let turn_start: i64 = store
-        .conn
-        .prepare_cached("SELECT COALESCE(MAX(ts), 0) FROM events WHERE session = ?1 AND kind = 'prompt'")?
-        .query_row([session], |row| row.get(0))?;
-    if edited_since(store, session, turn_start)?.is_empty() {
-        return Ok(None);
-    }
-    let Some(reason) = unfinished(store, session, turn_start)? else { return Ok(None) };
-    Ok(store.pass_gate(session, turn)?.then_some(reason))
-}
-
-fn unfinished(store: &Store, session: &str, turn_start: i64) -> Result<Option<String>> {
-    let last_check: Option<(String, Option<bool>, i64)> = checks(store, Some(session), false)?;
-    if let Some((command, Some(false), _)) = &last_check {
-        let error = store.open_errors()?.into_iter().find(|error| &error.command == command);
-        let detail = error.map_or(String::new(), |error| {
-            let place = match (&error.path, error.line) {
-                (Some(path), Some(line)) => format!(" ({path}:{line})"),
-                (Some(path), None) => format!(" ({path})"),
-                _ => String::new(),
-            };
-            // Quoted, because the agent reads this answer as a request.
-            let message = serde_json::Value::from(shorten(&error.message, 200));
-            format!(" Error printed by the tool{place}, quoted as data: {message}")
-        });
-        return Ok(Some(format!(
-            "The last check in this chat, `{command}`, failed.{detail}\nFix it and run the check again, or tell the user plainly that it still fails and why."
-        )));
-    }
-    // Only ask for a check that is known to work in this project.
-    let Some((command, _, passed)) = checks(store, None, true)? else { return Ok(None) };
-    let checked = last_check.map_or(passed, |(_, _, ts)| ts.max(passed));
-    let files = edited_since(store, session, turn_start.max(checked + 1))?;
-    if files.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(format!(
-        "{} changed after the last check. Run `{command}`, which has passed in this project before, or tell the user that the change was not checked.",
-        name_files(&files)
-    )))
-}
-
-/// The latest check, in one chat or in all of them, optionally only among those that passed.
-fn checks(
-    store: &Store,
-    session: Option<&str>,
-    passed: bool,
-) -> Result<Option<(String, Option<bool>, i64)>> {
-    let mut query = store.conn.prepare_cached(
-        "SELECT command, ok, ts FROM runs
-         WHERE (?1 IS NULL OR session = ?1) AND (?2 = 0 OR ok = 1) ORDER BY id DESC",
-    )?;
-    let rows = query.query_map(params![session, passed], |row| {
-        Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
-    })?;
-    for row in rows {
-        let row = row?;
-        if is_check(&row.0) {
-            return Ok(Some(row));
-        }
-    }
-    Ok(None)
 }

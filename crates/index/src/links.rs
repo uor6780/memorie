@@ -1,6 +1,6 @@
 //! Finds which project files a file refers to.
 
-use crate::{mask, select};
+use crate::{manifest::{Manifests, within}, mask, select};
 use regex::Regex;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -30,6 +30,10 @@ static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?:\bfrom|\bimport|\brequire(?:_relative|_once)?|\binclude(?:_once)?|@import|@use|\bhref=|\bsrc=)\s*\(?\s*["'<]([^"'<>\s]+)["'>]"#,
     )
 });
+static GO_IMPORT: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?m)^import\s*(?:\(([^)]*)\)|((?:[\w.]+\s+)?"[^"\n]+"))"#));
+static GO_PATH: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?m)^[^/"\n]*"([^"\n]+)""#));
+static CSS_URL: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r#"(?:@import|@use|@forward)\s+(?:url\(\s*)?["']?([^"'()\s;]+)|url\(\s*["']?([^"'()\s]+)"#));
 static MARKDOWN: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?m)(?:\]\(|^ {0,3}\[[^\]\n]+\]:[ \t]+)<?([^)\s>]+)"));
 static MENTION: LazyLock<Regex> = LazyLock::new(|| pattern(r"[\w@.\-/]*[\w\-]\.[A-Za-z][A-Za-z0-9]{0,9}\b"));
@@ -51,6 +55,7 @@ static RUST_PATH: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?:^|[^\w:$.])([a
 pub struct Paths {
     all: HashSet<String>,
     by_name: HashMap<String, Vec<String>>,
+    names: Manifests,
 }
 
 impl Paths {
@@ -60,7 +65,14 @@ impl Paths {
         for path in &all {
             by_name.entry(file_name(path).to_owned()).or_default().push(path.clone());
         }
-        Self { all, by_name }
+        Self { all, by_name, names: Manifests::default() }
+    }
+
+    /// `read` gives the text of a file, for the settings that say how the project names its parts.
+    pub fn with_names(paths: impl IntoIterator<Item = String>, read: impl Fn(&str) -> Option<String>) -> Self {
+        let mut paths = Self::new(paths);
+        paths.names = Manifests::read(&paths.all, read);
+        paths
     }
 
     fn known(&self, path: &str) -> Option<String> {
@@ -178,6 +190,10 @@ impl Paths {
 
     /// Resolves an import path that may leave out the extension or the index file.
     fn module(&self, folder: &str, spec: &str) -> Option<String> {
+        // `#name` is an alias in a program, and a place on the same page in a document.
+        if spec.starts_with('#') {
+            return self.named(folder, spec);
+        }
         let spec = spec.split(['#', '?']).next().filter(|spec| !spec.is_empty())?;
         if spec.contains("://") || spec.starts_with("mailto:") {
             return None;
@@ -188,13 +204,76 @@ impl Paths {
         if let Some(rest) = spec.strip_prefix("@/").or_else(|| spec.strip_prefix("~/")) {
             return self.complete(&format!("src/{rest}")).or_else(|| self.complete(rest));
         }
-        let spec = spec.trim_start_matches('/');
+        if let Some(found) = self.named(folder, spec) {
+            return Some(found);
+        }
+        if let Some(rest) = spec.strip_prefix('/') {
+            // The root of a site is often a folder of the project, such as `public`.
+            let above = std::iter::successors(Some(folder), |folder| (!folder.is_empty()).then(|| parent(folder)));
+            return above.map(|folder| within(folder, rest)).find_map(|path| self.complete(&path));
+        }
         let near = join(folder, spec)?;
         if spec.contains(['/', '.']) {
             self.complete(&near).or_else(|| self.complete(spec))
         } else {
             None
         }
+    }
+
+    /// An import by an alias of TypeScript or by the name of a package of this project.
+    fn named(&self, folder: &str, spec: &str) -> Option<String> {
+        let own = |at: &str| at.is_empty() || folder == at || folder.starts_with(&format!("{at}/"));
+        for aliases in self.names.aliases.iter().filter(|aliases| own(&aliases.folder)) {
+            let base = join(&aliases.folder, aliases.base.as_deref().unwrap_or_default()).unwrap_or_default();
+            for (name, paths) in &aliases.names {
+                let rest = match name.split_once('*') {
+                    Some((start, end)) => spec.strip_prefix(start).and_then(|rest| rest.strip_suffix(end)),
+                    None => (spec == name).then_some(""),
+                };
+                let Some(rest) = rest else { continue };
+                if let Some(found) = paths.iter().find_map(|path| self.complete(&join(&base, &path.replace('*', rest))?)) {
+                    return Some(found);
+                }
+            }
+            if aliases.base.is_some() && let Some(found) = self.complete(&within(&base, spec)) {
+                return Some(found);
+            }
+        }
+        let name = match spec.strip_prefix('@') {
+            Some(_) => spec.match_indices('/').nth(1).map_or(spec, |(at, _)| &spec[..at]),
+            None => spec.split('/').next()?,
+        };
+        let home = self.names.packages.get(name)?;
+        match spec[name.len()..].trim_start_matches('/') {
+            "" => ["src/index", "index", "lib/index", "src/main"]
+                .iter()
+                .find_map(|entry| self.complete(&within(home, entry)))
+                .or_else(|| self.known(&within(home, "package.json"))),
+            rest => self.complete(&within(home, rest)).or_else(|| self.complete(&within(home, &format!("src/{rest}")))),
+        }
+    }
+
+    /// Go imports a folder. The file that stands for it has its name, or is the only one; a small
+    /// package is linked whole.
+    fn go(&self, import: &str) -> Vec<String> {
+        const SMALL: usize = 8;
+        let Some(folder) = self.names.modules.iter().find_map(|(module, home)| {
+            let rest = import.strip_prefix(module.as_str())?;
+            (rest.is_empty() || rest.starts_with('/')).then(|| join(home, rest)).flatten()
+        }) else {
+            return Vec::new();
+        };
+        let mut files: Vec<String> = self
+            .all
+            .iter()
+            .filter(|path| parent(path) == folder && path.ends_with(".go") && !path.ends_with("_test.go"))
+            .cloned()
+            .collect();
+        if files.len() > SMALL {
+            let named = format!("{}.go", file_name(&folder));
+            files.retain(|path| [named.as_str(), "doc.go"].contains(&file_name(path)));
+        }
+        files
     }
 
     fn complete(&self, path: &str) -> Option<String> {
@@ -247,11 +326,24 @@ impl Paths {
     }
 
     /// The file of the module whose children are in `folder`.
-    fn holder(&self, folder: &str) -> Option<String> {
+    /// `path` is the one that asks.
+    fn holder(&self, folder: &str, path: &str) -> Option<String> {
         let at = |name: &str| self.known(&if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") });
         match (at("lib.rs"), at("main.rs")) {
-            // The module may belong to either.
-            (Some(_), Some(_)) => None,
+            (Some(lib), Some(main)) => {
+                if path == lib || path == main {
+                    return Some(path.to_owned());
+                }
+                let inside = path.strip_prefix(folder)?.trim_start_matches('/');
+                let module = inside.split('/').next()?.trim_end_matches(".rs");
+                let [in_lib, in_main] = self.names.shared.get(folder)?;
+                match (in_lib.contains(module), in_main.contains(module)) {
+                    (true, false) => Some(lib),
+                    (false, true) => Some(main),
+                    // The module may belong to either.
+                    _ => None,
+                }
+            }
             (Some(root), None) | (None, Some(root)) => Some(root),
             (None, None) if folder.is_empty() => None,
             (None, None) => at("mod.rs").or_else(|| self.known(&format!("{folder}.rs"))),
@@ -269,7 +361,7 @@ impl Paths {
         match *first {
             "crate" => {
                 let folder = crate_folder(path)?;
-                let holder = self.holder(&folder);
+                let holder = self.holder(&folder, path);
                 self.descend(folder, rest, holder)
             }
             "self" => self.descend(nested(self.module_folder(path), &inside), rest, None),
@@ -281,16 +373,20 @@ impl Paths {
                 for _ in 0..out {
                     folder = parent(&folder).to_owned();
                 }
-                let holder = if out > 0 { self.holder(&folder) } else { None };
+                let holder = if out > 0 { self.holder(&folder, path) } else { None };
                 self.descend(nested(folder, &inside), &rest[ups - 1..], holder)
             }
             name => {
                 if declared.contains(name) {
                     return self.descend(nested(self.module_folder(path), &inside), segments, None);
                 }
-                let root = self
-                    .unique(&format!("{}/src/lib.rs", name.replace('_', "-")))
-                    .or_else(|| self.unique(&format!("{name}/src/lib.rs")))?;
+                let by_folder = || {
+                    self.unique(&format!("{}/src/lib.rs", name.replace('_', "-")))
+                        .or_else(|| self.unique(&format!("{name}/src/lib.rs")))
+                        // Its own settings give that crate another name.
+                        .filter(|root| !self.names.crates.values().any(|known| known == root))
+                };
+                let root = self.names.crates.get(name).cloned().or_else(by_folder)?;
                 self.descend(parent(&root).to_owned(), rest, Some(root.clone()))
             }
         }
@@ -315,10 +411,13 @@ impl Paths {
         if name.is_empty() {
             return None;
         }
-        find(folder)
-            .or_else(|| find(""))
-            .or_else(|| find("src"))
+        // Inside a package, `import json` is not the `json.py` next to it: names start above the packages.
+        let above = std::iter::successors(Some(folder), |folder| (!folder.is_empty()).then(|| parent(folder)));
+        above
+            .filter(|folder| !self.all.contains(&within(folder, "__init__.py")))
+            .find_map(|folder| find(folder).or_else(|| find(&within(folder, "src"))))
             .or_else(|| name.contains('/').then(|| self.unique(&format!("{name}.py"))).flatten())
+            .or_else(|| self.unique(&format!("src/{name}/__init__.py")))
     }
 
     /// Every project file that `text`, the content of `path`, refers to.
@@ -328,9 +427,21 @@ impl Paths {
         let document = matches!(end, "md" | "mdx" | "markdown" | "txt" | "rst");
         let mut found = BTreeSet::new();
         // Rust and Python have their own imports; the rest would only be sample text in a string.
-        if !matches!(end, "rs" | "py" | "pyi") {
+        if !matches!(end, "rs" | "py" | "pyi" | "go") {
             for reference in QUOTED.captures_iter(text) {
                 found.extend(self.module(folder, &reference[1]));
+            }
+        }
+        if matches!(end, "css" | "scss" | "sass" | "less" | "html" | "vue" | "svelte") {
+            for reference in CSS_URL.captures_iter(text) {
+                let Some(target) = reference.get(1).or_else(|| reference.get(2)).map(|target| target.as_str()) else { continue };
+                // A style sheet looks beside itself first, and Sass writes `_name.scss` as `name`.
+                let near = join(folder, target).filter(|_| !target.starts_with('/')).and_then(|path| {
+                    self.known(&path)
+                        .or_else(|| ["scss", "sass", "css"].iter().find_map(|end| self.known(&format!("{path}.{end}"))))
+                        .or_else(|| ["scss", "sass"].iter().find_map(|end| self.known(&beside(&path, &format!("_{}.{end}", file_name(&path))))))
+                });
+                found.extend(near.or_else(|| self.module(folder, target)));
             }
         }
         if document {
@@ -364,6 +475,14 @@ impl Paths {
                         for name in names(4) {
                             found.extend(self.python(folder, &name));
                         }
+                    }
+                }
+            }
+            "go" => {
+                for import in GO_IMPORT.captures_iter(text) {
+                    let Some(list) = import.get(1).or_else(|| import.get(2)) else { continue };
+                    for path in GO_PATH.captures_iter(list.as_str()) {
+                        found.extend(self.go(&path[1]));
                     }
                 }
             }

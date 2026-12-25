@@ -11,7 +11,9 @@ use tao::{platform::macos::WindowExtMacOS, window::Window};
 pub fn remember_place(window: &Window) {
     // SAFETY: tao keeps this window alive for as long as `window`, and this is the main thread.
     if let Some(window) = unsafe { Retained::retain(window.ns_window().cast::<NSWindow>()) } {
-        window.setFrameAutosaveName(&NSString::from_str("Memorie"));
+        let name = NSString::from_str("Memorie");
+        window.setFrameUsingName(&name);
+        window.setFrameAutosaveName(&name);
     }
 }
 

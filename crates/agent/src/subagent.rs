@@ -22,7 +22,7 @@ Before you report, compare every point of the task with what you did. Take more 
 
 /// The working agents: Memorie's own three, the built-in one that has every tool, and what a workflow starts
 /// when its script was left as it is. The others keep their own way of working.
-pub(crate) const SERVED: [&str; 5] = ["general-purpose", "memorie-light", "memorie-full", "claude", "workflow-subagent"];
+const SERVED: [&str; 5] = ["general-purpose", "memorie-light", "memorie-full", "claude", "workflow-subagent"];
 
 pub(crate) fn is_served(agent_type: &str) -> bool {
     SERVED.contains(&agent_type)
@@ -77,6 +77,18 @@ mod tests {
             assert!(!text.contains("git "), "the user may forbid it: {text}");
             assert!(!text.contains("however many turns"), "it asked for a turn per step: {text}");
         }
+    }
+
+    #[test]
+    fn the_hook_is_called_for_every_subagent_that_is_told() {
+        let missing = std::env::temp_dir().join("memorie-no-such-settings.json");
+        let text = crate::connect::hooks_text(&missing, crate::Agent::Claude, Some("/opt/memorie")).unwrap().unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let mut called: Vec<_> = settings["hooks"]["SubagentStart"][0]["matcher"].as_str().unwrap().split('|').collect();
+        let mut served = SERVED.to_vec();
+        called.sort();
+        served.sort();
+        assert_eq!(called, served);
     }
 
     #[test]

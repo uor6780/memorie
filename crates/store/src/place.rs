@@ -70,6 +70,12 @@ pub fn has_memory(root: &Path) -> bool {
     paths::db_path(&root).is_ok_and(|db| db.is_file()) || earlier(&data, &root).is_some()
 }
 
+/// The id this folder had before it was moved or renamed, while its memory still waits there.
+pub(crate) fn earlier_id(root: &Path) -> Option<String> {
+    let root = fs::canonicalize(root).ok()?;
+    Some(earlier(&paths::data_dir().ok()?, &root)?.file_name()?.to_str()?.to_owned())
+}
+
 /// The memory of this folder under the path it had before.
 fn earlier(data: &Path, root: &Path) -> Option<PathBuf> {
     let mark_now = mark(root)?;
@@ -96,7 +102,7 @@ pub(crate) fn follow(data: &Path, db: &Path, root: &Path) -> Result<()> {
     if earlier(data, root).is_none() {
         return Ok(());
     }
-    registry::update(|projects, _| {
+    registry::update(|projects, ignored| {
         // Another process may have done it while this one waited for the lock.
         if db.exists() {
             return;
@@ -105,6 +111,10 @@ pub(crate) fn follow(data: &Path, db: &Path, root: &Path) -> Result<()> {
             && fs::rename(&old, home).is_ok()
         {
             projects.retain(|project| old.file_name() != Some(project.id.as_ref()));
+            // A forgotten project stays forgotten until someone adds it by name.
+            for id in ignored.iter_mut().filter(|id| old.file_name() == Some(id.as_ref())) {
+                *id = paths::project_id(root);
+            }
         }
     })
 }

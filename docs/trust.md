@@ -28,7 +28,7 @@ stored, the agent is told to use the memory in every task, and Claude Code's `ge
 | `memorie prefix --apply` | Claude Code settings, with a copy to go back with `--undo` |
 | `memorie share` | In the project: `MEMORIE.md`, with the repository's address without credentials, and one line in `AGENTS.md` and `CLAUDE.md`, in those that exist; with neither, it creates `AGENTS.md`. In Git: the branch `memorie-map`, also pushed to the project's remote, and Memorie's own references under `refs/memorie`. In the data folder: `share.json`. [What it holds](#sharing-the-map) |
 | `memorie share --get` | The shared map, into this computer's database, and the same references and `share.json`. It joins the updates |
-| `memorie share --off` | Stops the updates on this computer. Removes `MEMORIE.md` and its line from the project, and the references. The branch in the remote stays |
+| `memorie share --off` | Stops the updates on this computer, or says no to a map you never joined, which changes no file of the project. If you had joined, removes `MEMORIE.md` and its line from the project, and the references. The branch in the remote stays |
 | `memorie faults --to <file>` | A list of Memorie's own faults in the file you name. Off by default, and never sent |
 | `memorie keeper --run` | Changes to notes in the database, reversible with `--undo` |
 
@@ -48,7 +48,7 @@ and after the agent runs `git push`, `pull`, `fetch`, `merge` or `gh pr merge`. 
 | `SubagentStart` | Refreshes the index and gives some subagents project facts |
 | `UserPromptSubmit` | Stores your prompt. Can add matching files and notes |
 | `PreToolUse` on edits | Reads the proposed change. Can add notes on the file, or say that a file like the new one already exists |
-| `PostToolUse` on edits, `Bash` and `memory_note` | Stores the change, or the command and its output. Can replace long output with a shorter text; the original stays in the database after redaction |
+| `PostToolUse` on edits, `Bash` and `memory_note` | Stores the change, or the command and its output. Can replace long output with a shorter text; the original stays in the database after redaction. Errors go to the known project where the command ran |
 | `PostToolUseFailure` on `Bash` | Stores the command and its error |
 | `PreCompact` | Reads the transcript and stores a summary of the chat's state. Can add instructions for the compaction |
 | `Stop` | Stores the last reply |
@@ -88,11 +88,11 @@ branch `memorie-map`.
   `memorie notes`: redaction does not remove names or other personal data.
 - **After that it updates both ways**, without asking each time, until `memorie share --off`. The branch stays in the
   remote until someone deletes it, and copies stay with those who loaded it.
-- **Your agent may load one by itself.** The skill `memorie-share` tells it to run `memorie share --get` in a repository that has a
-  `MEMORIE.md`, and to tell you. **From then on your own purposes, links, flows and notes for that project are sent too**, if you
-  can push there. `memorie share --off` stops it.
-- **A map from others is untrusted data.** Memorie takes at most 5 MB and 20,000 entries, shortens texts, drops paths outside the
-  project and applies the redaction. When you join, what your memory already says about the same thing stays. Later updates can still change or remove purposes, links, flows and notes in your memory, and its
+- **You decide whether to join one.** In a repository with a `MEMORIE.md`, your agent is told to recommend it once, in one line, and to run
+  `memorie share --get` only when you say yes or had already asked for it. **From then on your own purposes, links, flows and notes for
+  that project are sent too**, if you can push there. A no runs `memorie share --off`: it changes no file and the map is not offered again.
+- **A map from others is untrusted data.** Memorie takes at most 5 MB and 20,000 entries (when yours are more, the oldest stay only on your computer), shortens texts, drops paths outside the
+  project and applies the redaction. When you join, what your memory already says about the same thing stays, only on your computer, until you change it. Later updates can still change or remove purposes, links, flows and notes in your memory, and its
   text reaches your agent, so prompt injection is still possible. Share only with people you trust.
 
 ## Network
@@ -192,7 +192,7 @@ See what an install changes: copy `~/.claude/settings.json` before, and compare 
 | Hook events, and the project's own settings | [connect.rs](../crates/agent/src/connect.rs) |
 | What hooks store and answer | [hook.rs](../crates/agent/src/hook.rs), [handoff.rs](../crates/agent/src/handoff.rs) |
 | What a shared map holds, its limits, and the `git` calls | [lib.rs](../crates/share/src/lib.rs), [map.rs](../crates/share/src/map.rs), [page.rs](../crates/share/src/page.rs), [git.rs](../crates/share/src/git.rs) |
-| When the agent is told to load one, and to use the memory | [memorie-share](../skills/memorie-share/SKILL.md), [memorie](../skills/memorie/SKILL.md) |
+| When the agent is told to recommend one, and to use the memory | [memorie-share](../skills/memorie-share/SKILL.md), [memorie](../skills/memorie/SKILL.md) |
 | Redaction patterns | [redact.rs](../crates/digest/src/redact.rs) |
 | Data folder, private files, secret file names | [paths.rs](../crates/store/src/paths.rs) |
 | Fault list off by default | [faults.rs](../crates/agent/src/faults.rs) |

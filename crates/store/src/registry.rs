@@ -52,7 +52,9 @@ pub fn project_above(folder: &Path) -> Option<PathBuf> {
 /// Whether the person asked to forget the project at `root`.
 pub fn is_ignored(root: &Path) -> Result<bool> {
     let ignored: Vec<String> = read_sound(IGNORED)?;
-    Ok(!ignored.is_empty() && ignored.contains(&paths::project_id(root)))
+    Ok(!ignored.is_empty()
+        && (ignored.contains(&paths::project_id(root))
+            || place::earlier_id(root).is_some_and(|id| ignored.contains(&id))))
 }
 
 /// Adds a project nobody asked for by name. False when the person asked to forget it.

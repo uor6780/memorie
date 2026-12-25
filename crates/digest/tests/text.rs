@@ -1,4 +1,4 @@
-use digest::{condense, is_check, redact, shows_failure};
+use digest::{condense, is_check, judge, redact};
 use std::time::{Duration, Instant};
 
 fn hidden(text: &str, secret: &str) {
@@ -192,11 +192,11 @@ fn proves_failure_from_output_only() {
         "src/a.ts(3,1): error TS2322: Type 'string' is not assignable to type 'number'.",
         "✖ 3 problems (2 errors, 1 warning)",
     ] {
-        assert!(shows_failure(out), "{out}");
+        assert!(judge("cargo test", out, None).ok == Some(false), "{out}");
     }
     for out in ["", "test result: ok. 5 passed; 0 failed; 0 ignored", "Tests: 4 passed, 4 total", "0 errors, 0 failed",
         "✖ 1 problem (0 errors, 1 warning)", "Found 0 errors", "test error_is_failed ... ok"] {
-        assert!(!shows_failure(out), "{out}");
+        assert!(judge("cargo test", out, None).ok != Some(false), "{out}");
     }
 }
 

@@ -33,7 +33,7 @@ no telemetry, and the makers of Memorie receive nothing from the program.
 1. **Your agent.** What Memorie adds to a chat goes to that agent's provider with the chat. The same happens with your notes if you run
    `memorie keeper --run --agent claude`, which asks your own Claude Code.
 2. **A map you share or join.** The project's purposes, links, flows and notes go to its Git repository, and updates follow until
-   `memorie share --off`. Whoever can read the repository can read them, and copies stay there. You join a map when you, or your agent on finding a
-   `MEMORIE.md`, run `memorie share --get`. Prompts, replies, command output and errors are never part of it. [What is shared](trust.md#sharing-the-map).
+   `memorie share --off`. Whoever can read the repository can read them, and copies stay there. You join a map only if you say yes: your agent
+   recommends it once, and a no is remembered. Prompts, replies, command output and errors are never part of it. [What is shared](trust.md#sharing-the-map).
 
 The website and the downloads are served by Cloudflare, and the source by GitHub. They see the request, as with any page.

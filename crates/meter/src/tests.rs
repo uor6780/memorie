@@ -381,6 +381,13 @@ fn agent(home: &Path, name: &str, kind: &str, start: u64) {
 }
 
 #[test]
+fn the_median_of_an_even_list_is_between_the_middle_ones() {
+    for (list, middle) in [(&[][..], 0.0), (&[4.0], 4.0), (&[3.0, 1.0], 2.0), (&[9.0, 1.0, 2.0], 2.0), (&[4.0, 1.0, 100.0, 2.0], 3.0)] {
+        assert_eq!(crate::totals::median(&mut list.to_vec()), middle, "{list:?}");
+    }
+}
+
+#[test]
 fn savings_come_only_from_real_starts() {
     let home = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();

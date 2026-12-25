@@ -404,9 +404,7 @@ fn launcher() -> Result<PathBuf> {
     if let Some(ready) = READY.get().filter(|ready| agent::is_copy(ready)) {
         return Ok(ready.clone());
     }
-    let exe = command_line()?;
-    // An older copy of the app must not take the agents back to an older command.
-    let launcher = if newer().is_some() { agent::launcher()? } else { agent::install_launcher(&exe)? };
+    let launcher = agent::install_launcher(&command_line()?)?;
     Ok(READY.get_or_init(|| launcher).clone())
 }
 

@@ -94,7 +94,14 @@ fn harmless(text: &str) -> String {
     safe
 }
 
-fn note_entry(note: &Note) -> (String, String) {
+/// Whether a file of the note is no longer as it was when the note was written.
+fn file_changed(store: &Store, note: &Note) -> bool {
+    note.files.iter().any(|known| {
+        !known.hash.is_empty() && store.file(&known.path).is_ok_and(|now| now.is_some_and(|now| now.hash != known.hash))
+    })
+}
+
+fn note_entry(store: &Store, note: &Note) -> (String, String) {
     // What was tried comes last in a failed attempt, and is the useful part.
     let limit = if note.kind == "failed_attempt" { 600 } else { 280 };
     let mut text = format!("- {}", clip(&note.text, limit));
@@ -109,7 +116,9 @@ fn note_entry(note: &Note) -> (String, String) {
         details.push("verified".into());
     }
     if note.status == "stale" {
-        details.push("MAY BE OUT OF DATE: its files changed since".into());
+        details.push("MAY BE OUT OF DATE: the code it is about changed since".into());
+    } else if file_changed(store, note) {
+        details.push("file changed since".into());
     }
     if let Some(file) = note.files.first() {
         details.push(file.path.clone());
@@ -200,10 +209,10 @@ pub fn reminders(store: &Store, session: &str, prompt: &str, max_chars: usize) -
             broken.extend(open.iter().filter(|error| error.id == id).map(error_entry));
         } else if let Some(note) = store.note(id)?.filter(|note| note.status == "current") {
             match note.kind.as_str() {
-                "failed_attempt" => failed.push(note_entry(&note)),
-                "decision" => decided.push(note_entry(&note)),
+                "failed_attempt" => failed.push(note_entry(store, &note)),
+                "decision" => decided.push(note_entry(store, &note)),
                 // Findings are many, so only one that is about nearly all of the prompt.
-                "finding" if found.coverage >= DONE_COVERAGE && learned.is_empty() => learned.push(note_entry(&note)),
+                "finding" if found.coverage >= DONE_COVERAGE && learned.is_empty() => learned.push(note_entry(store, &note)),
                 _ => {}
             }
         }
@@ -325,8 +334,8 @@ pub fn packet(store: &Store, session: &str, prompt: &str, max_chars: usize) -> R
         Ok(kept)
     };
     let failed = |note: &&Note| note.kind == "failed_attempt";
-    let attempts = keep(notes.iter().filter(failed).map(note_entry).collect(), MAX_NOTES)?;
-    let known = keep(notes.iter().filter(|note| !failed(note)).map(note_entry).collect(), MAX_NOTES)?;
+    let attempts = keep(notes.iter().filter(failed).map(|note| note_entry(store, note)).collect(), MAX_NOTES)?;
+    let known = keep(notes.iter().filter(|note| !failed(note)).map(|note| note_entry(store, note)).collect(), MAX_NOTES)?;
     let errors = keep(errors.iter().map(error_entry).collect(), MAX_ERRORS)?;
     let mut entries = Vec::new();
     for (position, found) in files.iter().enumerate() {
@@ -487,9 +496,9 @@ pub fn file_context(store: &Store, session: &str, path: &str) -> Result<Option<S
         .collect();
     let mut page = Page::new(FILE_CHARS);
     for (heading, entries) in [
-        ("Already tried and failed here, do not repeat:", attempts.iter().map(note_entry).collect::<Vec<_>>()),
+        ("Already tried and failed here, do not repeat:", attempts.iter().map(|note| note_entry(store, note)).collect::<Vec<_>>()),
         ("Open errors in this file:", errors.iter().map(error_entry).collect()),
-        ("Known about this file:", known.iter().map(note_entry).collect()),
+        ("Known about this file:", known.iter().map(|note| note_entry(store, note)).collect()),
     ] {
         let mut new = Vec::new();
         for entry in entries {

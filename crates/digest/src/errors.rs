@@ -364,7 +364,7 @@ impl Errors {
     }
 
     fn add(&mut self, message: String, key: Option<String>, path: Option<&str>, line: Option<&str>) {
-        let message = shorten(message.trim());
+        let message = crate::shorten(message.trim(), MAX_MESSAGE);
         if message.is_empty() {
             return;
         }
@@ -373,13 +373,6 @@ impl Errors {
         if self.seen.insert(identity) {
             self.list.push(Found { message, key, path, line: line.and_then(|line| line.parse().ok()) });
         }
-    }
-}
-
-fn shorten(text: &str) -> String {
-    match text.char_indices().nth(MAX_MESSAGE) {
-        Some((end, _)) => format!("{}...", &text[..end]),
-        None => text.to_owned(),
     }
 }
 

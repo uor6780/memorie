@@ -6,7 +6,7 @@ use crate::{
     transcript::is_from_person,
 };
 use anyhow::{Context, Result, ensure};
-use digest::RunReport;
+use digest::{RunReport, shorten};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -615,15 +615,8 @@ fn joined(first: Option<String>, second: Option<String>) -> Option<String> {
     }
 }
 
-fn first_line(text: &str) -> &str {
+pub(crate) fn first_line(text: &str) -> &str {
     text.trim().lines().next().unwrap_or_default()
-}
-
-fn shorten(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((end, _)) => format!("{}...", &text[..end]),
-        None => text.to_owned(),
-    }
 }
 
 fn chars(text: &str) -> usize {

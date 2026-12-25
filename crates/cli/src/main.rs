@@ -1,6 +1,5 @@
 mod args;
 
-use agent::Agent;
 use anyhow::{Context, Result, bail};
 use args::Args;
 use std::{
@@ -219,17 +218,14 @@ fn run(command: &str, words: &[String]) -> Result<()> {
             writeln!(out, "memorie {}", env!("CARGO_PKG_VERSION"))?;
         }
         "open" => {
-            let root = match args.next_word() {
-                Some(dir) => store::find_root(Path::new(&dir)),
-                None => root,
-            };
+            let start = args.next_word().map_or(start, PathBuf::from);
             args.finish()?;
-            open(&mut out, &root)?;
+            open(&mut out, &start, &store::find_root(&start))?;
         }
         "join" => {
             let name = args.option("--agent")?;
             args.finish()?;
-            join(&mut out, &root, name.as_deref())?;
+            join(&mut out, &start, &root, name.as_deref())?;
         }
         "install" => {
             let on = match (args.flag("--savings"), args.flag("--no-savings")) {
@@ -268,7 +264,7 @@ fn run(command: &str, words: &[String]) -> Result<()> {
                 return Ok(());
             }
             // The agent's first chat finds the map ready.
-            index::sync(&existing_or_new(&root)?, MAP_SYNC)?;
+            index::sync(&existing_or_new(&start, &root)?, MAP_SYNC)?;
             let files = agent::connect(&root, &client, &exe)?;
             registry::touch(&root)?;
             writeln!(out, "Connected {client} to {}", root.display())?;
@@ -335,7 +331,7 @@ fn run(command: &str, words: &[String]) -> Result<()> {
             );
             let batch: serde_json::Value = serde_json::from_reader(io::stdin().lock())
                 .context("the batch is not valid JSON; 'memorie guide learn' shows its format")?;
-            let store = existing_or_new(&root)?;
+            let store = existing_or_new(&start, &root)?;
             index::sync(&store, MAP_SYNC)?;
             let report = atlas::apply(&store, &author, &batch)?;
             let _ = atlas::publish(&store);
@@ -394,7 +390,7 @@ fn run(command: &str, words: &[String]) -> Result<()> {
             writeln!(out, "{}", agent::note::command(&root, &args.words()))?;
         }
         "note" => {
-            let (id, missing) = note(&root, args)?;
+            let (id, missing) = note(&start, &root, args)?;
             writeln!(out, "Saved note {id}")?;
             // A note about a deleted file is fine, so it is only told.
             for file in missing {
@@ -524,19 +520,15 @@ fn gather_request(mut args: Args) -> Result<gather::Request> {
     serde_json::from_value(request.into()).context("the request is not understood; see memorie help")
 }
 
-fn has_memory(root: &Path) -> bool {
-    store::db_path(root).is_ok_and(|db| db.is_file())
-}
-
 /// The project a folder is in, so that a subfolder reads and writes the same memory.
 fn project_root(start: &Path) -> PathBuf {
     let root = store::find_root(start);
-    if has_memory(&root) { root } else { registry::project_above(start).unwrap_or(root) }
+    if store::has_memory(&root) { root } else { registry::project_above(start).unwrap_or(root) }
 }
 
 /// The memory of a project. Asking about a folder never makes one.
 fn existing(root: &Path) -> Result<Store> {
-    if !has_memory(root) {
+    if !store::has_memory(root) {
         anyhow::ensure!(root.is_dir(), "{} is not a folder", root.display());
         bail!("there is no Memorie project in {}; 'memorie open' in that folder adds it", root.display());
     }
@@ -546,13 +538,35 @@ fn existing(root: &Path) -> Result<Store> {
     Ok(store)
 }
 
-/// The memory of a project, made now if it has none. The whole disk or account is not a project.
-fn existing_or_new(root: &Path) -> Result<Store> {
-    if !has_memory(root) {
-        anyhow::ensure!(root.is_dir(), "{} is not a folder", root.display());
-        agent::check_root(root)?;
+/// The memory of a project, made now if it has none.
+fn existing_or_new(start: &Path, root: &Path) -> Result<Store> {
+    if !store::has_memory(root) {
+        check_project(start, root)?;
     }
     Store::open(root)
+}
+
+/// Refuses the whole disk or account, and says what to do instead.
+fn check_project(start: &Path, root: &Path) -> Result<()> {
+    anyhow::ensure!(root.is_dir(), "{} is not a folder", root.display());
+    if agent::check_root(root).is_ok() {
+        return Ok(());
+    }
+    let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
+    let folder = if start.is_file() { start.parent().unwrap_or(&start) } else { &start };
+    // Some people keep their settings in a Git repository that is the whole home folder.
+    anyhow::ensure!(
+        folder == root || agent::check_root(folder).is_err(),
+        "{} is not a project of its own: it belongs to the Git repository in {}, which holds far more than one \
+         project. Run 'git init' in it and try again",
+        folder.display(),
+        root.display()
+    );
+    bail!(
+        "{} is not a project: it holds far more than one, so Memorie does not read it, even if it is a Git \
+         repository. Go to the folder of one project and run 'memorie open' there",
+        root.display()
+    )
 }
 
 /// The agent asked for, by its id when Memorie knows it: 'Claude Code' is 'claude'.
@@ -657,12 +671,11 @@ fn count_files(count: usize) -> String {
 }
 
 /// Everything an agent needs to start, printed for the agent itself.
-fn join(out: &mut impl Write, root: &Path, name: Option<&str>) -> Result<()> {
+fn join(out: &mut impl Write, start: &Path, root: &Path, name: Option<&str>) -> Result<()> {
     const BLOCKED: &str = "Memorie could not write its data. If a sandbox blocks writing outside the \
                            project, ask the person for permission and run this again. If you cannot run commands there, the \
                            person can open Memorie, choose Manual and copy the text for you";
-    anyhow::ensure!(root.is_dir(), "{} is not a folder", root.display());
-    agent::check_root(root)?;
+    check_project(start, root)?;
     let launcher = agent::install_launcher(&program()?).context(BLOCKED)?;
     let store = Store::open(root).context(BLOCKED)?;
     let synced = index::sync(&store, JOIN_SYNC)?;
@@ -727,8 +740,8 @@ fn join(out: &mut impl Write, root: &Path, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn open(out: &mut impl Write, root: &Path) -> Result<()> {
-    let store = existing_or_new(root)?;
+fn open(out: &mut impl Write, start: &Path, root: &Path) -> Result<()> {
+    let store = existing_or_new(start, root)?;
     let report = index::sync(&store, Duration::from_secs(60))?;
     let project = registry::touch(root)?;
     writeln!(
@@ -799,7 +812,7 @@ fn show(store: &Store, id: &str) -> Result<String> {
 }
 
 /// The id of the new note, and the files it names that do not exist.
-fn note(root: &Path, mut args: Args) -> Result<(i64, Vec<String>)> {
+fn note(start: &Path, root: &Path, mut args: Args) -> Result<(i64, Vec<String>)> {
     let kind = args.option("--kind")?.unwrap_or_else(|| "finding".into());
     let author = match args.option("--author")? {
         Some(name) => mcp::client_id(&name),
@@ -813,7 +826,7 @@ fn note(root: &Path, mut args: Args) -> Result<(i64, Vec<String>)> {
     if text.is_empty() && !io::stdin().is_terminal() {
         io::stdin().read_to_string(&mut text)?;
     }
-    let store = existing_or_new(root)?;
+    let store = existing_or_new(start, root)?;
     let here = env::current_dir()?;
     let files = paths
         .iter()
@@ -884,9 +897,6 @@ fn keeper(out: &mut impl Write, store: &Store, mut args: Args) -> Result<()> {
         keeper::undo(store, number(&id, "--undo needs the number of a run")?)?;
         writeln!(out, "Run {id} undone")?;
     } else if run {
-        if let Some(name) = &agent {
-            name.parse::<Agent>()?;
-        }
         let report = keeper::run(store, keeper::RunOpts { agent })?;
         writeln!(out, "Run {}: {}", report.run_id, report.message)?;
         let has_changes = !report.changes.is_empty();

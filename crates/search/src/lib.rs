@@ -62,7 +62,7 @@ fn with_state(store: &Store, mut hit: Hit) -> Result<Hit> {
             .into();
         }
         "note" if store.note(hit.reference.parse()?)?.is_some_and(|note| note.status == "stale") => {
-            hit.title += ", may be old: its files changed since";
+            hit.title += ", may be old: the code it is about changed since";
         }
         "error" => {
             let is_open = store.open_errors()?.iter().any(|error| error.id.to_string() == hit.reference);

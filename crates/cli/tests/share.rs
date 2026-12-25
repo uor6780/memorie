@@ -528,7 +528,7 @@ fn a_chat_starts_with_what_the_others_learned() {
         answer["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default().to_owned()
     };
     let told = start("s1");
-    assert!(told.starts_with("This repository has a shared Memorie map that this computer has not loaded yet. Before anything else"), "{told}");
+    assert!(told.starts_with("This repository has a shared Memorie map that this computer has not loaded yet. Recommend it to the user once"), "{told}");
     bea.run(&["share", "--get"]);
     ana.learn(&json!({ "notes": [{ "kind": "decision", "text": "Refunds take a week" }] }));
     ana.run(&["share", "--sync"]);
@@ -664,6 +664,9 @@ fn what_git_ignores_is_not_shared() {
     assert!(!map.contains("clients") && !map.contains("Who owes"), "{map}");
     // src/mail.rs is in the repository, so the rule in .gitignore says nothing about it.
     assert!(map.contains("Totals are checked") && map.contains("Sends mail"), "{map}");
+    // The memory keeps it: it shows again as soon as the file counts again.
+    fs::remove_file(ana.project.join(".gitignore")).unwrap();
+    ana.run(&["map"]);
     assert!(ana.run(&["export"]).contains("Who owes money"));
 }
 
@@ -735,4 +738,89 @@ fn ssh_is_told_not_to_ask() {
     assert!(!done.status.success() && error.contains("Permission denied"), "{error}");
     assert!(started.elapsed().as_secs() < 30);
     assert!(ana.run(&["share", "--status"]).contains("not shared"));
+}
+
+fn state_file(person: &Person) -> PathBuf {
+    let found = Command::new("find").args([person.home.to_str().unwrap(), "-name", "share.json"]).output().unwrap();
+    PathBuf::from(String::from_utf8(found.stdout).unwrap().trim())
+}
+
+#[test]
+fn a_no_is_kept_and_changes_no_file() {
+    let (world, ana) = World::new();
+    ana.share();
+    let bea = world.clone("bea");
+    bea.learn(&json!({ "notes": [{ "kind": "finding", "text": "Only for bea" }] }));
+    let start = |session: &str| {
+        let event = json!({ "hook_event_name": "SessionStart", "source": "startup", "session_id": session, "cwd": bea.project });
+        bea.run_with(&["hook", "claude"], &event.to_string())
+    };
+    assert!(start("s1").contains("When they say yes"));
+    // Being told about it joins nothing.
+    bea.run(&["share", "--sync"]);
+    assert!(!world.map().contains("Only for bea") && !bea.run(&["notes"]).contains("Prices are in cents"));
+    assert!(bea.run(&["share", "--off"]).contains("No file of the project was changed"));
+    assert_eq!(git(&bea.project, &["status", "--porcelain"]), "");
+    assert!(!start("s2").contains("shared Memorie map"));
+}
+
+#[test]
+fn a_damaged_state_is_told_and_not_taken_for_a_new_computer() {
+    let (world, ana) = World::new();
+    ana.share();
+    let bea = world.clone("bea");
+    bea.run(&["share", "--off"]);
+    let file = state_file(&bea);
+    fs::write(&file, "{\"joi").unwrap();
+    let event = json!({ "hook_event_name": "SessionStart", "source": "startup", "session_id": "s1", "cwd": bea.project });
+    assert!(!bea.run_with(&["hook", "claude"], &event.to_string()).contains("shared Memorie map"));
+    for action in ["--status", "--sync"] {
+        let done = bea.try_run(&["share", action], "");
+        assert!(!done.status.success() && String::from_utf8_lossy(&done.stderr).contains("damaged"), "{action}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{\"joi");
+    }
+    bea.run(&["share", "--get"]);
+    assert!(file.with_file_name("share.damaged.json").exists());
+    assert!(bea.run(&["share", "--status"]).contains("kept in step"));
+}
+
+#[test]
+fn flows_and_notes_about_ignored_files_stay_here_and_delete_nothing() {
+    let (world, ana) = World::new();
+    fs::create_dir_all(ana.project.join("private")).unwrap();
+    fs::write(ana.project.join("private/plan.md"), "x").unwrap();
+    let batch = |tag: &str| json!({
+        "flows": [{ "name": format!("Plan {tag}"), "steps": [{ "path": "src/cart.rs", "does": "Starts" }, { "path": "private/plan.md", "does": "Secret step" }] }],
+        "notes": [{ "kind": "finding", "text": format!("Secret idea {tag}"), "files": ["private/plan.md"] }]
+    });
+    ana.learn(&batch("one"));
+    fs::write(ana.project.join(".gitignore"), "private/\n").unwrap();
+    ana.share();
+    let map = world.map();
+    assert!(!map.contains("Secret") && !map.contains("Plan one") && !map.contains("private/"), "{map}");
+
+    // What was shared before the file was ignored is not deleted for anybody.
+    let bea = world.clone("bea");
+    fs::create_dir_all(bea.project.join("private")).unwrap();
+    fs::write(bea.project.join("private/plan.md"), "x").unwrap();
+    fs::remove_file(ana.project.join(".gitignore")).unwrap();
+    ana.run(&["map"]);
+    // The memory kept them all along; an ignored file only hides them.
+    let all = ana.run(&["export"]);
+    assert!(all.contains("Secret idea one") && all.contains("Plan one"), "{all}");
+    ana.learn(&batch("two"));
+    ana.run(&["share", "--sync"]);
+    assert!(world.map().contains("Secret idea two"));
+    bea.run(&["share", "--get"]);
+    fs::write(ana.project.join(".gitignore"), "private/\n").unwrap();
+    for _ in 0..2 {
+        ana.run(&["share", "--sync"]);
+        bea.run(&["share", "--sync"]);
+    }
+    assert!(!world.map().contains("\"deleted\":true"), "{}", world.map());
+    fs::remove_file(ana.project.join(".gitignore")).unwrap();
+    for person in [&ana, &bea] {
+        person.run(&["map"]);
+        assert!(person.run(&["export"]).contains("Secret idea two"));
+    }
 }

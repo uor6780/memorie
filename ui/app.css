@@ -130,6 +130,7 @@ symbol{fill:#000;stroke:none;stroke-width:1;stroke-linecap:butt;stroke-linejoin:
 #weight{padding:6px 10px 7px;line-height:1;font-variant-numeric:tabular-nums}
 #weight+#errors{border-left:1px solid var(--line)}
 #errors{border-radius:0 9px 9px 0;padding:6px 10px 7px;font-size:12px;gap:4px}
+#weight[hidden]+#errors{border-left:0;border-radius:9px}
 #errors.red b{font-size:16px}
 #errors:not(:disabled):hover{background:light-dark(#fafafa,#2e2e2e)}
 #errors[aria-pressed=true]{box-shadow:0 0 0 1.5px var(--red),0 6px 16px -4px var(--drop)}
@@ -165,21 +166,11 @@ main:has(>#home.mounted:not([hidden])){overflow-y:auto}
 .tools>button:hover,.tools>button[aria-expanded=true]{background:var(--hover)}
 .tools>button+button:not([hidden]){margin-left:3px}
 .tools .logo{width:14px;height:14px;flex:none;stroke:none}
-#who{left:0;bottom:36px;width:176px}
-#who button{gap:8px;justify-content:flex-start}
-#who button svg:last-child{width:13px;height:13px;margin-left:auto}
-#who button .logo{visibility:visible}
-#who [aria-disabled=true]{opacity:.5}
 .card .done{margin:9px 0 0 -7px;height:24px;padding:0 7px;border-radius:6px;font-size:11.5px;font-weight:550;color:var(--soft)}
 .card .done:hover{background:var(--hover);color:var(--ink)}
 #say{position:absolute;z-index:4;left:50%;bottom:20px;transform:translateX(-50%);max-width:min(440px,80%);padding:7px 12px;border-radius:8px;background:var(--ink);color:var(--bg);font-size:12.5px;font-weight:550;text-align:center;overflow-wrap:anywhere;pointer-events:none}
 main:has(>#home.mounted:not([hidden]))>#say{position:fixed;left:calc(50% + 114px)}
 .layer{position:absolute;inset:0}
-#who{width:204px;max-height:min(420px,calc(100vh - 80px));overflow:auto}
-#who button small{margin-left:auto;font-size:11.5px;color:var(--soft)}
-.tools .term{stroke:currentColor;stroke-width:1.3;color:var(--soft)}
-#who button .term{visibility:visible;margin:0}
-#who [data-agent=other] .term{visibility:hidden;width:14px;height:14px;margin:0}
 #forget{color:var(--soft);padding:0 6px}#forget svg{width:14px;height:14px;stroke-width:1.3}
 #sure{left:0;bottom:36px;width:226px;padding:12px}
 #sure b{display:block;font-weight:650;overflow-wrap:anywhere}
@@ -221,6 +212,7 @@ main:has(>#home.mounted:not([hidden]))>#say{position:fixed;left:calc(50% + 114px
 #failing b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-weight:600;font-size:12px;overflow-wrap:anywhere}
 #failing span{display:block;color:var(--red);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
 #wait{position:absolute;inset:0;margin:auto;height:20px;text-align:center;color:var(--soft);animation:late .15s .3s both}@keyframes late{from{opacity:0}}
+#blank{position:absolute;left:0;right:0;top:calc(50% + 40px);text-align:center;color:var(--soft);pointer-events:none}
 #gone{align-self:center;padding:0 9px;font-size:12px}
 body.folded{grid-template-columns:0 1fr}.folded .side{visibility:hidden;padding:0;overflow:hidden;border:0}
 #unfold{left:14px;top:14px;z-index:5;width:30px;height:28px;display:grid;place-items:center}#unfold svg{width:15px;height:15px;stroke-width:1.3}

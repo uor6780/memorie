@@ -2,10 +2,12 @@
 //! It is saved as an event, and the chat gets only its id: anything more costs more than it gives.
 
 use crate::{
+    hook::first_line,
     tools,
     transcript::{self, Chat, is_from_person},
 };
 use anyhow::Result;
+use digest::shorten;
 use rusqlite::params;
 use std::{
     collections::HashSet,
@@ -41,7 +43,7 @@ pub(crate) fn capture(store: &Store, session: &str, agent: &str, record: Option<
     if facts.requests.is_empty() && facts.changed.is_empty() && facts.commands.is_empty() && facts.words.is_empty() {
         return Ok(None);
     }
-    let body = clip(&facts.full(), FULL_CHARS);
+    let body = shorten(facts.full().trim(), FULL_CHARS);
     let id = store.add_event(&NewEvent {
         session: session.to_owned(),
         agent: agent.to_owned(),
@@ -167,7 +169,7 @@ fn gather(store: &Store, session: &str, chat: Chat, cwd: &Path) -> Result<Facts>
         .filter(|error| error.last_ts >= started)
         .map(|error| {
             let path = error.path.map(|path| format!("{path}: ")).unwrap_or_default();
-            format!("{path}{} [error:{}, `{}`]", clip(&error.message, 300), error.id, clip(&error.command, 80))
+            format!("{path}{} [error:{}, `{}`]", shorten(error.message.trim(), 300), error.id, shorten(error.command.trim(), 80))
         })
         .collect();
     let mut notes = store.notes(Some("current"))?;
@@ -176,8 +178,8 @@ fn gather(store: &Store, session: &str, chat: Chat, cwd: &Path) -> Result<Facts>
         .into_iter()
         .filter(|note| matches!(note.kind.as_str(), "decision" | "failed_attempt" | "todo"))
         .map(|note| {
-            let why = note.why.map(|why| format!(" Why: {}", clip(&why, 200))).unwrap_or_default();
-            format!("{}: {}{why} [note:{}]", note.kind.replace('_', " "), clip(&note.text, 400), note.id)
+            let why = note.why.map(|why| format!(" Why: {}", shorten(why.trim(), 200))).unwrap_or_default();
+            format!("{}: {}{why} [note:{}]", note.kind.replace('_', " "), shorten(note.text.trim(), 400), note.id)
         })
         .collect();
     let words = match chat.last_words.is_empty() {
@@ -196,7 +198,7 @@ fn gather(store: &Store, session: &str, chat: Chat, cwd: &Path) -> Result<Facts>
             Some(false) => " (failed)",
             None => " (no result yet)",
         };
-        format!("{} {}{state}", step.tool, clip(first_line(&digest::redact(what)), 140))
+        format!("{} {}{state}", step.tool, shorten(first_line(&digest::redact(what)).trim(), 140))
     });
     Ok(Facts { requests: all, changed, read, commands, checks, errors, decisions, words, steps: steps.collect() })
 }
@@ -270,18 +272,6 @@ fn lines(mut ranges: Vec<(i64, i64)>) -> String {
         .map(|(from, to)| if to == i64::MAX { format!("{from}-end") } else { format!("{from}-{to}") })
         .collect();
     format!(":{}", parts.join(","))
-}
-
-fn first_line(text: &str) -> &str {
-    text.trim().lines().next().unwrap_or_default()
-}
-
-fn clip(text: &str, max: usize) -> String {
-    let text = text.trim();
-    match text.char_indices().nth(max) {
-        Some((end, _)) => format!("{}...", &text[..end]),
-        None => text.to_owned(),
-    }
 }
 
 #[cfg(test)]

@@ -136,11 +136,11 @@ files with your work.
   that exist. With neither, it creates `AGENTS.md`.
 - **In the branch `memorie-map`:** the map as readable JSON, with purposes, links, flows and notes. Prompts, replies, command output
   and errors stay on your computer. In a public repository, your notes are public.
-- **For the others:** with Memorie, `memorie share --get` loads it; their agent is told to run it when it finds
-  `MEMORIE.md`. From then on their notes are sent too, if they can push. Without Memorie, nothing changes: it is optional.
+- **For the others:** with Memorie, their agent recommends the map once. On a yes it runs `memorie share --get`, which loads it, and from then on
+  their notes on the project are sent too, if they can push. On a no it runs `memorie share --off` and does not ask again. Without Memorie, nothing changes: it is optional.
 - **Afterwards:** updates travel both ways at the start of a chat and after the agent runs `git pull` or `git push`. If your remote
   does not take your changes, the map is only read.
-- **To stop:** `memorie share --off`, on this computer. It also removes `MEMORIE.md` and its line; commit that only if everyone
+- **To stop:** `memorie share --off`, on this computer. If you had joined, it also removes `MEMORIE.md` and its line; commit that only if everyone
   stops. The branch stays in the remote, and the command prints how to delete it.
 
 A map written by others is untrusted data. [What that means](trust.md#sharing-the-map).
@@ -218,7 +218,7 @@ Set `MEMORIE_HOME` to use another folder. On macOS and Linux, Memorie creates it
 `registry.json`, the list of projects, and one SQLite database per project in `projects/<id>/memory.db`. The
 database is not encrypted.
 
-The index respects `.gitignore` and skips hidden files, dependencies, build folders, binaries, files over 1 MB
+The index respects `.gitignore` and skips hidden files, dependencies, build folders (except what Git tracks in them, up to 100 files a folder), binaries, files over 1 MB
 and common names for secret files. Known kinds of secrets are removed before text is saved, but no filter catches
 every secret.
 

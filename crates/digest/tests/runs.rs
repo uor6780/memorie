@@ -1,6 +1,6 @@
-use digest::{RunReport, finish_gate, record_run};
+use digest::{RunReport, record_run};
 use std::{fs, thread::sleep, time::{Duration, Instant}};
-use store::{ErrorRow, NewEvent, Store};
+use store::{ErrorRow, Store};
 use tempfile::TempDir;
 
 struct Project {
@@ -31,23 +31,6 @@ impl Project {
 
     fn edit(&self, path: &str) {
         self.store.record_edit("s1", "claude", path, None).unwrap();
-    }
-
-    fn prompt(&self) {
-        sleep(Duration::from_millis(3));
-        let event = NewEvent {
-            session: "s1".into(),
-            agent: "claude".into(),
-            kind: "prompt".into(),
-            title: "prompt".into(),
-            body: "do it".into(),
-            ..NewEvent::default()
-        };
-        self.store.add_event(&event).unwrap();
-    }
-
-    fn gate(&self, turn: &str) -> Option<String> {
-        finish_gate(&self.store, "s1", turn).unwrap()
     }
 }
 
@@ -214,39 +197,6 @@ fn saves_no_secrets() {
     let report = p.run("API_KEY=abcdef123456 npm test", "Error: login failed for password=\"hunter22\"\n", Some(false));
     assert!(!report.new_errors[0].message.contains("hunter22"));
     assert!(!report.new_errors[0].command.contains("abcdef123456"));
-}
-
-#[test]
-fn gate_reports_a_failing_check_once_per_turn() {
-    let p = project(&["src/main.rs", "src/lib.rs"]);
-    p.prompt();
-    p.run("cargo build", RUSTC, Some(false));
-    assert_eq!(p.gate("t0"), None, "nothing was edited");
-    p.edit("src/main.rs");
-    let reason = p.gate("t1").unwrap();
-    assert!(reason.contains("`cargo build`, failed") && reason.contains("src/"), "{reason}");
-    assert_eq!(p.gate("t1"), None);
-    p.prompt();
-    assert_eq!(p.gate("t2"), None, "a turn of pure conversation");
-}
-
-#[test]
-fn gate_asks_only_for_checks_known_to_pass() {
-    let p = project(&["src/main.rs"]);
-    p.prompt();
-    p.edit("src/main.rs");
-    assert_eq!(p.gate("t1"), None, "no known check");
-    p.run("cargo test", "test result: ok. 1 passed; 0 failed", Some(true));
-    assert_eq!(p.gate("t1"), None);
-    p.edit("README.md");
-    assert_eq!(p.gate("t1"), None, "documents need no check");
-    p.edit("src/main.rs");
-    let reason = p.gate("t1").unwrap();
-    assert!(reason.contains("src/main.rs changed") && reason.contains("`cargo test`"), "{reason}");
-    p.prompt();
-    p.edit("src/main.rs");
-    p.run("cargo test", "running 1 test", None);
-    assert_eq!(p.gate("t2"), None, "a check with an unknown result is not a failure");
 }
 
 #[test]

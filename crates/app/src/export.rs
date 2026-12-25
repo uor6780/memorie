@@ -16,6 +16,8 @@ use store::{FlowStep, Store, registry::Project};
 const MAX_CHATS: usize = 40;
 const TITLE_CHARS: usize = 80;
 const TEXT_CHARS: usize = 180;
+/// A whole note, as long as agents may write it. The map cuts its own label.
+const NOTE_CHARS: usize = 2000;
 const MIN_REQUEST_CHARS: usize = 12;
 /// An agent's own save can reach the disk a little after its edit is recorded.
 const SAVE_MARGIN_MS: i64 = 60_000;
@@ -190,8 +192,8 @@ fn fill(project: &Project, store: &Store, saved: Option<i64>) -> Result<Card> {
             .map(|error| Failure {
                 path: error.path,
                 line: error.line,
-                message: short(&error.message, TEXT_CHARS),
-                command: short(&error.command, TITLE_CHARS),
+                message: short(&homely(&error.message), TEXT_CHARS),
+                command: short(&homely(bare(&error.command)), TITLE_CHARS),
             })
             .collect(),
         used: store
@@ -377,7 +379,7 @@ fn raw(store: &Store) -> Result<String> {
             references(links.get(&file.path).into_iter().flatten()),
         )?;
         if let Some((count, message)) = errors.get(&file.path) {
-            write!(out, "|{count} {}", field(&short(message, TEXT_CHARS)))?;
+            write!(out, "|{count} {}", field(&short(&homely(message), TEXT_CHARS)))?;
         }
         out.push('\n');
     }
@@ -396,8 +398,8 @@ fn raw(store: &Store) -> Result<String> {
             weight(tokens(note.text.len() + why.len())),
             author(Some(&note.author)),
             minutes(note.ts),
-            field(&short(&note.text, TITLE_CHARS)),
-            field(&short(why, TEXT_CHARS)),
+            field(&whole(&note.text)),
+            field(&whole(why)),
             references(note.files.iter().map(|file| &file.path)),
             note.id,
         )?;
@@ -499,6 +501,70 @@ fn size(bytes: i64) -> String {
         b if b < 1024.0 * 1024.0 => format!("{:.1} KB", b / 1024.0),
         b => format!("{:.1} MB", b / 1024.0 / 1024.0),
     }
+}
+
+/// All the lines of a note as one.
+fn whole(text: &str) -> String {
+    short(&text.split_whitespace().collect::<Vec<_>>().join(" "), NOTE_CHARS)
+}
+
+/// The text with the home folder as `~`, which is shorter and does not show who uses the computer.
+fn homely(text: &str) -> String {
+    home().map_or_else(|| text.to_owned(), |home| without_home(text, &home.to_string_lossy()))
+}
+
+fn without_home(text: &str, home: &str) -> String {
+    let home = home.trim_end_matches(['/', '\\']);
+    if home.is_empty() {
+        return text.to_owned();
+    }
+    let mut parts = text.split(home);
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        // `/home/ann` is not the start of `/home/anna`.
+        let is_longer = part.starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c));
+        out += if is_longer { home } else { "~" };
+        out += part;
+    }
+    out
+}
+
+/// A command without the folder it moves to and the variables it sets first, which say little about it.
+fn bare(command: &str) -> &str {
+    let mut rest = command.trim_start();
+    loop {
+        let after = if rest.starts_with("cd ") {
+            let end = word_end(&rest[3..]).map(|end| end + 3);
+            end.and_then(|end| rest[end..].trim_start_matches([' ', '\t']).strip_prefix(['&', ';', '\n']))
+        } else {
+            let name = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(0);
+            let is_set = name > 0 && !rest.starts_with(|c: char| c.is_ascii_digit()) && rest[name..].starts_with('=');
+            if is_set { word_end(&rest[name..]).map(|end| &rest[name + end..]) } else { None }
+        };
+        let after = after.map(|after| after.trim_start_matches(|c: char| c.is_whitespace() || "&;".contains(c)));
+        match after {
+            Some(after) if !after.is_empty() => rest = after,
+            _ => return rest,
+        }
+    }
+}
+
+/// Where the first word ends, quotes included. Nothing when it runs another command, or never ends.
+fn word_end(text: &str) -> Option<usize> {
+    let (mut quote, mut escaped) = (None, false);
+    for (at, c) in text.char_indices() {
+        match (quote, c) {
+            _ if escaped => escaped = false,
+            (None | Some('"'), '\\') => escaped = true,
+            (_, '`') => return None,
+            (_, '(') if text[..at].ends_with('$') => return None,
+            (Some(open), _) if open == c => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, _) if c.is_whitespace() || "&;".contains(c) => return Some(at),
+            _ => {}
+        }
+    }
+    quote.is_none().then_some(text.len())
 }
 
 /// The first line with text, cut at `max` characters.
@@ -613,6 +679,43 @@ mod tests {
         assert_eq!(keep_last(&mut last, &projects, broken).0, ["a2", "b1", "c1"]);
         // A project that is no longer in the list is not kept in memory.
         assert!(keep_last(&mut last, &projects[..1], broken).1.is_empty() && last.len() == 1);
+    }
+
+    #[test]
+    fn a_failing_command_starts_with_what_matters() {
+        for (command, shown) in [
+            ("cd /w/shop && git status", "git status"),
+            ("cd \"/w/my shop; old\" && A=1 B='x y' npm test", "npm test"),
+            ("cd /w/shop\ncargo test", "cargo test"),
+            ("S=/tmp/x; cd $S; ./run.sh", "./run.sh"),
+            ("cd /w/shop", "cd /w/shop"),
+            ("A=$(git log -1) make", "A=$(git log -1) make"),
+            ("cd /w/shop || exit 1", "cd /w/shop || exit 1"),
+            ("cargo test --features=a", "cargo test --features=a"),
+            ("A=\"never closed", "A=\"never closed"),
+            ("", ""),
+        ] {
+            assert_eq!(bare(command), shown, "{command}");
+        }
+    }
+
+    #[test]
+    fn the_home_folder_is_not_shown() {
+        let shown = |text| without_home(text, "/home/ann");
+        assert_eq!(shown("ls /home/ann/a \"/home/ann\""), "ls ~/a \"~\"");
+        assert_eq!(shown("ls /home/anna/a"), "ls /home/anna/a");
+        assert_eq!(without_home("a/b", "/"), "a/b");
+    }
+
+    #[test]
+    fn a_note_reaches_the_page_whole() {
+        let (_dir, store) = project();
+        let text = format!("{}\nsecond line", "word ".repeat(100));
+        store
+            .add_note(&NewNote { kind: "finding".into(), text, author: "codex".into(), ..Default::default() })
+            .unwrap();
+        let raw = raw(&store).unwrap();
+        assert!(raw.contains("word second line|") && !raw.contains('\u{2026}'));
     }
 
     #[test]

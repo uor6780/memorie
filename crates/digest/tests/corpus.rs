@@ -2,7 +2,7 @@
 //! `MEMORIE_CORPUS=corpus.jsonl cargo test -p digest --release --test corpus -- --ignored --nocapture`
 //! Each line: {"s": context, "tool", "cmd", "out"}; tool "COMPACT" marks a compaction. Prints numbers only.
 
-use digest::{Earlier, condense, shorten_output, shorten_web};
+use digest::{Earlier, condense, shorten_output};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -100,13 +100,9 @@ fn nothing_important_is_lost_in_real_outputs() {
             .collect();
         let start = std::time::Instant::now();
         // Claude ignores a replacement for a failed command.
-        let short = if item["err"] == true {
-            None
-        } else if tool == "Bash" {
-            shorten_output(cmd, out, 3_000, id as i64, &earlier, false)
-        } else {
-            shorten_web(out, id as i64, &earlier, false)
-        };
+        let short = (tool == "Bash" && item["err"] != true)
+            .then(|| shorten_output(cmd, out, 3_000, id as i64, &earlier, false))
+            .flatten();
         slowest = slowest.max(start.elapsed());
         let scope = if context.contains("/subagents/") { "subagent" } else { "main" };
         let old = if tool == "Bash" && item["err"] != true { condense(cmd, out, 3_000) } else { None };

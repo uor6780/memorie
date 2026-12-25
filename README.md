@@ -65,7 +65,7 @@ Tell your agent:
 
 > Share this project's Memorie map in its repository.
 
-Teammates with Memorie load it, and everyone's updates travel through Git. It carries what files are for, links, flows and notes, never prompts or command output.
+Teammates with Memorie are asked if they want to join it, and everyone's updates travel through Git. It carries what files are for, links, flows and notes, never prompts or command output.
 In a public repository, the notes are public. [How it works](docs/usage.md#share-the-map-with-your-team).
 
 ## Fewer tokens

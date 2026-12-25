@@ -23,7 +23,7 @@ refused there until `memorie join`. If a project has its own hooks too, each eve
 
 `memorie join` connects the agent that runs it to one project. The app, `install` and `join` keep a launcher at
 `~/.memorie/bin/memorie`, or `bin/memorie` in `MEMORIE_HOME` when that is set (a symlink; a copy on Windows), and every setting uses that path, so the app can
-move. When macOS marked the app as a download, the launcher is a copy without that mark, written only while the app
+move. An older version leaves the launcher of a newer one that works as it is. When macOS marked the app as a download, the launcher is a copy without that mark, written only while the app
 the person allowed is running, and `memorie.origin` next to it says where it came from. The window watches `registry.json`, so a project that joins appears by itself. To check this in the real
 web view, without showing a window, run `memorie-app --check --wait-join <seconds>` with an empty `MEMORIE_HOME` and join from another shell.
 
@@ -124,9 +124,16 @@ Text is passed through `digest::redact` before it is saved. Callers of `store` a
 writes goes through `digest::clean`, which also drops invisible characters. Times are
 Unix milliseconds, and paths are relative to the project with `/`.
 
-A finding becomes stale when a file it refers to changes or disappears. Decisions, failed attempts and tasks
-stay current; the Keeper lists those whose files are gone. An error closes when the command that showed it
-passes, and reopens if it comes back.
+A finding becomes stale when a file it refers to changes or disappears. Findings and to-dos also become stale when a name they quote (in
+backticks, with an underscore, or as a call) is no longer anywhere in the project. Memorie takes back a mark it made when its cause goes:
+every cited file is as it was, and the name is back. It never takes back a mark made by a person or the Keeper. Decisions and failed
+attempts stay current, because applying the one and undoing the other is what removes those names; the Keeper lists those whose files are
+gone.
+
+A failed check is saved in the known project of the folder where it ran, which may not be the project of the chat, and so is the pass that
+closes it. A check that ran in no known project adds no errors. An error closes when a pass covers what failed: the same check in the same
+folder, or the whole suite that includes it. A pass of only some tests closes nothing outside them, and one whose result or folder is not
+clear closes nothing. The error reopens if it comes back.
 
 ## Live files
 

@@ -64,6 +64,8 @@ pub struct Successor {
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    /// Only another version may offer other tools.
+    is_other: bool,
 }
 
 impl Successor {
@@ -78,17 +80,22 @@ impl Successor {
             let _ = child.kill();
             let _ = child.wait();
         }
-        let (input, output) = greeted?;
-        Ok(Self { child, input, output })
+        let (input, output, is_other) = greeted?;
+        Ok(Self { child, input, output, is_other })
     }
 
     /// Passes every message on, `first` before the rest, until either side ends.
     pub fn relay(mut self, first: &[u8], lines: &mpsc::Receiver<io::Result<Vec<u8>>>) -> Result<()> {
-        let mut output = self.output;
+        let (mut output, is_other) = (self.output, self.is_other);
         let answers = thread::Builder::new().name("memorie-relay".into()).spawn(move || {
             let changed = json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" });
             let mut client = io::stdout().lock();
-            let _ = writeln!(client, "{changed}")
+            // The answer the client waits for goes first: some read one line for each question.
+            let mut answer = Vec::new();
+            let _ = output
+                .read_until(b'\n', &mut answer)
+                .and_then(|_| client.write_all(&answer))
+                .and_then(|()| if is_other { writeln!(client, "{changed}") } else { Ok(()) })
                 .and_then(|()| client.flush())
                 .and_then(|()| io::copy(&mut output, &mut client));
             // Nobody is left to answer, or to read the answers.
@@ -115,7 +122,7 @@ impl Successor {
 }
 
 /// Repeats the client's first message to the new program, which the client does not see.
-fn greet(child: &mut Child, hello: &Value) -> Result<(ChildStdin, BufReader<ChildStdout>)> {
+fn greet(child: &mut Child, hello: &Value) -> Result<(ChildStdin, BufReader<ChildStdout>, bool)> {
     let mut input = child.stdin.take().context("no input")?;
     let mut output = BufReader::new(child.stdout.take().context("no output")?);
     let mut hello = hello.clone();
@@ -134,5 +141,5 @@ fn greet(child: &mut Child, hello: &Value) -> Result<(ChildStdin, BufReader<Chil
     ensure!(answer["result"]["serverInfo"].is_object(), "not a memory server");
     input.write_all(format!("{ready}\n").as_bytes())?;
     input.flush()?;
-    Ok((input, output))
+    Ok((input, output, answer["result"]["serverInfo"]["version"] != env!("CARGO_PKG_VERSION")))
 }

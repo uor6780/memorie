@@ -1,4 +1,4 @@
-use digest::{Earlier, shorten_output, shorten_web};
+use digest::{Earlier, shorten_output};
 
 fn short(cmd: &str, out: &str) -> Option<String> {
     let text = shorten_output(cmd, out, 3_000, 7, &[], false)?;
@@ -92,14 +92,6 @@ fn a_similar_output_shows_only_what_changed_and_every_problem() {
     assert!(text.len() < 700, "{text}");
     let same = shorten_output("./report", &before, 3_000, 9, &earlier, false).unwrap();
     assert!(same.contains("src/a.rs:4: error: broken"), "{same}");
-}
-
-#[test]
-fn a_page_fetched_twice_is_shown_once() {
-    let page = "A paragraph about the subject of the page, long enough.\nAnother one.\n".repeat(20);
-    let earlier = [Earlier { id: 3, command: "https://example.com", shown: &page }];
-    assert!(shorten_web(&page, 9, &earlier, false).unwrap().contains("id 3"));
-    assert!(shorten_web(&page, 9, &earlier, true).is_none());
 }
 
 #[test]

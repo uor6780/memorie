@@ -389,3 +389,14 @@ fn a_search_says_what_no_longer_holds() {
     assert_eq!(title("error", "2"), None);
     assert!(!search::brief(&store, "n", "startup").unwrap().unwrap().contains("elsewhere"));
 }
+
+#[test]
+fn a_current_note_says_that_its_file_changed() {
+    let (_dir, store) = project();
+    let with_hash = |hash: &str| store.upsert_file(&FileRow { path: "a.rs".into(), hash: hash.into(), ..Default::default() }).unwrap();
+    with_hash("1");
+    add_note(&store, "decision", "Parcels are sorted by weight", "a.rs");
+    assert!(!search::file_context(&store, "a", "a.rs").unwrap().unwrap().contains("changed since"));
+    with_hash("2");
+    assert!(search::file_context(&store, "b", "a.rs").unwrap().unwrap().contains("file changed since"));
+}

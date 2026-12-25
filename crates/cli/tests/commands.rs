@@ -80,6 +80,37 @@ fn only_a_real_project_folder_gets_a_memory() {
 }
 
 #[test]
+fn a_home_folder_in_git_does_not_swallow_its_projects() {
+    let place = Place::new();
+    let home = place.folder(".");
+    let project = place.folder("mi app");
+    let git = |at: &Path| assert!(Command::new("git").args(["init", "-q"]).current_dir(at).status().unwrap().success());
+    git(&home);
+    assert!(place.fails(&home, &["open"]).contains("Go to the folder of one project"));
+    for args in [["open"].as_slice(), &["join"], &["note", "x"]] {
+        assert!(place.fails(&project, args).contains("mi app is not a project of its own"), "{args:?}");
+    }
+    assert!(place.fails(&home, &["open", "mi app"]).contains("Run 'git init' in it"));
+    git(&project);
+    assert!(place.ok(&project, &["open"]).starts_with("mi app:"));
+}
+
+#[test]
+fn a_renamed_project_keeps_its_memory() {
+    let place = Place::new();
+    let old = place.folder("work/rs");
+    place.ok(&old, &["open"]);
+    place.ok(&old, &["note", "kept after the move"]);
+    let new = old.with_file_name("calc");
+    fs::rename(&old, &new).unwrap();
+    assert!(place.ok(&new, &["export"]).contains("kept after the move"));
+    assert!(place.ok(&new, &["status"]).contains("1 current"));
+    place.ok(&new, &["open"]);
+    let list = fs::read_to_string(place.dir.path().join("data/registry.json")).unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&list).unwrap().as_array().unwrap().len(), 1, "{list}");
+}
+
+#[test]
 fn help_covers_every_command_and_never_runs_one() {
     let place = Place::new();
     let project = place.folder("work");

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     env, fs,
-    io::Read,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -33,7 +33,6 @@ const APART: &str = "MEMORIE_SHARE_APART";
 
 /// How `share.json` starts, so that hooks do not read the whole map to know whether it is on.
 const JOINED: &str = r#"{"joined":true"#;
-const OFF: &str = r#"{"joined":false,"off":true"#;
 
 /// `share.json`, next to the memory. The first two fields stay first.
 #[derive(Default, Serialize, Deserialize)]
@@ -66,8 +65,26 @@ fn data(root: &Path) -> Result<PathBuf> {
 }
 
 impl State {
-    fn read(root: &Path) -> Self {
-        data(root).ok().and_then(|file| fs::read(file).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    /// Only a missing file means that this computer never shared: a damaged one may hold a no.
+    fn read(root: &Path) -> Result<Self> {
+        match fs::read(data(root)?) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .context("share.json is damaged, so the map is not kept up to date here; `memorie share --get` starts again and `memorie share --off` stops"),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error).context("cannot read the state of the shared map"),
+        }
+    }
+
+    /// The same, for what the person asks for by name: a damaged file is set aside.
+    fn read_sound(root: &Path) -> Result<Self> {
+        match Self::read(root) {
+            Err(error) if error.is::<serde_json::Error>() => {
+                let file = data(root)?;
+                fs::rename(&file, file.with_file_name("share.damaged.json")).context("cannot set the damaged share.json aside")?;
+                Ok(Self::default())
+            }
+            state => state,
+        }
     }
 
     fn save(&self, root: &Path) -> Result<()> {
@@ -84,14 +101,16 @@ fn starts_with(root: &Path, start: &str) -> bool {
     found.is_some_and(|mut file| file.read_exact(&mut read).is_ok()) && read == start.as_bytes()
 }
 
-/// One line for the agent when the repository has a shared map and this computer has not joined. No network.
+/// One line for the agent when the repository has a shared map and the person has not said yes or no. No network.
+/// Joining also sends what this memory holds, so it is theirs to decide.
 pub fn hint(root: &Path) -> Option<String> {
     page::read(root)?;
-    (!starts_with(root, JOINED) && !starts_with(root, OFF)).then(|| {
-        "This repository has a shared Memorie map that this computer has not loaded yet. Before anything else, also \
-         before a question about the project, run `memorie share --get` once: it loads what its files are for, links, \
-         flows and notes. Then tell the user in one line that it is loaded, that what is learned here is shared back, \
-         and that `memorie share --off` stops it."
+    let is_open = data(root).is_ok_and(|file| matches!(file.try_exists(), Ok(false)));
+    is_open.then(|| {
+        "This repository has a shared Memorie map that this computer has not loaded yet. Recommend it to the user once, in \
+         one line, and go on with the task: it brings what the files are for, links, flows and notes, and from then on updates \
+         travel both ways, so what their Memorie holds about this project is sent too. When they say yes, or if they already \
+         asked for the shared map, run `memorie share --get`. When they say no, run `memorie share --off`: it is not offered again."
             .to_owned()
     })
 }
@@ -99,8 +118,7 @@ pub fn hint(root: &Path) -> Option<String> {
 /// One line for the agent when what it saves here reaches the others. No network.
 pub fn reminder(root: &Path) -> Option<String> {
     let sends = starts_with(root, JOINED) && {
-        let state = State::read(root);
-        state.source.is_none() && !state.refused && !state.gone
+        State::read(root).is_ok_and(|state| state.source.is_none() && !state.refused && !state.gone)
     };
     sends.then(|| {
         "This memory is shared with everyone who has the repository. When the user settles something or a file changes \
@@ -180,7 +198,7 @@ pub enum Action {
 
 /// Runs `memorie share` and returns what to print.
 pub fn run(root: &Path, action: Action) -> Result<String> {
-    if action == Action::Sync && !State::read(root).joined {
+    if action == Action::Sync && !State::read(root)?.joined {
         return Ok(String::new());
     }
     // One sync at work and one waiting are enough: the one that waits will see everything saved until now.
@@ -196,7 +214,7 @@ pub fn run(root: &Path, action: Action) -> Result<String> {
     let store = Store::open(root)?;
     let _lock = lock(root)?;
     drop(turn);
-    let mut state = State::read(root);
+    let mut state = if action == Action::Sync { State::read(root)? } else { State::read_sound(root)? };
     state.joining = !state.joined;
     let done = match action {
         Action::Share => share(&store, &git, &mut state),
@@ -206,12 +224,12 @@ pub fn run(root: &Path, action: Action) -> Result<String> {
         _ if !state.joined => Ok(String::new()),
         _ => exchange(&store, &git, &mut state, true).map(|done| done.note),
     };
-    if let Err(error) = &done {
-        let mut saved = State::read(root);
-        if saved.joined {
-            saved.trouble = Some(format!("{error:#}").chars().take(500).collect());
-            saved.save(root)?;
-        }
+    if let Err(error) = &done
+        && let Ok(mut saved) = State::read(root)
+        && saved.joined
+    {
+        saved.trouble = Some(format!("{error:#}").chars().take(500).collect());
+        saved.save(root)?;
     }
     done
 }
@@ -426,7 +444,9 @@ fn exchange(store: &Store, git: &Git, state: &mut State, may_push: bool) -> Resu
 }
 
 fn off(root: &Path, git: &Git, state: &mut State) -> Result<String> {
-    let changed = page::remove(root)?;
+    // Somebody who never joined only says no; the page is there for the others.
+    let was_joined = state.joined;
+    let changed = if was_joined { page::remove(root)? } else { Vec::new() };
     // What was shared until now is kept, so joining again tells what changed since from what was always different.
     *state = State {
         off: true,
@@ -438,6 +458,11 @@ fn off(root: &Path, git: &Git, state: &mut State) -> Result<String> {
     state.save(root)?;
     for name in ["map", "remote"] {
         let _ = git.text(&["update-ref", "-d", &refs(root, name)]);
+    }
+    if !was_joined {
+        return Ok("This computer does not share this project's map, and agents do not offer it again. No file of the project was \
+                   changed. To load it one day: memorie share --get"
+            .into());
     }
     let mut text = "This computer no longer shares the map. What its memory holds stays.\n".to_owned();
     if !changed.is_empty() {
@@ -451,10 +476,10 @@ fn off(root: &Path, git: &Git, state: &mut State) -> Result<String> {
 }
 
 fn status(root: &Path, git: &Git) -> Result<String> {
-    let state = State::read(root);
+    let state = State::read(root)?;
     if !state.joined {
         return Ok(match page::read(root) {
-            Some(_) => "This repository has a shared map, and this computer does not use it. Load it with: memorie share --get",
+            Some(_) => "This repository has a shared map, and this computer does not use it. To load it, and then share both ways: memorie share --get",
             None => "This project's map is not shared. Share it with: memorie share",
         }
         .into());

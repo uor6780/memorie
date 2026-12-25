@@ -1,6 +1,7 @@
 //! Incremental scan of project files into chunks and links.
 
 mod links;
+mod manifest;
 mod mask;
 mod names;
 mod select;
@@ -38,7 +39,7 @@ const RELINK_BUDGET: Duration = Duration::from_secs(2);
 const RELINK_KEY: (&str, &str) = ("memorie-index", "relink");
 /// The rules that found the links in the memory. Change the number when `links` finds others: files that
 /// did not change are then read again once.
-const RULES_KEY: (&str, &str) = ("memorie-index-rules", "2");
+const RULES_KEY: (&str, &str) = ("memorie-index-rules", "3");
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SyncReport {
@@ -231,7 +232,7 @@ fn sync_until(
     if !walked {
         seen.extend(known.keys().cloned());
     }
-    let paths = Paths::new(seen);
+    let paths = project_paths(store, seen);
     let finished = index_all(store, &known, &pending, &paths, deadline, report)?;
     report.complete &= finished;
     if known.values().any(|file| !file.hash.is_empty()) && !fresh.is_empty() {
@@ -261,7 +262,7 @@ fn relink_pending(store: &Store, files: HashSet<String>, budget: Duration, repor
     // Cleared first: files that arrive meanwhile ask for it again.
     store.clear_sent(RELINK_KEY.0)?;
     let sources: Vec<String> = files.iter().cloned().collect();
-    let paths = Paths::new(files);
+    let paths = project_paths(store, files);
     for some in sources.chunks(BATCH) {
         let links = read_links(store, some.iter().cloned(), &paths);
         store.atomic(|| links.iter().try_for_each(|(source, links)| store.set_links(source, links)))?;
@@ -377,7 +378,7 @@ pub fn sync_file(store: &Store, path: &Path) -> Result<()> {
         return report.settle(store);
     };
     let hash = before.map(|file| file.hash.as_str()).filter(|hash| !hash.is_empty());
-    let paths = Paths::new(known.keys().cloned().chain([path.clone()]));
+    let paths = project_paths(store, known.keys().cloned().chain([path.clone()]));
     let content = read(&store.root.join(&path), &found, hash, &paths);
     let names = Names::read(store)?;
     let saved = store.atomic(|| match is_current(&absolute, &found) {
@@ -620,6 +621,10 @@ fn read_links(store: &Store, sources: impl Iterator<Item = String>, paths: &Path
             Some((source, links))
         })
         .collect()
+}
+
+fn project_paths(store: &Store, files: impl IntoIterator<Item = String>) -> Paths {
+    Paths::with_names(files, |path| read_text(&store.root.join(path)).map(|(_, text)| text))
 }
 
 fn is_busy(error: &anyhow::Error) -> bool {

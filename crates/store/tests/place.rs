@@ -58,6 +58,24 @@ fn a_memory_survives_a_moved_folder_a_damaged_file_and_a_newer_version() {
     assert_eq!(texts(&Store::open(&renamed).unwrap()), ["Plain"]);
     fs::remove_dir_all(&renamed).unwrap();
 
+    // A forgotten one stays forgotten under its new name, until it is asked for.
+    let (gone, gone2) = (base.join("gone"), base.join("gone2"));
+    fs::create_dir_all(gone.join(".git")).unwrap();
+    Store::open(&gone).unwrap().add_note(&note("Gone")).unwrap();
+    let id = registry::touch(&gone).unwrap().id;
+    registry::remove(&id).unwrap();
+    fs::rename(&gone, &gone2).unwrap();
+    assert!(registry::is_ignored(&gone2).unwrap() && !registry::add(&gone2).unwrap());
+    let store = Store::open(&gone2).unwrap();
+    assert!(registry::is_ignored(&gone2).unwrap());
+    registry::touch(&gone2).unwrap();
+    assert!(!registry::is_ignored(&gone2).unwrap());
+    assert_eq!(texts(&store), ["Gone"]);
+    drop(store);
+    registry::remove(&store::project_id(&gone2)).unwrap();
+    fs::remove_dir_all(&gone2).unwrap();
+    fs::remove_dir_all(store::db_path(&base.join("gone2")).unwrap().parent().unwrap()).unwrap();
+
     // Two memories that match are a guess, so neither is taken; both stay.
     let (first, second) = (base.join("first"), base.join("second"));
     fs::create_dir(&first).unwrap();

@@ -142,6 +142,10 @@ impl Record {
             }
             "flow" => {
                 self.id = line(&self.id, MAX_NAME);
+                // The other steps may tell what the private one does.
+                if self.steps.iter().any(|step| private.is_ignored(&step.path)) {
+                    return None;
+                }
                 self.steps.retain(|step| is_inside(&step.path));
                 self.steps.truncate(MAX_STEPS);
                 self.steps.iter_mut().for_each(|step| step.does = line(&step.does, atlas::MAX_PURPOSE));
@@ -151,7 +155,11 @@ impl Record {
                 !self.steps.is_empty()
             }
             "note" => {
+                let had_private = self.files.iter().any(|path| private.is_ignored(path));
                 self.files.retain(|path| is_inside(path) && !private.is_ignored(path));
+                if had_private && self.files.is_empty() {
+                    return None;
+                }
                 self.files.sort();
                 self.files.dedup();
                 self.files.truncate(MAX_FILES);
@@ -159,14 +167,19 @@ impl Record {
                     let is_id = self.id.len() == 32 && self.id.bytes().all(|byte| byte.is_ascii_hexdigit());
                     return is_id.then_some(self);
                 }
-                self.text = line(own_text(&self.text), MAX_NOTE);
-                self.id = blake3::hash(format!("{}\n{}", self.kind, self.text).as_bytes()).to_hex()[..32].to_owned();
+                (self.id, self.text) = named(&self.kind, &self.text);
                 ["decision", "finding", "failed_attempt", "todo"].contains(&self.kind.as_str()) && !self.text.is_empty()
             }
             _ => return None,
         };
         (self.deleted || has_text).then_some(self)
     }
+}
+
+/// The fingerprint of a note and its text as it is shared.
+fn named(kind: &str, text: &str) -> (String, String) {
+    let text = line(own_text(text), MAX_NOTE);
+    (blake3::hash(format!("{kind}\n{text}").as_bytes()).to_hex()[..32].to_owned(), text)
 }
 
 fn line(text: &str, max: usize) -> String {
@@ -216,6 +229,7 @@ impl Private {
         paths.extend(store.all_purposes()?.into_iter().filter_map(|(new, _)| new.subject.split_once(':').map(|(_, path)| path.to_owned())));
         paths.extend(store.all_relations()?.into_iter().flat_map(|(new, _)| [new.src, new.dst]));
         paths.extend(store.all_notes()?.into_iter().flat_map(|(_, _, new, _)| new.files));
+        paths.extend(store.all_flows()?.into_iter().flat_map(|(new, _)| new.steps).map(|step| step.path));
         paths.retain(|path| is_inside(path));
         Ok(Self { ignored: git.ignored(&paths)?, ..Self::new(&store.root) })
     }
@@ -266,11 +280,12 @@ fn local(store: &Store, private: &Private) -> Result<Local> {
         add(Record { sort: "relation".into(), from: new.src, to: new.dst, kind: new.kind, why: new.why, author: new.author, updated, ..Record::default() });
     }
     for (new, updated) in store.all_flows()? {
-        add(Record { sort: "flow".into(), id: new.name, steps: new.steps, why: new.why.unwrap_or_default(), author: new.author, updated, ..Record::default() });
+        add(Record { sort: "flow".into(), id: line(&new.name, MAX_NAME), steps: new.steps, why: new.why.unwrap_or_default(), author: new.author, updated, ..Record::default() });
     }
     for (id, status, new, updated) in store.all_notes()? {
         let record = Record {
             sort: "note".into(),
+            id: named(&new.kind, &new.text).0,
             kind: new.kind,
             text: new.text,
             why: new.why.unwrap_or_default(),
@@ -281,7 +296,6 @@ fn local(store: &Store, private: &Private) -> Result<Local> {
             stale: status == "stale",
             ..Record::default()
         };
-        let Some(record) = record.checked(private) else { continue };
         let key = record.key();
         if status == "superseded" {
             found.gone.insert(key, record.tombstone(updated));
@@ -290,7 +304,9 @@ fn local(store: &Store, private: &Private) -> Result<Local> {
         if status == "current" || !found.notes.contains_key(&key) {
             found.notes.insert(key.clone(), id);
         }
+        // One that cannot be shared is still here, so nobody is told that it was deleted.
         found.present.insert(key.clone());
+        let Some(record) = record.checked(private) else { continue };
         if status == "current" {
             found.records.insert(key, record);
         } else {

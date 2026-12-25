@@ -100,14 +100,18 @@ fn kind(transcript: &Path) -> String {
     crate::setup::json(&transcript.with_extension("meta.json"))["agentType"].as_str().unwrap_or_default().to_owned()
 }
 
-/// Claude Code names a project's folder by its path, with `-` for every other character.
+/// Claude Code names a project's folder by its path, with `-` for every other character. The same rule as in `meter`.
 fn is_temporary(folder: &str) -> bool {
-    let own = std::env::temp_dir().to_string_lossy().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
-    let own = own.trim_end_matches('-');
-    ["-tmp", "-private-tmp", "-var-tmp", "-private-var-tmp", "-var-folders", "-private-var-folders", own]
-        .iter()
-        .filter_map(|start| folder.strip_prefix(start))
+    let own = std::env::temp_dir();
+    let name = |dir: PathBuf| dir.to_string_lossy().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    let own = [own.canonicalize().ok(), Some(own)].into_iter().flatten().map(name);
+    ["-tmp", "-private-tmp", "-var-tmp", "-private-var-tmp", "-var-folders", "-private-var-folders"]
+        .map(str::to_owned)
+        .into_iter()
+        .chain(own)
+        .filter_map(|start| folder.strip_prefix(start.trim_end_matches('-')))
         .any(|rest| rest.is_empty() || rest.starts_with('-'))
+        || folder.contains("-AppData-Local-Temp-")
 }
 
 impl Seen {
