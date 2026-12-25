@@ -117,7 +117,7 @@ pub fn output(agent: Agent, command: &str, response: &Value) -> Option<Output> {
     let unsure = response["interrupted"] == true
         || response["backgroundTaskId"].is_string()
         || response["returnCodeInterpretation"].is_string()
-        || hides_failure(command);
+        || if digest::is_check(command) { !digest::proves_success(command) } else { hides_failure(command) };
     Some(Output { text, ok: (!unsure).then_some(true) })
 }
 
@@ -148,7 +148,10 @@ mod tests {
         let response = json!({"stdout": "a\n", "stderr": "b", "interrupted": false});
         let run = |command| output(Agent::Claude, command, &response).unwrap();
         assert_eq!(run("cargo test"), Output { text: "a\nb".into(), ok: Some(true) });
-        assert_eq!(run("cargo test 2>&1 | tail -5").ok, None);
+        assert_eq!(run("cd web; cargo test\n").ok, Some(true));
+        for hidden in ["cargo test 2>&1 | tail -5", "cargo test; ls", "ls || cargo test", "cargo test &", "ls; ls"] {
+            assert_eq!(run(hidden).ok, None, "{hidden}");
+        }
         assert_eq!(output(Agent::Codex, "ls", &json!("x")).unwrap().ok, None);
     }
 }

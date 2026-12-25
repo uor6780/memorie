@@ -48,6 +48,11 @@ pub fn is_check(cmd: &str) -> bool {
     command::is_check(cmd)
 }
 
+/// True when a command line with a check can only succeed if the check does.
+pub fn proves_success(cmd: &str) -> bool {
+    Command::parse(cmd).success_is_exact
+}
+
 /// True when the output itself proves that the command failed.
 pub fn shows_failure(out: &str) -> bool {
     errors::verdict(&condense::plain(out), false) == Some(false)
@@ -259,10 +264,8 @@ fn result(command: &Command, out: &str, ok: Option<bool>) -> Option<bool> {
         Some(false) if command.exact_exit => return Some(false),
         _ => {}
     }
-    let compile_only = command.canonical.contains("cargo ")
-        && ["build", "check", "clippy"].iter().any(|verb| command.canonical.contains(verb));
     let silent = command.silent_on_success && command.exact_exit && out.trim().is_empty();
-    match errors::verdict(out, compile_only) {
+    match errors::verdict(out, command.check && command.compile_only) {
         Some(true) if command.filtered || command.several_checks => None,
         None if silent && ok.is_none() && !command.filtered => Some(true),
         verdict => verdict,

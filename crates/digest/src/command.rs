@@ -34,6 +34,8 @@ pub(crate) struct Command {
     /// Checks that print nothing when they pass.
     pub silent_on_success: bool,
     pub several_checks: bool,
+    /// Every check is `cargo build` or the like, which is done when it says "Finished".
+    pub compile_only: bool,
     /// Long output from it is progress and results, never content somebody asked to read.
     pub noisy: bool,
 }
@@ -129,7 +131,9 @@ impl Command {
 
         let mut canonical = String::new();
         let mut exact_exit = first.is_some() && first == last;
-        let mut success_is_exact = first.is_some() && !goes_on_after_input(cmd);
+        // In `a || check`, the line also succeeds when the check never ran.
+        let may_skip = first.is_some_and(|at| at > 0 && parts[at - 1].then == Operator::Or);
+        let mut success_is_exact = first.is_some() && !may_skip && !goes_on_after_input(cmd);
         let mut filtered = false;
         let mut depth = 0;
         // For each subshell, whether its start is in `canonical`.
@@ -193,6 +197,11 @@ impl Command {
             filtered,
             silent_on_success,
             several_checks: checks > 1,
+            compile_only: parts.iter().filter(|s| check_words(&s.words)).all(|s| {
+                let words = tool_words(&s.words);
+                let (verb, _) = action(&words[1..], &["--manifest-path", "-C"]);
+                words[0] == "cargo" && matches!(verb, "build" | "b" | "check" | "c" | "clippy")
+            }),
             noisy: noisy && only_noise,
         }
     }

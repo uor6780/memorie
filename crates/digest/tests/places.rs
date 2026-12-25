@@ -122,6 +122,8 @@ fn a_whole_suite_that_passes_closes_what_it_covers() {
         ("cargo test -p a", "cd HERE && cargo test --workspace > $O"),
         ("cd HERE && cargo test -p a", "cargo test --workspace >log 2>&1 && cargo clippy"),
         ("cd . && cargo test --workspace > $O", "cd HERE && cargo test --workspace"),
+        ("cargo test -p a", "cd HERE; cargo test --workspace"),
+        ("cargo test -p a", "S=/x\ncd HERE || exit 1\ncargo test --workspace"),
         ("(cd crates/a && cargo test cart)", "cd crates/a && cargo test"),
         ("pytest tests/test_cart.py::test_empty -x", "pytest"),
         ("python -m pytest -k empty", "pytest -q"),
@@ -154,6 +156,7 @@ fn an_unclear_or_partial_pass_closes_nothing() {
         // The status belongs to something else.
         ("cargo test -p a", "cargo test --workspace; true"),
         ("cargo test -p a", "cargo test --workspace || true"),
+        ("cargo test -p a", "test -f done || cargo test --workspace"),
         ("cargo test -p a", "(cargo test --workspace); true"),
         ("cargo test -p a", "(cargo test --workspace) || true"),
         ("cargo test -p a", "cargo test --workspace | tail -3"),
@@ -166,6 +169,10 @@ fn an_unclear_or_partial_pass_closes_nothing() {
     ] {
         assert!(!closes(failed, pass, "", Some(true)), "{failed} <- {pass}");
     }
+    // Tests that were only compiled so far, in a project or a package whose name says "check" or "build".
+    let compiled = "    Finished `test` profile target(s) in 0.1s\n     Running tests/cart.rs\n";
+    assert!(!closes("cargo test -p checker", "cargo test -p checker", compiled, None));
+    assert!(!closes("cargo test -p a", "cd ../app && cargo test -p a --profile build", compiled, None));
     let passed = "test result: ok. 9 passed; 0 failed; 0 ignored\n";
     assert!(closes("cargo test -p a", "cargo test --workspace | tail -3", passed, Some(true)), "the output proves it");
     assert!(!closes("cargo test -p a", "cargo test --workspace | grep result", passed, Some(true)));

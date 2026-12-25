@@ -116,3 +116,15 @@ fn a_folder_that_is_no_known_project_leaves_no_error() {
     world.passes("cd ~/other && cargo test && cd ~/chat/tests && cargo test");
     assert_eq!(world.open("chat"), 0);
 }
+
+#[test]
+fn a_pass_after_other_lines_counts() {
+    let world = World::new();
+    world.fails("cd ~/other && cargo test --test cart");
+    world.passes("cd ~/other; cargo test; true");
+    world.passes("cd ~/other\ntest -f done || cargo test");
+    world.passes("cd ~/other; cargo test | cat");
+    assert_eq!(world.open("other"), 1);
+    world.passes("cd ~/other\nexport CI=1; cargo test");
+    assert_eq!(world.open("other"), 0);
+}
