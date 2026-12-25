@@ -1,16 +1,53 @@
 # Does Memorie save tokens, with work as good?
 
-**Yes when subagents do most of the work, with one mistake in the largest test.** That task cost 48% less with Memorie, but
-a subagent also wrote in a file it had been told not to touch. Everyday savings are smaller: replaying a real 30-day history
-gives an **estimated 21% to 25% off all use** (26% to 32% if cached tokens count in full). Its last seven days alone give 6% to 10%
-(10% to 15% in full). Part of that comes from a setting that no live run has tested yet.
+**For the current version, nobody knows yet.** The savings below were measured up to 0.1.2, when Memorie gave subagents
+fewer tools and listed skills by name alone. Both limited Claude, so both are gone, and most of the saving came from the first.
+
+## What changed, and what was measured again
+
+`general-purpose` now has every tool, skill, connector and MCP server that Claude Code gives to subagents, and can start others.
+That makes it start as large as the built-in one. Tokens of the first call, one session per column with one subagent of each type:
+
+| Subagent | Small setup (Haiku) | Large real setup (Haiku) | Large real setup (Sonnet) |
+| --- | --- | --- | --- |
+| Built-in, with every tool | 11,558 | 27,002 | 27,004 |
+| Memorie's up to 0.1.2 | 5,778 | 9,660 | 9,640 |
+| Memorie's now | 11,466 | 26,781 | 26,783 |
+
+- **Small setup:** 22 skills and one made-up MCP server with 41 tools. The built-in one is `general-purpose`.
+- **Large setup:** one person's own settings, about 180 skills and seven connected servers, with hooks off and skills listed
+  with descriptions. The built-in one is `claude`, which also has every tool; in the small setup it started at 11,687.
+- **What the abilities weigh,** in the small setup, added to the short one: the skill list 3,531 tokens, starting agents 1,774,
+  and about 600 for the names of the server's 41 tools and its place in the list. Those tools load on demand.
+
+| Check, with the new subagent | Result |
+| --- | --- |
+| Opens a skill with the Skill tool, when the task does not name it | 3 of 3 |
+| Finds and calls a tool of a made-up MCP server, when the task does not name it | 3 of 3 |
+| Starts another agent and uses its answer | 1 of 1 |
+
+**The skill list.** In the large setup, with only the made-up server connected, the main session was asked something that one skill answers, without naming it. With names alone, Haiku
+used the Skill tool in 0 of 4 runs and searched the disk instead; with descriptions, in 4 of 4. Sonnet used it in its one run
+of each. Descriptions made its start larger: 34,460 tokens against 26,640 with Haiku, 33,837 against 26,017 with Sonnet.
+
+Run with Claude Code 2.1.353, `claude -p`, `claude-haiku-5-5` and `claude-sonnet-5-5`. The sizes are the usage that Claude Code reports.
+
+**Not measured again:** every figure from here to the end of [daily use](#what-to-expect-in-daily-use), in price, time and success.
+The part of them that could still hold is the earlier compaction, an estimate that no live run has tested on subagents.
+
+## Results up to 0.1.2
+
+**It saved when subagents did most of the work, with one mistake in the largest test.** That task cost 48% less with Memorie, but
+a subagent also wrote in a file it had been told not to touch. Everyday savings were smaller: replaying a real 30-day history
+gave an **estimated 21% to 25% off all use** (26% to 32% if cached tokens count in full). Its last seven days alone gave 6% to 10%
+(10% to 15% in full). Part of that came from a setting that no live run has tested yet.
 
 Two costs are shown because how a subscription counts cached tokens is not published. **Price** counts cache reads at a
 tenth; **full** counts them whole. In both, cache writes count x1.25, output x5 and other input x1.
 
-## Results
+### Every round
 
-Default install against the same Claude Code setup without Memorie.
+Default install of that time against the same Claude Code setup without Memorie.
 
 | Round | Task | Runs, without / with | Passed, without / with | Price | Full | Time |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -52,7 +89,7 @@ In the long session, plain runs of nearly the same task differed by 21%. Against
 
 ## What to expect in daily use
 
-**Estimate, not a measurement.** It replays 1,644 real sessions with 48,000 calls, at their real lengths, pauses and sizes, and changes
+**Estimate for the subagents of 0.1.2, not a measurement.** The first two parts no longer apply. It replays 1,644 real sessions with 48,000 calls, at their real lengths, pauses and sizes, and changes
 only this. Savings are parts of all use; where two replays differed, the smaller one is used:
 
 | Part | Price | Full |
@@ -81,6 +118,8 @@ replay uses the real mix, where half make 13 or fewer, so it is the figure to tr
 
 | Idea | Why |
 | --- | --- |
+| Subagents with fewer tools, and workflow agents changed to that type | The largest saving, but they lacked skills, connectors and other agents. A task that needed one had to be started again |
+| Skills listed by name alone | Claude chooses a skill by its description. About 7,800 tokens per call with 180 skills, but skills went unused |
 | Hiding unused connectors from the main session (`--lean-main`) | 12% cheaper in the long session but its run failed; 57% dearer in the small job. An option, not the default |
 | Asking the agent to save a note before compaction | No cheaper in trials, and the agent rewrote it needlessly; the note is now optional |
 | A window of 500,000 tokens for large main sessions | Claude Code already compacts near 367,000 by itself, so it would cost 2% more (4% in full) |
@@ -101,6 +140,7 @@ replay uses the real mix, where half make 13 or fewer, so it is the figure to tr
 
 ## Limits
 
+- The rounds are of versions up to 0.1.2. No task has been run to compare costs with the current one.
 - One or two runs per case, one model, one project. Differences under about 20% can be chance.
 - Round four favours Memorie: no step needs a missing tool, and its six pieces are alike.
 - Tasks changed between rounds. The step that breaks functions by hand was removed after round two, on both sides.

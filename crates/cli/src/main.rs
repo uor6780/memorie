@@ -19,14 +19,15 @@ Memorie: one shared memory per project for every coding agent.
 Usage: memorie <command>
 
   install [agent]              Install Memorie in an agent, or in all it finds, for every project
-                               Claude Code also gets lighter subagents, a shorter skill list and earlier
-                               compaction. Every tool and skill stays available
+                               Claude Code also gets earlier compaction of chats and subagents. Every tool,
+                               skill and connector stays available to both
       --no-savings             Only the memory, without those savings, also in later updates
       --savings                All of them again, also the ones you deleted
       --window <n>             Claude Code only: compact chats before n tokens (default: by how
                                big yours are when they start)
       --lean-main              Claude Code only: the main session leaves the connectors it never used in
-                               your chats to a subagent; each install looks again
+                               your chats to a subagent, so using one takes a
+                               subagent; each install looks again
   uninstall <agent>            Remove what install added
   join [--agent <name>]        Set up this project for the agent that runs it
   open [dir]                   Index a project and add it to your list
@@ -98,7 +99,7 @@ fn hook(name: Option<String>) {
         let mut input = Vec::new();
         io::stdin().read_to_end(&mut input)?;
         let input = String::from_utf8_lossy(&input);
-        if name == "launch" { agent::launch(&input) } else { agent::handle(name.parse()?, &input) }
+        if name == "launch" { Ok(agent::launch().to_owned()) } else { agent::handle(name.parse()?, &input) }
     });
     let answer = answer.unwrap_or_else(|_| Err(anyhow::anyhow!("it stopped in the middle"))).unwrap_or_else(|error| {
         agent::faults::notice("hook", &format!("{error:#}"));

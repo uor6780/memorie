@@ -8,7 +8,7 @@ Install the app, without changing any agent's settings:
 
     curl -fsSL https://getmemorie.pages.dev/install.sh | sh
 
-Connect Claude Code. This changes its user settings, adds hooks and skills, and replaces the `general-purpose` subagent:
+Connect Claude Code. This changes its user settings, adds hooks and skills, and replaces the `general-purpose` subagent with one that has the same tools, skills and connectors:
 
     /Applications/Memorie.app/Contents/MacOS/memorie install claude
 
@@ -31,5 +31,5 @@ Uninstall. The stored memory stays until its folder is deleted:
 
 ## Optional
 
-- [Results](docs/evaluation.md): token measurements, good and bad
+- [Results](docs/evaluation.md): token measurements, good and bad, most of them of versions up to 0.1.2, whose subagents had fewer tools
 - [Third-party software](docs/THIRD_PARTY.md): dependencies and licences

@@ -15,10 +15,10 @@ use serde_json::Value;
 /// Characters counted for one image, about 1,500 tokens.
 const IMAGE_CHARS: usize = 6_000;
 
-/// The first sentence of the light agent Memorie installs, as Claude Code notes
-/// it in the transcript. The name says nothing: it takes that of a built-in.
+/// The first sentence of the agent Memorie installs, as Claude Code notes it in the
+/// transcript. Until 0.1.2 that agent was light: it had few tools. The name says nothing: it takes that of a built-in.
 pub const LIGHT_MARK: &str = "You work on one delegated task for the agent that called you.";
-/// How a light agent asks to be started again with every tool.
+/// How a light agent asked to be started again with every tool.
 pub const HANDED_BACK: &str = "NEEDS_FULL_AGENT:";
 /// Beginnings of the texts Memorie's hooks add to a chat.
 const OWN_TEXTS: [&str; 3] = ["<memorie>", "Memorie: ", "Each turn resends the whole conversation"];

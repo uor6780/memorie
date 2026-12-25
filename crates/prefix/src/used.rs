@@ -1,4 +1,4 @@
-//! Which MCP servers the person's main sessions load and never use, and which their subagents do use.
+//! Which MCP servers the person's main sessions load and never use.
 //! Every call pays for what it carries.
 use crate::scan::{children, nested, server_key, tool_server};
 use serde_json::Value;
@@ -7,7 +7,6 @@ use std::{
     fs::File,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, SystemTime},
 };
 
@@ -21,24 +20,7 @@ const LEAST: usize = 1_000;
 /// All of them together, for the same reason.
 const LEAST_TOTAL: usize = 4_000;
 /// Agents that have what the main session does not: what they use, the main session needed.
-const WHOLE: [&str; 2] = ["memorie-full", "claude"];
-
-/// Characters per token, roughly.
-const PER_TOKEN: usize = 4;
-/// Most that the servers of the short subagent add to its start, in characters: about 1,500 tokens.
-const MOST_ADDED: usize = 1_500 * PER_TOKEN;
-/// What a tool that is missing costs, in tokens: a second agent, which starts with everything.
-const HAND_OFF: usize = 68_000;
-/// What a token at the start costs until the agent ends: written once and read again by each of about 27 calls.
-const CARRIED: usize = 4;
-/// The types that the short subagent stands in for. A transcript without its type is from an old version.
-const SHORT_FOR: [&str; 5] = ["general-purpose", "workflow-subagent", "claude", "memorie-full", ""];
-/// The list of skills weighs about 3,500 tokens, so it is carried when more than one run in this many opens one.
-const SKILL_RUNS: usize = 100;
-/// The tool that opens a skill.
-const SKILL: &str = "Skill";
-/// The short subagent always has these.
-const ALWAYS: [&str; 2] = ["memorie", "ccd_turn"];
+const WHOLE: [&str; 3] = ["memorie-full", "claude", "general-purpose"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Server {
@@ -113,78 +95,6 @@ pub fn unused_servers(folder: &Path) -> Vec<Server> {
     found
 }
 
-/// What the short subagent should have besides its usual tools. With no history, nothing.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Carried {
-    /// The most used first.
-    pub servers: Vec<Server>,
-    pub skills: bool,
-}
-
-/// What subagents of this person use so often that carrying it always costs less than starting a second agent
-/// now and then.
-pub fn agent_use(folder: &Path) -> Carried {
-    let chats = chats(folder);
-    let agents: Vec<_> = chats.iter().flat_map(|(_, _, agents)| agents).collect();
-    let (mut total, mut uses) = (0, BTreeMap::<String, usize>::new());
-    for used in in_parallel(&agents, |agent| {
-        SHORT_FOR.contains(&kind(agent).as_str()).then(|| {
-            let mut seen = Seen::default();
-            seen.read(agent, None);
-            seen.used
-        })
-    }) {
-        let Some(used) = used else { continue };
-        total += 1;
-        for key in used {
-            *uses.entry(key).or_default() += 1;
-        }
-    }
-    let skills = uses.remove(SKILL).unwrap_or_default() * SKILL_RUNS > total;
-    uses.retain(|key, _| !ALWAYS.contains(&key.as_str()) && server_key(key) == *key);
-    if uses.is_empty() {
-        return Carried { servers: Vec::new(), skills };
-    }
-    // Only a main chat's record tells how much each server weighs: names on demand, or whole definitions.
-    let mut seen = Seen::default();
-    for (chat, time, _) in &chats {
-        seen.main(chat, *time);
-    }
-    let mut found: Vec<_> = uses
-        .into_iter()
-        .filter_map(|(key, times)| {
-            let offer = seen.offers.get(&key).filter(|offer| offer.size > 0)?;
-            let pays = times * HAND_OFF * PER_TOKEN >= offer.size * CARRIED * total;
-            pays.then(|| (times, Server { about: about(&key, offer), size: offer.size, key }))
-        })
-        .collect();
-    found.sort_by(|(a, one), (b, other)| b.cmp(a).then_with(|| one.size.cmp(&other.size)).then_with(|| one.key.cmp(&other.key)));
-    let mut left = MOST_ADDED;
-    found.retain(|(_, server)| {
-        let fits = server.size <= left;
-        left -= if fits { server.size } else { 0 };
-        fits
-    });
-    Carried { servers: found.into_iter().map(|(_, server)| server).collect(), skills }
-}
-
-/// There may be thousands of them, some very long.
-fn in_parallel<T: Send>(files: &[&PathBuf], work: impl Fn(&Path) -> T + Sync) -> Vec<T> {
-    let next = AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism().map_or(2, usize::from).min(6);
-    std::thread::scope(|scope| {
-        let run = || {
-            let mut done = Vec::new();
-            while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
-                done.push(work(file));
-            }
-            done
-        };
-        let running: Vec<_> = (0..threads).map(|_| scope.spawn(run)).collect();
-        running.into_iter().flat_map(|thread| thread.join().unwrap_or_default()).collect()
-    })
-}
-
 /// The type of a subagent, or nothing when its record does not say.
 fn kind(transcript: &Path) -> String {
     crate::setup::json(&transcript.with_extension("meta.json"))["agentType"].as_str().unwrap_or_default().to_owned()
@@ -230,7 +140,7 @@ impl Seen {
                 continue;
             }
             let is_offer = text.contains("\"type\":\"deferred_tools_delta\"") || text.contains("\"type\":\"mcp_instructions_delta\"");
-            if !(is_shape || is_offer || text.contains("\"name\":\"mcp__") || text.contains("\"name\":\"Skill\"")) {
+            if !(is_shape || is_offer || text.contains("\"name\":\"mcp__")) {
                 continue;
             }
             let Ok(entry) = serde_json::from_str::<Value>(&text) else { continue };
@@ -238,7 +148,7 @@ impl Seen {
                 Some("assistant") => {
                     let blocks = entry["message"]["content"].as_array().into_iter().flatten();
                     let names = blocks.filter(|block| block["type"] == "tool_use").filter_map(|block| block["name"].as_str());
-                    self.used.extend(names.filter_map(|name| if name == SKILL { Some(name) } else { tool_server(name) }).map(str::to_owned));
+                    self.used.extend(names.filter_map(tool_server).map(str::to_owned));
                 }
                 Some("api-request-shape") => {
                     has_shape = true;
@@ -354,45 +264,8 @@ mod tests {
         // Used through the agent that has everything: it comes back.
         write(home, "projects/-work/2/subagents/agent-a.meta.json", &[json!({"agentType": "memorie-full"})]);
         assert_eq!(keys(home), ["claude_ai_Big_Files"]);
-    }
-
-    #[test]
-    fn subagents_get_what_they_use_often() {
-        let home = tempfile::tempdir().unwrap();
-        let home = home.path();
-        let few = |servers: &[(&str, usize)]| {
-            let names: Vec<_> = servers.iter().map(|(server, _)| format!("mcp__{server}__list")).collect();
-            let lines: Vec<_> = servers.iter().map(|(_, size)| "x".repeat(*size)).collect();
-            json!({"type": "attachment", "attachment": {"type": "deferred_tools_delta", "addedNames": names, "addedLines": lines}})
-        };
-        let agent = |id: usize, kind: &str, tools: &[&str]| {
-            let calls: Vec<_> = tools.iter().map(|tool| call(tool)).collect();
-            write(home, &format!("projects/-work/1/subagents/workflows/w/agent-{id}.jsonl"), &calls);
-            write(home, &format!("projects/-work/1/subagents/workflows/w/agent-{id}.meta.json"), &[json!({"agentType": kind})]);
-        };
-        let keys = || agent_use(home).servers.into_iter().map(|server| server.key).collect::<Vec<_>>();
-        assert!(keys().is_empty(), "no history");
-        write(home, "projects/-work/1.jsonl", &[few(&[("often", 2_000), ("once", 1_000), ("heavy", 9_000), ("second", 2_600), ("third", 2_100), ("other", 40)])]);
-        for id in 0..100 {
-            agent(id, "general-purpose", &["mcp__memorie__memory_map"]);
-        }
-        assert!(keys().is_empty(), "it always has that one");
-        for id in 0..20 {
-            agent(id, "general-purpose", &["mcp__often__list", "mcp__heavy__list"]);
-        }
-        agent(20, "workflow-subagent", &["mcp__second__list", "mcp__third__list", "mcp__once__list"]);
-        agent(21, "claude", &["mcp__second__list", "mcp__third__list", "mcp__unknown__list"]);
-        agent(22, "workflow-subagent", &["mcp__second__list", "mcp__second__list", "mcp__third__list"]);
-        agent(23, "general-purpose", &["mcp__second__list", "mcp__third__list"]);
-        agent(24, "general-purpose", &["mcp__second__list"]);
-        agent(25, "Explore", &["mcp__other__list"]);
-        // `heavy` alone passes the limit, `third` does not fit after the more used, `once` does not pay.
-        assert_eq!(keys(), ["often", "second"]);
-
-        agent(100, "general-purpose", &["Skill"]);
-        assert!(!agent_use(home).skills, "one run in 100 is not enough");
-        agent(101, "general-purpose", &["Skill"]);
-        assert!(agent_use(home).skills);
+        write(home, "projects/-work/2/subagents/agent-a.meta.json", &[json!({"agentType": "general-purpose"})]);
+        assert_eq!(keys(home), ["claude_ai_Big_Files"]);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use crate::{
     Agent,
     clients::{Shape, known_names, program, shape},
     connect::{self as hooks, add_codex_server, is_program, read, read_json, remove, write},
-    helpers, jsonc, launch,
+    jsonc,
     savings::{self, Savings},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -239,12 +239,11 @@ pub fn install_with(id: &str, launcher: &Path, savings: &Savings) -> Result<Inst
         done.skills = true;
     }
     if let Some((path, text)) = hook {
-        let had_launch = id == "claude" && launch::has_hook(&read_json(&path)?);
         write(&path, &text)?;
         done.hooks = true;
         if id == "claude" {
             // Nothing else depends on them.
-            match set_savings(&path, exe, had_launch, savings) {
+            match set_savings(&path, savings) {
                 Ok(notes) => done.notes.extend(notes),
                 Err(error) => done.notes.push(format!("The savings were not changed: {error:#}")),
             }
@@ -259,47 +258,17 @@ pub fn install_with(id: &str, launcher: &Path, savings: &Savings) -> Result<Inst
     Ok(done)
 }
 
-fn set_savings(settings: &Path, exe: &str, had_launch: bool, wanted: &Savings) -> Result<Vec<String>> {
+fn set_savings(settings: &Path, wanted: &Savings) -> Result<Vec<String>> {
     if savings::is_off(settings, wanted)? {
         savings::turn_off(&home()?, settings, helpers_folder().ok().as_deref())?;
         return Ok(vec!["Only the memory, as you chose. 'memorie install claude --savings' adds what spends less.".into()]);
     }
-    let mut notes = savings::add(settings, &helpers_folder()?, exe, had_launch, wanted)?;
+    let mut notes = savings::add(settings, &helpers_folder()?, wanted)?;
     let active = savings()?;
     if !active.is_empty() {
         notes.insert(0, format!("To spend less: {}. '--no-savings' leaves them out.", active.join("; ")));
     }
     Ok(notes)
-}
-
-/// Whether a subagent of the usual type starts as Memorie's short one in this project.
-pub(crate) fn has_short(project: Option<&Path>) -> Result<bool> {
-    helpers::has_short(&helpers_folder()?, project)
-}
-
-/// The tools of the short type.
-pub(crate) fn short_tools() -> Result<String> {
-    helpers::short_tools(&helpers_folder()?)
-}
-
-/// Whether a permission rule of the person, the project or the organization names a type of agent. A file
-/// that cannot be read may have one.
-pub(crate) fn agent_rules(project: Option<&Path>) -> bool {
-    let mut files: Vec<PathBuf> = project
-        .into_iter()
-        .flat_map(Path::ancestors)
-        .chain(home().ok().as_deref())
-        .flat_map(|dir| [dir.join(".claude/settings.json"), dir.join(".claude/settings.local.json")])
-        .collect();
-    files.extend(claude_folder().ok().map(|dir| dir.join("settings.json")));
-    files.extend(
-        ["/Library/Application Support/ClaudeCode", "/etc/claude-code", r"C:\Program Files\ClaudeCode"]
-            .map(|dir| Path::new(dir).join("managed-settings.json")),
-    );
-    files.iter().any(|file| match read(file) {
-        Ok(text) => text.is_some_and(|text| text.contains("\"Agent(") || text.contains("\"Task(")),
-        Err(_) => true,
-    })
 }
 
 /// The savings that work now in the account's Claude Code.

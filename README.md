@@ -61,9 +61,12 @@ independent has audited it yet. You can check it: [what it writes, and the code 
 
 ## Fewer tokens
 
-Subagents start much smaller with Memorie. In our largest test, six long subagents, the task cost **48% less**. All 54
-tickets were solved, but one subagent also wrote in a file it was told not to touch. Everyday savings are smaller: we
-estimate 21% to 25% over a real month, and only 6% to 10% over its last week. [Every result, good and bad](docs/evaluation.md).
+Claude and its subagents keep every tool, skill and connector. Memorie saves by compacting long chats and subagents
+earlier and by shortening long output. **How much this version saves has not been measured.**
+
+Up to 0.1.2, subagents started much smaller because they had fewer tools, and a large test cost 48% less. They could not
+use every skill or connector, so that was taken out, and most of that saving with it.
+[Every result, good and bad](docs/evaluation.md).
 
 ## Good to know
 

@@ -18,7 +18,7 @@ Each turn resends the whole conversation, so make it count, but never at the cos
 - Change: read the exact text first, then send all the edits and the check in one turn. A script must stop if an old text is not found (not sed). Filter a long log the first time: little when the check passes, every failure in full when not: `python3 edit.py && o=$(CHECK 2>&1) && tail -5 <<<\"$o\" || grep -A30 -E 'FAIL|rror|panic' <<<\"$o\" || cat <<<\"$o\"`. Include tests (each rule added or fixed, its edge cases, what must stay as it was) and what the project keeps with a change: change log, README, other docs.
 - Keep each wait under 4 minutes and check again; start longer commands in the background.
 Steps that must go one at a time can share a turn when you know each one: edit, check, edit back, the next. Read every answer: a later call runs even if an earlier one failed. If a write seems to have done nothing, find where it went and undo it before another. Wait for an answer first when it decides the next step, or they want to see it.
-Before you report, compare every point of the task with what you did. Take more turns if something is missing, unclear or fails. Write nothing between turns.";
+Before you report, compare every point of the task with what you did. Take more turns if something is missing, unclear or fails. Between turns, write only what someone needs to read.";
 
 /// The working agents: Memorie's own two, the built-in one that has every tool, and what a workflow starts
 /// when its script was left as it is. The others keep their own way of working.

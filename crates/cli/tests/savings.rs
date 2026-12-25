@@ -4,10 +4,9 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Command,
 };
 
 struct Home(tempfile::TempDir);
@@ -102,17 +101,16 @@ fn it_is_the_default_and_comes_back_byte_for_byte() {
             home.write(".claude/settings.json", text);
         }
         let said = home.run("install claude");
-        assert!(said.contains("light subagents; light workflow agents; skills listed by name. '--no-savings'"), "{said}");
+        assert!(said.contains("To spend less: subagents compacted near 200,000 tokens. '--no-savings'"), "{said}");
         let once = home.text();
         let now = home.settings();
-        assert_eq!(now["skillListingBudgetFraction"], 0.0001);
+        // How skills are listed is not Memorie's to change.
+        let first: Value = serde_json::from_str(before.unwrap_or("{}")).unwrap();
+        assert!(now.get("skillListingBudgetFraction").is_none());
+        assert_eq!(now.get("skillOverrides"), first.get("skillOverrides"));
+        assert!(!now.to_string().contains("hook launch"));
         assert!(now.get("autoCompactWindow").is_none(), "no chats to measure");
         assert!(now.get("agent").is_none());
-        if now["skillOverrides"].is_object() {
-            assert_eq!(now["skillOverrides"]["schedule"], "name-only");
-        }
-        assert!(now["skillOverrides"].get("claude-api").is_none());
-        assert_ne!(now["skillOverrides"].get("debug"), Some(&Value::from("off")));
 
         home.run("install claude");
         assert_eq!(home.text(), once, "a second time changes nothing");
@@ -178,20 +176,16 @@ fn what_the_person_deleted_does_not_come_back() {
     home.run("install claude --lean-main --window 150000");
     let whole = home.settings();
     let mut left = whole.clone();
-    for key in ["autoCompactWindow", "skillListingBudgetFraction", "agent"] {
+    for key in ["autoCompactWindow", "agent"] {
         assert!(left.as_object_mut().unwrap().shift_remove(key).is_some(), "{key}");
     }
-    left["skillOverrides"].as_object_mut().unwrap().remove("loop");
-    left["hooks"].as_object_mut().unwrap().shift_remove("PreToolUse");
     home.write(".claude/settings.json", &format!("{left:#}\n"));
     fs::remove_file(home.agent("general-purpose.md")).unwrap();
     for _ in 0..3 {
         let said = home.run("install claude");
         assert!(said.contains("What you deleted of these stays out"), "{said}");
         let now = home.settings();
-        assert!(["autoCompactWindow", "skillListingBudgetFraction", "agent"].iter().all(|key| now.get(key).is_none()), "{now}");
-        assert!(now["skillOverrides"].get("loop").is_none() && now["skillOverrides"]["run"] == "name-only");
-        assert!(!now.to_string().contains("hook launch"));
+        assert!(["autoCompactWindow", "agent"].iter().all(|key| now.get(key).is_none()), "{now}");
         assert!(!home.agent("general-purpose.md").exists() && !home.agent("memorie-lean.md").exists());
     }
     home.run("install claude --savings --lean-main --window 150000");
@@ -208,8 +202,6 @@ fn what_the_person_chose_stays() {
         ("{\n  \"autoCompactWindow\": 500000\n}\n", "(autoCompactWindow)"),
         ("{\n  \"env\": {\"CLAUDE_CODE_AUTO_COMPACT_WINDOW\": \"300k\"}\n}\n", "(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)"),
         ("{\n  \"modelSettings\": {\"m\": {\"autoCompactWindow\": \"auto\"}}\n}\n", "(modelSettings.m.autoCompactWindow)"),
-        ("{\n  \"skillListingBudgetFraction\": 0.02\n}\n", "(skillListingBudgetFraction)"),
-        ("{\n  \"env\": {\"SLASH_COMMAND_TOOL_CHAR_BUDGET\": \"9\"}\n}\n", "(env.SLASH_COMMAND_TOOL_CHAR_BUDGET)"),
         ("{\n  \"agent\": \"mine\"\n}\n", "(agent)"),
     ] {
         home.write(".claude/settings.json", theirs);
@@ -226,11 +218,11 @@ fn what_the_person_chose_stays() {
     // Changed after the install, so it is theirs.
     home.write(".claude/settings.json", "{\n  \"a\": 1\n}\n");
     home.run("install claude --window 200000");
-    let changed = home.text().unwrap().replace("200000", "250000").replace("\"loop\":\"name-only\"", "\"loop\":\"off\"");
+    let changed = home.text().unwrap().replace("200000", "250000");
     home.write(".claude/settings.json", &changed);
     home.run("install claude");
     home.run("uninstall claude");
-    assert_eq!(home.settings(), json!({"skillOverrides": {"loop": "off"}, "autoCompactWindow": 250_000, "a": 1}));
+    assert_eq!(home.settings(), json!({"autoCompactWindow": 250_000, "a": 1}));
 }
 
 #[test]
@@ -241,7 +233,7 @@ fn agents_with_the_same_name_are_respected() {
     // The person's own arrives later, in any file: ours leaves, so that only one has the name.
     home.write(".claude/agents/team/any-file.md", "---\nname: general-purpose\ndescription: mine\n---\nMine.\n");
     let said = home.run("install claude");
-    assert!(said.contains("your own agent 'general-purpose'") && !said.contains("light subagents;"), "{said}");
+    assert!(said.contains("your own agent 'general-purpose'") && !said.contains("subagents compacted"), "{said}");
     assert!(!home.agent("general-purpose.md").exists());
     home.run("uninstall claude");
     assert!(home.agent("team/any-file.md").exists());
@@ -326,7 +318,7 @@ fn each_folder_of_claude_code_is_known_apart() {
     home.run("install claude");
     other("uninstall claude");
     assert_eq!(fs::read_to_string(home.path("other/settings.json")).unwrap(), "{\"a\":1}\n");
-    assert!(home.run("install claude").contains("skills listed by name") && home.agent("general-purpose.md").exists());
+    assert!(home.run("install claude").contains("subagents compacted") && home.agent("general-purpose.md").exists());
     home.run("uninstall claude");
     assert!(home.text().is_none());
 }
@@ -344,7 +336,7 @@ fn the_main_session_leaves_out_only_what_it_never_used() {
     assert!(full.contains("Google Drive, files") && !full.contains("mail"), "{full}");
     home.run("open .");
     let status = home.run("status");
-    assert!(status.contains("savings: light subagents") && status.contains("main session without 2 connectors"), "{status}");
+    assert!(status.contains("savings: subagents compacted") && status.contains("main session without 2 connectors"), "{status}");
 
     // Needed once through the other agent: the next install gives it back to the main session.
     let call = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "mcp__files__list", "input": {}}]}});
@@ -365,85 +357,97 @@ fn wrong_options_change_nothing() {
     }
 }
 
-#[test]
-fn launches_start_light() {
-    let home = Home::new();
-    let ask = |tool: &str, input: Value| -> Value {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_memorie"))
-            .args(["hook", "launch"])
-            .env_clear()
-            .env("HOME", home.path(""))
-            .env("MEMORIE_HOME", home.path("data"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let text = json!({"tool_name": tool, "tool_input": input, "cwd": home.path("work"), "transcript_path": home.path("chat.jsonl")}).to_string();
-        child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
-        let answer: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
-        assert!(answer["hookSpecificOutput"].get("permissionDecision").is_none());
-        answer["hookSpecificOutput"]["updatedInput"].clone()
-    };
-    let named = json!({"prompt": "use mcp__files__list", "description": "d", "subagent_type": "general-purpose"});
-    let script = json!({"script": "export const meta = {name: 'm'}\nreturn await agent('a')", "args": [1]});
-    assert!(ask("Workflow", script.clone()).is_null(), "not installed");
+/// The skills that 0.1.2 left with their name alone.
+const NAMED: [&str; 19] = [
+    "batch", "claude-approvals", "claude-in-chrome", "code-review", "debug", "deep-research", "design-sync",
+    "doctor", "eval-builder", "fewer-permission-prompts", "loop", "plugin-authoring", "run",
+    "run-skill-generator", "schedule", "simplify", "update-config", "verify", "workflow-authoring",
+];
+
+/// Leaves the account as 0.1.2 did after its install: `settings` with its hook for launches, its short
+/// subagent and its notes, where `skills` are the overrides it wrote.
+fn as_0_1_2(home: &Home, mut settings: Value, skills: &[&str], made: bool, more: Value) {
     home.run("install claude");
-    // A chat that does not say it has a type with every tool keeps the type it asked for.
-    assert!(ask("Agent", named.clone()).is_null());
-    let types = |list: Value| json!({"type": "attachment", "attachment": {"type": "agent_listing_delta", "addedTypes": list}}).to_string();
-    for (list, kind) in [(json!(["Explore"]), Value::Null), (json!(["Explore", "memorie-full"]), "memorie-full".into()), (json!(["memorie-full", "claude"]), "claude".into())] {
-        home.write("chat.jsonl", &format!("{{}}\n{}\n", types(list)));
-        assert_eq!(ask("Agent", named.clone())["subagent_type"], kind);
+    let hooks = home.settings()["hooks"].clone();
+    settings["hooks"] = hooks;
+    let launch = json!({"matcher": "Agent|Task|Workflow", "hooks": [
+        {"type": "command", "command": format!("{} hook launch", home.path(".memorie/bin/memorie").display()), "timeout": 5}]});
+    settings["hooks"]["PreToolUse"].as_array_mut().unwrap().push(launch);
+    home.write(".claude/settings.json", &format!("{settings:#}\n"));
+    let agent = "---\nname: general-purpose\ndescription: short\ntools: Bash, Read\n---\nYour tool list is short on purpose.\n";
+    home.write(".claude/agents/general-purpose.md", agent);
+    home.write("data/agents.json", &json!({home.agent("general-purpose.md").to_str().unwrap(): agent}).to_string());
+    let mut notes = json!({"keys": {"skillListingBudgetFraction": 0.0001}, "skills": {"made": made, "names": skills},
+                           "chosen": false, "start": null, "hook": true, "unwanted": [], "main": false, "left out": 0, "since": 1_700_000_000});
+    notes.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    home.write("data/savings.json", &json!({home.path(".claude/settings.json").to_str().unwrap(): notes}).to_string());
+}
+
+#[test]
+fn an_update_gives_back_the_skills_and_the_tools() {
+    let all: Value = NAMED.iter().map(|name| ((*name).to_owned(), Value::from("name-only"))).collect::<serde_json::Map<_, _>>().into();
+    let but = |changes: Value| {
+        let mut all = all.clone();
+        all.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
+        all
+    };
+    let less = |name: &str| {
+        let mut all = all.clone();
+        all.as_object_mut().unwrap().shift_remove(name);
+        all
+    };
+    let rest: Vec<_> = NAMED.into_iter().filter(|name| *name != "run").collect();
+    for (settings, skills, made, more, left) in [
+        // Untouched since: all of it goes.
+        (json!({"skillListingBudgetFraction": 0.0001, "skillOverrides": all, "a": 1}), &NAMED[..], true, json!({}), json!({"a": 1})),
+        // What the person had before, or changed after, stays: `run` was already so, and `loop` is off now.
+        (json!({"skillListingBudgetFraction": 0.0001, "skillOverrides": but(json!({"mine": "off", "loop": "off"}))}), &rest[..], false, json!({}),
+         json!({"skillOverrides": {"loop": "off", "run": "name-only", "mine": "off"}})),
+        (json!({"skillListingBudgetFraction": 0.02, "skillOverrides": but(json!({"mine": "name-only"}))}), &NAMED[..], true, json!({}),
+         json!({"skillListingBudgetFraction": 0.02, "skillOverrides": {"mine": "name-only"}})),
+        // A limit in the environment does not keep Memorie's.
+        (json!({"skillListingBudgetFraction": 0.0001, "skillOverrides": all, "env": {"SLASH_COMMAND_TOOL_CHAR_BUDGET": "9"}}), &NAMED[..], true, json!({}),
+         json!({"env": {"SLASH_COMMAND_TOOL_CHAR_BUDGET": "9"}})),
+        // Deleted by the person: nothing is said of it any more.
+        (json!({"skillOverrides": less("loop")}), &NAMED[..], true, json!({"unwanted": ["hook launch", "skillOverrides.batch"]}), json!({})),
+    ] {
+        for word in ["install claude", "uninstall claude", "install claude --no-savings"] {
+            let home = Home::new();
+            as_0_1_2(&home, settings.clone(), skills, made, more.clone());
+            let said = home.run(word);
+            assert!(!said.contains("What you deleted"), "{said}");
+            let mut now = home.text().map_or(json!({}), |_| home.settings());
+            let hooks = now.as_object_mut().unwrap().shift_remove("hooks");
+            assert_eq!(now, left, "{word}");
+            assert!(!hooks.unwrap_or_default().to_string().contains("hook launch"), "{word}");
+            if word == "install claude" {
+                assert!(said.contains("Claude sees again what each skill is for"), "{said}");
+                let agent = fs::read_to_string(home.agent("general-purpose.md")).unwrap();
+                assert!(!agent.contains("\ntools:") && !agent.contains("isallowedTools") && !agent.contains("NEEDS_FULL_AGENT"), "{agent}");
+                let once = home.text();
+                assert!(!home.run(word).contains("Claude sees again"));
+                assert_eq!(home.text(), once);
+            } else {
+                assert!(!home.agent("general-purpose.md").exists());
+            }
+        }
     }
-    // A skill of this chat that the task names: the short type has none.
-    let listing = json!({"type": "attachment", "attachment": {"type": "skill_listing", "names": ["dataviz"], "content": "- dataviz"}});
-    home.write("chat.jsonl", &format!("{listing}\n{}\n", types(json!(["claude"]))));
-    assert_eq!(ask("Agent", json!({"prompt": "use the dataviz skill"}))["subagent_type"], "claude");
-    assert!(ask("Agent", json!({"prompt": "use the other skill"})).is_null());
-    let full = ask("Agent", named.clone());
-    assert_eq!((&full["subagent_type"], &full["description"]), (&"claude".into(), &"d".into()));
-    assert!(ask("Agent", json!({"prompt": "fix a test"})).is_null());
-    assert!(ask("Agent", json!({"prompt": "use mcp__files__list", "subagent_type": "Explore"})).is_null());
-    let light = ask("Workflow", script);
-    assert!(light["script"].as_str().unwrap().contains("return await __light('a')\n") && light["args"][0] == 1);
-    assert!(ask("Workflow", json!({"script": "export const meta = {}\nagent(1)", "resumeFromRunId": "r"})).is_null());
-    assert!(ask("Workflow", json!({"scriptPath": "/x.js"})).is_null());
+}
 
-    // A rule about a type of agent was decided for that type, so nothing changes to another one.
-    for (file, list) in [("work/.claude/settings.json", "ask"), ("work/.claude/settings.local.json", "deny"), (".claude/settings.local.json", "deny")] {
-        home.write(file, &json!({"permissions": {list: ["Agent(general-purpose)"]}}).to_string());
-        assert!(ask("Agent", named.clone()).is_null(), "{file}");
-        assert!(ask("Workflow", json!({"script": "export const meta = {}\nagent('a')"})).is_null(), "{file}");
-        fs::remove_file(home.path(file)).unwrap();
-    }
-    assert!(!ask("Agent", named.clone()).is_null());
-
-    // Their own agent with the name of the full type is not the full type.
-    home.write(".claude/agents/reads.md", "---\nname: claude\ntools: Read\n---\n");
-    assert!(ask("Agent", named.clone()).is_null());
-    fs::remove_file(home.agent("reads.md")).unwrap();
-
-    // One hook of the person's in the same group as Memorie's survives it.
+#[test]
+fn a_hook_of_the_person_next_to_the_old_one_stays() {
+    let home = Home::new();
+    as_0_1_2(&home, json!({}), &[], false, json!({}));
     let mut mixed = home.settings();
     let last = mixed["hooks"]["PreToolUse"].as_array_mut().unwrap().last_mut().unwrap();
     last["hooks"].as_array_mut().unwrap().push(json!({"type": "command", "command": "theirs"}));
-    let clean = home.text().unwrap();
     home.write(".claude/settings.json", &mixed.to_string());
+    home.run("install claude");
+    let text = home.text().unwrap();
+    assert!(text.contains("theirs") && !text.contains("hook launch"), "{text}");
     home.run("uninstall claude");
     let left = home.text().unwrap();
     assert!(left.contains("theirs") && !left.contains("memorie"), "{left}");
-    home.write(".claude/settings.json", &clean);
-    home.run("install claude");
-
-    // A project may have its own agent of that name.
-    home.write("work/.claude/agents/one.md", "---\nname: general-purpose\ndescription: theirs\n---\n");
-    assert!(ask("Agent", named.clone()).is_null());
-    fs::remove_dir_all(home.path("work")).unwrap();
-
-    // With the person's own agent, nobody touches what it is asked to do.
-    home.write(".claude/agents/mine.md", "---\nname: general-purpose\ndescription: mine\n---\n");
-    home.run("install claude");
-    assert!(ask("Agent", named).is_null());
 }
 
 #[test]

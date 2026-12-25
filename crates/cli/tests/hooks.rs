@@ -262,48 +262,21 @@ fn a_damaged_memory_is_harmless() {
     }
 }
 
-/// The hook that chooses the type of a new agent, in a home with Memorie installed and in one without.
+/// Settings from 0.1.2 still call this hook until the next install: whatever starts, starts as it was asked for.
 #[test]
-fn launches_are_answered_with_and_without_a_project() {
+fn the_old_hook_for_launches_changes_nothing() {
     let world = World::new();
-    let calls = [
-        ("Workflow", json!({"script": "export const meta = {}\nreturn await agent('look')"}), true),
-        ("Workflow", json!({"script": "export const meta = {}\nreturn await agent('look')", "resumeFromRunId": "r1"}), false),
-        ("Workflow", json!({"script": "const a = `never closed"}), false),
-        ("Workflow", json!({"name": "saved"}), false),
-        ("Agent", json!({"prompt": "Use mcp__other__thing", "subagent_type": "general-purpose"}), true),
-        ("Agent", json!({"prompt": "Fix the cart", "subagent_type": "general-purpose"}), false),
-        ("Agent", json!({"prompt": "Use mcp__other__thing", "subagent_type": "Explore"}), false),
-        ("Edit", json!({"file_path": "a"}), false),
-    ];
-    let types = json!({"type": "attachment", "attachment": {"type": "agent_listing_delta", "addedTypes": ["claude"]}});
-    let chat = world.project.with_file_name("chat.jsonl");
-    fs::write(&chat, format!("{types}\n")).unwrap();
-    for is_installed in [false, true] {
-        if is_installed {
-            world.run(&["install", "claude"]);
-        }
-        for (tool, call, changes) in &calls {
-            for folder in [world.project.clone(), world.project.with_file_name("gone")] {
-                let input = json!({"session_id": "s1", "cwd": folder, "hook_event_name": "PreToolUse",
-                                   "transcript_path": chat, "tool_name": tool, "tool_input": call});
-                let answer: Value = serde_json::from_str(&world.send_to("launch", &input.to_string())).unwrap();
-                let new = &answer["hookSpecificOutput"];
-                assert_eq!(new["updatedInput"].is_object(), *changes && is_installed, "{tool} {call}: {answer}");
-                assert!(new["permissionDecision"].is_null(), "the person still approves the call");
-                // What the call had besides the change is still there.
-                if new["updatedInput"].is_object() {
-                    for key in call.as_object().unwrap().keys() {
-                        assert!(!new["updatedInput"][key].is_null(), "{key}");
-                    }
-                }
-            }
-        }
-        for input in ["", "[]", "null", "{}", r#"{"tool_name":7}"#, r#"{"tool_name":"Workflow","tool_input":{"script":9}}"#] {
-            assert_eq!(world.send_to("launch", input), "{}", "{input}");
-        }
+    world.run(&["install", "claude"]);
+    for (tool, call) in [
+        ("Workflow", json!({"script": "export const meta = {}\nreturn await agent('look')"})),
+        ("Agent", json!({"prompt": "Use mcp__other__thing", "subagent_type": "general-purpose"})),
+    ] {
+        let input = json!({"session_id": "s1", "cwd": world.project, "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": call});
+        assert_eq!(world.send_to("launch", &input.to_string()), "{}");
     }
-    // Both hooks and the subagent's own start, one after another as Claude Code calls them.
+    for input in ["", "[]", "{}"] {
+        assert_eq!(world.send_to("launch", input), "{}", "{input}");
+    }
     world.index();
     world.hook("s1", "SessionStart", json!({"source": "startup"}));
     assert!(world.subagent("s1", "a1", "general-purpose").contains("src/: cart.py"));

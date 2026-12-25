@@ -464,9 +464,9 @@ fn add_line(file: &Path, line: &str) {
 }
 
 #[test]
-fn the_light_agent_in_this_repository_is_recognised() {
+fn the_agent_in_this_repository_is_recognised() {
     let text = include_str!("../../../agents/general-purpose.md");
-    assert!(text.contains(read::LIGHT_MARK) && text.contains(read::HANDED_BACK));
+    assert!(text.contains(read::LIGHT_MARK) && !text.contains(read::HANDED_BACK));
 }
 
 #[test]

@@ -93,7 +93,7 @@ If the command is not found, copy the line from the window: it uses the full pat
 | `memorie install claude --no-savings` | Only the memory, without the changes that aim to save tokens |
 | `memorie install claude --window <n>` | Compact chats before `n` tokens. By default it depends on how big yours are when they start |
 | `memorie install claude --savings` | Turn those changes back on after `--no-savings` |
-| `memorie install claude --lean-main` | Also hide from the main session the connectors you have not used in 90 days; a subagent with every tool still has them |
+| `memorie install claude --lean-main` | Also hide from the main session the connectors you have not used in 90 days; a subagent with every tool still has them. It limits the main session, so it is off unless you ask |
 | `memorie usage` | Real token use of your chats, from their transcripts |
 | `memorie usage --savings` | What Memorie saved you, less what it added, from real usage |
 | `memorie usage --simulate` | Replay your chats and estimate what each change would do |
@@ -233,35 +233,30 @@ rewrite the text of notes. The desktop window uses only the plain-code run.
 
 ## Is it worth it?
 
-**It depends on how much you use subagents.** In our largest test, six long subagents, the task cost 48% less with Memorie and
-took 14% less time. All 54 tickets were solved, but one subagent also wrote in a file it was told not to touch, so that run failed
-a check the plain one passed. Four other tasks cost 7% to 19% less and passed. Each case had one or two runs per side.
-The instructions were changed after that mistake, but no run has checked the change. For daily use we estimate 21% to 25% less, from a
-replay of a real 30-day history; its last week gives only 6% to 10%. Part of it, compacting long subagents, has not been tested live.
-These runs came before the agent was told to use the memory in every task, and that change has not been measured.
-[All results and limits](evaluation.md).
+**For the memory, yes. How many tokens this version saves has not been measured.** Up to 0.1.2 a large test with six long subagents
+cost 48% less, mostly because subagents had fewer tools. They could not use every skill or connector, so now they have them
+all and start as large as Claude Code's own. [All results and limits](evaluation.md).
 
-`memorie install claude` makes three changes to save. `--no-savings` leaves them out, and
-`memorie uninstall claude` takes them back.
+`memorie install claude` makes one kind of change to save: **earlier compaction** of long subagents, near 200,000 tokens, and of
+chats that start under 85,000 tokens. Larger chats are left as they are. For it, the `general-purpose` subagent is replaced by one with
+the same tools, skills, connectors and MCP servers. `--no-savings` leaves both out, and `memorie uninstall claude` takes them back.
 
-- **Lighter subagents.** Ordinary subagents start with files, the shell, the web, skills and the memory. One that needs a
-  browser or a connector says so, and the step goes to an agent with every tool. In our tests they started at 16,000 to
-  19,000 tokens, against 45,000 to 95,000 for ordinary ones. This is the size of the start, not the saving over a whole task.
-- **A shorter skill list.** Every skill stays available.
-- **Earlier compaction** of long subagents, near 200,000 tokens, and of chats that start under 85,000 tokens. Larger chats are left
-  as they are.
+Memorie does not change how skills are listed. **Coming from 0.1.2 or earlier,** run `memorie install claude` once and open a new chat.
+It takes out the `skillListingBudgetFraction` and `skillOverrides` entries that Memorie wrote, and keeps yours.
 
 ### Your own numbers
 
 `memorie usage --savings` reads the usage that Claude Code wrote in your own transcripts. The app shows the same net number.
 Both sides count from the moment the savings were installed; what Memorie added before is shown apart.
 
+- **Light subagent** there means Memorie's own. Those of 0.1.2 and earlier did start smaller; the current ones start about as large as
+  ordinary ones, so they add close to nothing to this figure, or take a little off.
 - **What counts:** for each call of a light subagent, the start an ordinary one would have had, minus its own. The ordinary
   start comes from your own runs, and is lowered when the chat that launched the subagent was itself small.
 - **What is taken off:** agents with every tool that a light one had to start, light runs that had to be done again, and all
   the text Memorie put in your chats, for every call that carried it. That text is measured in characters, at 2.2 per token,
   so this part is an estimate.
-- **What is left out:** shortened output, compaction, the shorter skill list and projects in temporary folders.
+- **What is left out:** shortened output, compaction and projects in temporary folders.
 
 Most of these tokens are cache reads, which cost about a tenth of new ones, so the command also gives the number weighted by
 price. How a subscription counts cache reads is not published, so there is a second reading for that. Without enough runs it

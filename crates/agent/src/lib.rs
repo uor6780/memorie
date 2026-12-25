@@ -16,7 +16,6 @@ mod options;
 mod savings;
 mod tools;
 mod transcript;
-mod workflow;
 
 pub use clients::{Client, Scope, after_connect, clients, connect, disconnect, manual, status};
 pub use hook::handle;

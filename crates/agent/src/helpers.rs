@@ -1,10 +1,10 @@
-//! The subagents Memorie adds to Claude Code. `general-purpose` replaces the built-in one, which loads
-//! every tool and connector before its first word. The built-in `claude` type still has them all, and
-//! the short ones ask for it when a step needs it.
+//! The subagents Memorie adds to Claude Code. `general-purpose` replaces the built-in one with the same tools,
+//! skills and connectors, and compacts long runs earlier. It names no `tools`: with a list, Claude Code gives
+//! nothing else, and `mcp__*` in one matches no server.
 
 use crate::connect::{read, read_json, remove, write};
 use anyhow::{Context, Result};
-use prefix::{Carried, Server};
+use prefix::Server;
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashSet,
@@ -12,16 +12,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) const SHORT: &str = "general-purpose";
+pub(crate) const WORKER: &str = "general-purpose";
 /// The main session with fewer servers. Its text is empty, so Claude Code keeps its own instructions.
 pub(crate) const MAIN: &str = "memorie-lean";
 /// Tells the main session where the servers it leaves out are.
 pub(crate) const FULL: &str = "memorie-full";
-/// The parts of the short one's text that its servers change.
-const OWN_TOOLS: &str = "mcp__memorie__*";
-const OTHERS: &str = "a browser, connectors, other MCP servers";
-const SEARCH: &str = "WebSearch, ";
-const NO_SKILLS: &str = "For a skill, a";
 /// Folders inside `agents` are read too. This only stops links that go in circles.
 const DEEPEST: usize = 8;
 
@@ -59,24 +54,6 @@ fn theirs(folder: &Path, mark: &Value, depth: usize, names: &mut HashSet<String>
     Ok(())
 }
 
-/// The built-in type with every tool.
-pub(crate) const WHOLE: &str = "claude";
-
-/// Whether the short type is Memorie's, here and in the project, which may have one of its own. The type
-/// with every tool must be the built-in one too: one of the person's with its name is something else.
-pub(crate) fn has_short(folder: &Path, project: Option<&Path>) -> Result<bool> {
-    let mut names = HashSet::new();
-    theirs(folder, &read_json(&mark()?)?, 0, &mut names)?;
-    // The project's path may come without the links that the home folder's has.
-    let real = |dir: &Path| fs::canonicalize(dir).ok();
-    for dir in project.into_iter().flat_map(Path::ancestors).map(|dir| dir.join(".claude/agents")) {
-        if real(&dir) != real(folder) {
-            theirs(&dir, &Value::Null, 0, &mut names)?;
-        }
-    }
-    Ok(!names.contains(SHORT) && !names.contains(WHOLE) && active(folder)?.iter().any(|name| name == SHORT))
-}
-
 /// A type Memorie wrote and the person deleted: they do not want it.
 pub(crate) fn deleted(folder: &Path) -> Result<Vec<String>> {
     let known = read_json(&mark()?)?;
@@ -94,14 +71,14 @@ pub(crate) struct Added {
 }
 
 /// Writes the subagents in `folder`, and the one for the main session without the tools of `servers`.
-/// The short one gets the tools of `carried`. Those in `unwanted` are left out.
-pub(crate) fn add(folder: &Path, servers: &[Server], carried: &Carried, unwanted: &[String]) -> Result<Added> {
+/// Those in `unwanted` are left out.
+pub(crate) fn add(folder: &Path, servers: &[Server], unwanted: &[String]) -> Result<Added> {
     let mut known = read_json(&mark()?)?;
     let mut taken = HashSet::new();
     theirs(folder, &known, 0, &mut taken)?;
     let mut added = Added::default();
 
-    let mut wanted = vec![(SHORT, short_text(carried))];
+    let mut wanted = vec![(WORKER, include_str!("../../../agents/general-purpose.md").to_owned())];
     // One is no use without the other.
     if !servers.is_empty() {
         if [FULL, MAIN].iter().any(|name| taken.contains(*name)) {
@@ -146,34 +123,6 @@ pub(crate) fn add(folder: &Path, servers: &[Server], carried: &Carried, unwanted
         write(&path, &text)?;
     }
     Ok(added)
-}
-
-/// The short subagent with what this person's subagents use. The tools of a server load on demand.
-fn short_text(carried: &Carried) -> String {
-    let mut text = include_str!("../../../agents/general-purpose.md").to_owned();
-    if !carried.servers.is_empty() {
-        let tools: String = carried.servers.iter().map(|server| format!(", mcp__{}__*", server.key)).collect();
-        let names: Vec<_> = carried.servers.iter().map(|server| server.about.as_str()).filter(|name| !name.is_empty()).collect();
-        text = text
-            .replacen(OWN_TOOLS, &format!("{OWN_TOOLS}{tools}"), 1)
-            .replacen(OTHERS, &format!("a browser, connectors or MCP servers other than {}", names.join(", ")), 1);
-    }
-    if carried.skills {
-        text = text.replacen(SEARCH, &format!("{SEARCH}Skill, "), 1).replacen(NO_SKILLS, "For a", 1);
-        // The paragraph that says how to do without them.
-        if let Some(from) = text.find("Skills exist here")
-            && let Some(size) = text[from..].find("\n\n")
-        {
-            text.replace_range(from..from + size + 2, "");
-        }
-    }
-    text
-}
-
-/// The `tools` line of the short type that Memorie wrote.
-pub(crate) fn short_tools(folder: &Path) -> Result<String> {
-    let text = read(&folder.join(format!("{SHORT}.md")))?.unwrap_or_default();
-    Ok(text.lines().find_map(|line| line.strip_prefix("tools: ")).unwrap_or_default().to_owned())
 }
 
 /// It names what to leave out, so tools that an app adds on its own always stay.
@@ -236,11 +185,6 @@ mod tests {
     #[test]
     fn the_main_session_leaves_out_each_server_and_is_told_where_it_is() {
         let server = |key: &str, about: &str| Server { key: key.into(), about: about.into(), size: 1 };
-        let plain = short_text(&Carried::default());
-        assert!(!plain.contains("Skill,") && plain.contains("read its SKILL.md") && plain.contains("For a skill, a browser"), "{plain}");
-        let short = short_text(&Carried { servers: vec![server("a-b", "a b")], skills: true });
-        assert!(short.contains("WebSearch, Skill, ToolSearch") && short.contains("mcp__memorie__*, mcp__a-b__*\nmodel"), "{short}");
-        assert!(short.contains("For a browser, connectors or MCP servers other than a b or starting") && !short.contains("SKILL.md"), "{short}");
         let servers = [server("claude_ai_Google_Drive", "Google Drive"), server("a-b", "a-b")];
         let main = main_text(&servers);
         assert!(main.contains("disallowedTools: mcp__claude_ai_Google_Drive, mcp__a-b\n"), "{main}");

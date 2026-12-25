@@ -8,7 +8,7 @@ macOS window. It keeps one SQLite database per project on your computer. It has 
 your computer only if you share it through its repository, or [load one that is shared there](#sharing-the-map).
 
 **It changes how an agent works.** After `memorie install claude`, hooks run in every Git project, prompts and command output are
-stored, the agent is told to use the memory in every task, and Claude Code's `general-purpose` subagent is replaced. The rest of this page is the detail.
+stored, the agent is told to use the memory in every task, and Claude Code's `general-purpose` subagent is replaced by one with the same tools. The rest of this page is the detail.
 
 ## What each command writes
 
@@ -19,8 +19,8 @@ stored, the agent is told to use the memory in every task, and Claude Code's `ge
 | --- | --- |
 | [`install.sh`](../scripts/install.sh) | `Memorie.app` in `/Applications`, or in `~/Applications` when that is not writable. No agent settings, unless you add `--connect claude`. No `sudo` |
 | Open the app | The launcher `~/.memorie/bin/memorie`; a `memorie` link in the first suitable folder of your `PATH` among `~/.local/bin`, `/opt/homebrew/bin`, `~/bin` and `~/.cargo/bin`; its own data |
-| `memorie install claude` | The same launcher. The user-level server `memorie`, added by running `claude mcp add`. In `~/.claude/settings.json`: the hooks below, `autoCompactWindow`, `skillListingBudgetFraction` and `skillOverrides`. The skills `memorie`, `memorie-map` and `memorie-share` in `~/.claude/skills`. The subagent `~/.claude/agents/general-purpose.md`. A record of these changes in the data folder |
-| `… --no-savings` | The same without the compaction, skill list, subagent and launch hook |
+| `memorie install claude` | The same launcher. The user-level server `memorie`, added by running `claude mcp add`. In `~/.claude/settings.json`: the hooks below and, depending on how large your chats start, `autoCompactWindow`. It takes out the `skillListingBudgetFraction` and `skillOverrides` that versions up to 0.1.2 wrote, and only those. The skills `memorie`, `memorie-map` and `memorie-share` in `~/.claude/skills`. The subagent `~/.claude/agents/general-purpose.md`. A record of these changes in the data folder |
+| `… --no-savings` | The same without the compaction and the subagent |
 | `… --lean-main` | Also the agents `memorie-lean` and `memorie-full`, and the `agent` setting, when it finds connectors you do not use |
 | `memorie install codex` | The server in `~/.codex/config.toml`, hooks in `~/.codex/hooks.json`, the three skills in `~/.agents/skills` |
 | `memorie install <other>` | The server in that agent's own file and, for most, the three skills. [The files](agents.md) |
@@ -48,7 +48,6 @@ and after the agent runs `git push`, `pull`, `fetch`, `merge` or `gh pr merge`. 
 | `SubagentStart` | Refreshes the index and gives some subagents project facts |
 | `UserPromptSubmit` | Stores your prompt. Can add matching files and notes |
 | `PreToolUse` on edits | Reads the proposed change. Can add notes on the file, or say that a file like the new one already exists |
-| `PreToolUse` on `Agent`, `Task` and `Workflow` | Reads the task and the start of the transcript. Can change which subagent type starts, or the script of a workflow so that its agents start as the short type. It does not approve the call |
 | `PostToolUse` on edits and `Bash` | Stores the change, or the command and its output. Can replace long output with a shorter text; the original stays in the database after redaction |
 | `PostToolUseFailure` on `Bash` | Stores the command and its error |
 | `PreCompact` | Reads the transcript and stores a summary of the chat's state. Can add instructions for the compaction |
@@ -191,7 +190,7 @@ See what an install changes: copy `~/.claude/settings.json` before, and compare 
 | The subagent's full text | [general-purpose.md](../agents/general-purpose.md) |
 | Launcher and `PATH` link | [join.rs](../crates/agent/src/join.rs), [path.rs](../crates/agent/src/path.rs) |
 | Hook events, and the project's own settings | [connect.rs](../crates/agent/src/connect.rs) |
-| What hooks store and answer | [hook.rs](../crates/agent/src/hook.rs), [handoff.rs](../crates/agent/src/handoff.rs), [launch.rs](../crates/agent/src/launch.rs) |
+| What hooks store and answer | [hook.rs](../crates/agent/src/hook.rs), [handoff.rs](../crates/agent/src/handoff.rs) |
 | What a shared map holds, its limits, and the `git` calls | [lib.rs](../crates/share/src/lib.rs), [map.rs](../crates/share/src/map.rs), [page.rs](../crates/share/src/page.rs), [git.rs](../crates/share/src/git.rs) |
 | When the agent is told to load one, and to use the memory | [memorie-share](../skills/memorie-share/SKILL.md), [memorie](../skills/memorie/SKILL.md) |
 | Redaction patterns | [redact.rs](../crates/digest/src/redact.rs) |

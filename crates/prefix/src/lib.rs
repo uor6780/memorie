@@ -12,7 +12,7 @@ use setup::Setup;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
-pub use used::{Carried, Server, agent_use, unused_servers};
+pub use used::{Server, unused_servers};
 
 const HELP: &str = "memorie prefix [--sessions N] [--days D] [--project DIR] [--home DIR] [--plan | --apply | --undo]
   (nothing)  what fills the start of every session, and what was never used
