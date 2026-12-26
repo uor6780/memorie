@@ -36,7 +36,7 @@ include_dir = "0.7"
 tao = "0.38"
 wry = "0.58"
 tempfile = "3"
-notify = "8"
+notify = "9"
 
 [profile.dev]
 debug = "line-tables-only"
