@@ -42,23 +42,31 @@ section{position:relative;isolation:isolate;height:100vh;height:100svh;min-heigh
 .words{position:relative;z-index:1;padding:clamp(18px,4.4vh,44px) var(--edge) 0}
 h1,h2{font-weight:690;letter-spacing:-.032em;line-height:1.03;text-wrap:balance}
 /* the page clears behind the words and leaves with them */
-section::before{content:"";position:absolute;inset:-20% 30% 30% -30%;background:radial-gradient(closest-side,var(--paper) 58%,var(--clear))}
+section::before{content:"";pointer-events:none;position:absolute;inset:-20% 30% 30% -30%;background:radial-gradient(closest-side,var(--paper) 58%,var(--clear))}
 header{min-height:40px;display:flex;align-items:center;justify-content:space-between}
 .logo{display:block;width:clamp(138px,12.4vw,186px);height:auto;fill:currentColor}
 nav{display:flex;gap:clamp(14px,1.8vw,28px)}
 .code{white-space:nowrap;font-size:15px;font-weight:550;text-underline-offset:4px;text-decoration-thickness:1px;padding:8px 0}
 h1{font-size:clamp(37px,min(5.1vw,8.6vh),92px);max-width:12.6em;margin-top:clamp(26px,6.2vh,72px)}
-.act{display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px;margin-top:clamp(20px,3.8vh,38px)}
-.run{display:flex;align-items:center;max-width:100%;height:60px;padding:6px 6px 6px 0;border-radius:14px;background:var(--card);box-shadow:var(--high)}
-.run code{flex:0 1 auto;min-width:0;overflow-x:auto;scrollbar-width:none;white-space:nowrap;padding:12px 20px;font:15px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;-webkit-user-select:all;user-select:all}
-.run code:focus-visible{outline-offset:-3px;border-radius:14px}
-#copy{flex:none;width:92px;height:48px;border:0;border-radius:9px;background:light-dark(#16191b,#f4f5f5);color:light-dark(#fff,#14171a);font-family:inherit;font-size:16px;font-weight:620;letter-spacing:-.01em;cursor:pointer;transition:background .16s}
-#copy:hover{background:light-dark(#33383b,#fff)}
+.act{margin-top:clamp(20px,3.8vh,38px)}
+.get{display:inline-flex;align-items:center;justify-content:center;gap:12px;height:64px;padding:0 32px 0 26px;border-radius:14px;background:light-dark(#16191b,#f4f5f5);color:light-dark(#fff,#14171a);font-size:21px;font-weight:640;letter-spacing:-.015em;text-decoration:none;white-space:nowrap;box-shadow:0 2px 4px light-dark(rgb(0 0 0/.14),rgb(0 0 0/.4)),0 10px 22px -8px light-dark(rgb(0 0 0/.3),rgb(0 0 0/.6));transition:background .16s}
+.get:hover{background:light-dark(#33383b,#fff)}
+.get:focus-visible{border-radius:14px}
+.get svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2.3;stroke-linecap:round;stroke-linejoin:round}
+.act .note{margin-top:12px}
+.terminal{margin-top:clamp(14px,3vh,30px);color:var(--soft);font-size:14px}
+.terminal p{margin-bottom:7px}
+/* the map clears behind the command, as it does behind the title */
+.terminal{position:relative;width:fit-content;max-width:100%}
+@media (min-aspect-ratio:4/5){.terminal::before{content:"";position:absolute;z-index:-1;inset:0 -14px 0 0;border-radius:24px;background:var(--paper);box-shadow:0 0 34px 26px var(--paper)}}
+.run{display:flex;align-items:center;max-width:100%;width:fit-content;height:44px;padding:4px 4px 4px 0;border-radius:10px;background:var(--card);box-shadow:0 0 0 1px var(--line)}
+.run code{flex:0 1 auto;min-width:0;overflow-x:auto;scrollbar-width:none;white-space:nowrap;padding:9px 14px;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;-webkit-user-select:all;user-select:all}
+.run code:focus-visible{outline-offset:-3px;border-radius:10px}
+#copy{flex:none;width:68px;height:36px;border:0;border-radius:7px;background:light-dark(#eceeef,#3a3d40);color:var(--ink);font-family:inherit;font-size:14px;font-weight:600;letter-spacing:-.01em;cursor:pointer;transition:background .16s}
+#copy:hover{background:light-dark(#dfe2e4,#4a4e52)}
 html:not(.js) #copy{display:none}
-.act .note{flex-basis:100%}
-.get{color:var(--ink);text-underline-offset:4px;text-decoration-thickness:1px;padding:8px 0}
 .note{text-wrap:balance;color:var(--soft);font-size:16px}
-#how{position:absolute;margin-top:18px;width:min(432px,calc(100% - 2*var(--edge)));padding:20px 22px 20px;border-radius:16px;background:var(--card);box-shadow:var(--high);font-size:15px}
+#how{position:absolute;z-index:2;margin-top:14px;width:min(432px,calc(100% - 2*var(--edge)));padding:20px 22px 20px;border-radius:16px;background:var(--card);box-shadow:var(--high);font-size:15px}
 #how h2{font-size:16px;line-height:1.3;font-weight:650;letter-spacing:-.01em;padding-right:34px}
 #how ol{margin:12px 0 0;padding-left:20px;display:grid;gap:5px}
 #how b{font-weight:640}
@@ -108,7 +116,7 @@ h2 span{display:block}
   .proof{margin-top:6px;font-size:13px}.big{position:absolute;left:calc(50% + var(--x)*var(--u));top:calc(var(--h) - .118*var(--u));transform:translateY(-50%);font-size:clamp(12.5px,min(3.6vw,1.75vh),21px);white-space:nowrap}.big b{font-size:clamp(38px,min(17vw,7.4vh),110px)}.js:not(.flat) .big{left:0;top:0}
   .two{--x:.024;--a:.784;--b:.976}.pile>*{font-size:clamp(14px,1.8vh,20px)}.pile:not(.drawn)>* *{display:inline}.pile:not(.drawn) b{font-size:1.25em;letter-spacing:-.02em}.drawn>:last-child b{font-size:clamp(20px,min(6vw,3.4vh),42px)}
 }
-@media (max-height:480px) and (min-aspect-ratio:4/5){.run{height:52px}.act .note{flex-basis:auto;max-width:19em}#copy{height:40px}.two p.more{font-size:15px}.proof{font-size:10.8px;letter-spacing:-.012em;line-height:1.32;left:var(--edge);width:min(15vw,124px);top:calc(100svh - 12px)}.act{flex-direction:column;align-items:flex-start}}
+@media (max-height:480px) and (min-aspect-ratio:4/5){.act{margin-top:16px}.get{height:52px;font-size:19px}.act .note{margin-top:7px}.terminal{margin-top:10px}.terminal p{margin-bottom:5px}.two p.more{font-size:15px}.proof{font-size:10.8px;letter-spacing:-.012em;line-height:1.32;left:var(--edge);width:min(15vw,124px);top:calc(100svh - 12px)}}
 @media (max-height:480px) and (min-aspect-ratio:4/5) and (max-width:780px){.two:has(.proof) .words{padding-top:14px;padding-bottom:6px}.two .proof{position:static;transform:none;width:58vw;margin-top:8px}.two:has(.proof) p.more{font-size:13px;width:58vw;margin-top:5px}}
 /* without the live scene, the picture shrinks towards the bottom where the words or the sides need the room */
 .two .stage img{top:auto;bottom:0}
@@ -119,7 +127,7 @@ h2 span{display:block}
 @media (max-height:480px) and (min-aspect-ratio:4/5){.two{--h:max(100lvh,560px);--u:calc(var(--h) - 64px)}.two .stage{height:max(100lvh,560px)}.two .stage img{height:calc(100% - 64px)}}
 @media (max-width:340px){.logo{width:112px}nav{gap:12px}.code{font-size:13px}h1{font-size:32px}h2{font-size:28px}.pile>*{font-size:12px}.two p.proof{font-size:11.5px;letter-spacing:-.012em;margin-top:7px;line-height:1.28}.two:has(.proof) .words{padding-bottom:14px}.two .in p.more{font-size:13.5px}.big{font-size:11px}.big b{font-size:27px}.drawn>:last-child b{font-size:17px}}
 @media (max-width:380px){.two p.more{font-size:15px;letter-spacing:-.022em}}
-@media (max-width:520px){.code{font-size:14px}.run code{font-size:14px;padding:12px 0;margin:0 12px 0 16px}#copy{width:80px}.act{gap:10px 16px}}
+@media (max-width:520px){.code{font-size:14px}.get{display:flex;height:60px}.run code{padding:9px 0;margin:0 10px 0 13px}}
 @media (prefers-reduced-motion:reduce){.js .two{margin-top:0}*{transition:none!important}}
 .early{margin-top:8px;padding:4px 0;max-width:30em;background:var(--paper)}
 </style>
@@ -140,11 +148,8 @@ h2 span{display:block}
   </header>
   <h1>Your coding agents stop relearning your project</h1>
   <div class="act">
-    <div class="run"><code id="command" tabindex="0">curl -fsSL https://getmemorie.pages.dev/install.sh | sh</code><button type="button" id="copy">Copy</button></div>
-    <p class="note" id="note"><span id="lead">Paste it in Terminal. Free, for macOS 14.5 or later. Or </span><a class="get" id="get" href="Memorie.dmg">download the DMG</a>.</p>
-    <span class="aside" id="said" role="status"></span>
-  </div>
-  <noscript><p class="note early">macOS blocks the first opening of the DMG version. Allow it in System Settings, Privacy &amp; Security, Open Anyway.</p></noscript>
+    <a class="get" id="get" href="Memorie.dmg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v12M6.5 10.5 12 16l5.5-5.5M4.5 20.5h15"/></svg>Download for Mac</a>
+    <p class="note" id="note">Free, for macOS 14.5 or later.</p>
   <div role="status"><div id="how" hidden>
     <h2>macOS will block the first opening</h2>
     <p>Memorie is not signed by Apple yet. You allow it once:</p>
@@ -152,6 +157,11 @@ h2 span{display:block}
     <div class="row" aria-hidden="true"><span>&ldquo;Memorie&rdquo; was blocked to protect your Mac.</span><span>Open Anyway</span></div>
     <button type="button" aria-label="Close"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="m2 2 10 10M12 2 2 12"/></svg></button>
   </div></div>
+    <div class="terminal" id="terminal"><p>Or install from Terminal</p>
+      <div class="run"><code id="command" tabindex="0">curl -fsSL https://getmemorie.pages.dev/install.sh | sh</code><button type="button" id="copy">Copy</button></div></div>
+    <span class="aside" id="said" role="status"></span>
+  </div>
+  <noscript><p class="note early">macOS blocks the first opening of the app. Allow it in System Settings, Privacy &amp; Security, Open Anyway.</p></noscript>
 </div></section>
 <script>
 (function(){var g=document.getElementById('get'),c=document.getElementById('code'),h=document.getElementById('how'),b=document.getElementById('copy'),t=document.getElementById('command'),said=document.getElementById('said'),n=navigator,p=(n.userAgentData&&n.userAgentData.platform)||n.platform||'',mac=/^mac/i.test(p)&&!(n.maxTouchPoints>1),timer;
@@ -160,7 +170,7 @@ function tell(ok){clearTimeout(timer);b.textContent=ok?'Copied':'Copy';said.text
 function old(){pick();var ok=false;try{ok=document.execCommand('copy')}catch(e){}tell(ok)}
 b.addEventListener('click',function(){if(n.clipboard&&n.clipboard.writeText)n.clipboard.writeText(t.textContent).then(function(){tell(true)},old);else old()});
 if(mac){g.addEventListener('click',function(){h.hidden=false});h.querySelector('button').addEventListener('click',function(){h.hidden=true;g.focus()});addEventListener('keydown',function(e){if(e.key==='Escape')h.hidden=true})}
-else{g.href=c.href;c.hidden=true;g.removeAttribute('download');g.textContent='see the source code';document.getElementById('lead').textContent='Memorie is free and runs only on a Mac for now. You can '}})()
+else{g.href=c.href;c.hidden=true;g.removeAttribute('download');g.textContent='See the source code';g.style.padding='0 28px';document.getElementById('terminal').hidden=true;document.getElementById('note').textContent='Memorie is free and runs only on a Mac for now.'}})()
 </script>
 
 <section class="two">
