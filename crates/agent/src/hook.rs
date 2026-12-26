@@ -52,6 +52,8 @@ const KNOWN_ERRORS: usize = 3;
 /// Marks what a chat was told: what Memorie is, and that its project is new.
 const TOLD: &str = "begin:about";
 const NEW: &str = "begin:new";
+/// Marks another project that a chat changed.
+const BESIDE: &str = "beside:";
 const NOTE_TOOL: &str = "mcp__memorie__memory_note";
 
 /// Handles one hook call: JSON from the agent in, JSON for the agent out.
@@ -119,7 +121,13 @@ fn answer(agent: Agent, input: &str, part: usize) -> Result<String> {
         // The turn still has its own words when it ends.
         let _ = begin::keep_said(&store, agent, &input, begun.as_ref().is_some_and(|begun| begun.is_move));
     }
-    let answer = respond(&store, agent, &input);
+    let mut answer = respond(&store, agent, &input);
+    if begun.is_none() && input["hook_event_name"] == "PostToolUse" {
+        // The chat has its answer whatever happens to the other project.
+        if let Ok(Some(told)) = beside(&store, agent, &input) {
+            answer = answer.map(|answer| with_context(&answer, &told));
+        }
+    }
     if !is_known || begun.is_some_and(|begun| begun.is_entry) {
         index_apart(&root);
     }
@@ -148,6 +156,66 @@ fn more(store: &Store, agent: Agent, input: &Value, part: usize) -> Result<Strin
     let files = || Ok(carry::files(store, prompt)?.into_iter().nth(part - 2));
     let text = if is_new { call.lookup_within(CARRY_LIMIT, files)? } else { None };
     Ok(call.context(text)?.unwrap_or_else(|| json!({})).to_string())
+}
+
+/// Keeps the memory of another project that the chat works on from here: its files and its page. What is said stays with the
+/// project of the chat. Returns what the agent should hear.
+fn beside(store: &Store, agent: Agent, input: &Value) -> Result<Option<String>> {
+    let Some(found) = begin::beside(agent, input, &store.root) else { return Ok(None) };
+    let session = input["session_id"].as_str().unwrap_or_default();
+    store.pass_gate(session, &format!("{BESIDE}{}", found.root.display()))?;
+    let other = Store::open(&found.root)?;
+    other.conn.busy_timeout(CHANGE_SYNC)?;
+    if found.is_new {
+        other.mark_sent(session, NEW)?;
+    }
+    let is_file = input["tool_name"] != "Bash";
+    if found.is_entry {
+        index_apart(&found.root);
+    } else if is_file {
+        let _ = index::sync_file(&other, &found.file);
+    } else {
+        // What does not fit is read when the turn ends.
+        let _ = index::sync(&other, CHANGE_SYNC);
+    }
+    let own = registry::has_page(&found.root) && (!is_file || found.file.ends_with(registry::PAGE));
+    let page = own.then(|| registry::PAGE.to_owned());
+    let made = Call { store: &other, agent, session, input }.first_page(page.as_slice());
+    Ok(made.map(|made| format!("{made} The project is not the open folder but {}.", found.root.display())))
+}
+
+/// At the end of a turn: the projects this chat changed from here get what is missing.
+fn finish_beside(store: &Store, agent: Agent, input: &Value) -> Result<()> {
+    let session = input["session_id"].as_str().unwrap_or_default();
+    let mut query = store.conn.prepare("SELECT substr(turn, ?2) FROM gates WHERE session = ?1 AND substr(turn, 1, ?2 - 1) = ?3")?;
+    let start = BESIDE.len() as i64 + 1;
+    let roots: Vec<String> = query.query_map((session, start, BESIDE), |row| row.get(0))?.collect::<Result<_, _>>()?;
+    let known = registry::list()?;
+    for root in known.iter().map(|project| &project.root).filter(|root| roots.iter().any(|other| Path::new(other) == *root)) {
+        if !root.is_dir() {
+            continue;
+        }
+        let other = Store::open(root)?;
+        other.conn.busy_timeout(STOP_SYNC)?;
+        if index::sync(&other, STOP_SYNC).is_ok_and(|report| !report.complete || report.links_pending) {
+            index_apart(root);
+        }
+        if other.was_sent(session, NEW)? {
+            let page = registry::has_page(root).then(|| registry::PAGE.to_owned());
+            Call { store: &other, agent, session, input }.first_page(page.as_slice());
+        }
+        let _ = share::page::refresh(&other);
+    }
+    Ok(())
+}
+
+/// The answer of a hook with one more thing for the agent to know.
+fn with_context(answer: &str, more: &str) -> String {
+    let Ok(mut answer) = serde_json::from_str::<Value>(answer) else { return answer.to_owned() };
+    let before = answer["hookSpecificOutput"]["additionalContext"].as_str().map(str::to_owned);
+    answer["hookSpecificOutput"]["hookEventName"] = "PostToolUse".into();
+    answer["hookSpecificOutput"]["additionalContext"] = joined(before, Some(more.to_owned())).into();
+    answer.to_string()
 }
 
 /// Reads a project that was just added, or what a hook had no time for, in a process of its own so that the agent does not wait.
@@ -704,6 +772,7 @@ impl Call<'_> {
             self.first_page(own.as_slice());
         }
         let _ = share::page::refresh(self.store);
+        let _ = finish_beside(self.store, self.agent, self.input);
         begin::tidy_apart(&self.store.root);
         // The turn is never given back: that would be one more call than without Memorie.
         Ok(None)

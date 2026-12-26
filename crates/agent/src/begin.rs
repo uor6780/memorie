@@ -119,15 +119,14 @@ fn keep_link(session: &str, root: &Path) -> Option<()> {
 pub(crate) fn project(agent: Agent, input: &Value, folder: &Path) -> Option<Begun> {
     let session = input["session_id"].as_str().unwrap_or_default();
     let before = linked(session);
-    let changed = if input["hook_event_name"] == "PostToolUse" { changed(agent, input, folder) } else { None };
+    let changed = if input["hook_event_name"] == "PostToolUse" { changed(agent, input, folder, None) } else { None };
     let Some((root, file)) = changed else {
         return before.map(|root| Begun { root, is_entry: false, is_move: false, is_new: false });
     };
     if before.as_ref() == Some(&root) {
         return Some(Begun { root, is_entry: false, is_move: false, is_new: false });
     }
-    let started = started(input);
-    let is_new = registry::project_above(&root).is_none() && is_new_since(&root, started) && file.exists();
+    let is_new = is_begun(input, &root, &file);
     if registry::project_above(&root).is_none() && !registry::add(&root).ok()? || registry::is_ignored(&root).ok()? {
         return None;
     }
@@ -139,8 +138,41 @@ pub(crate) fn project(agent: Agent, input: &Value, folder: &Path) -> Option<Begu
     Some(Begun { root, is_entry: true, is_move, is_new })
 }
 
-/// The project that a tool changed a file of, and the file.
-fn changed(agent: Agent, input: &Value, folder: &Path) -> Option<(PathBuf, PathBuf)> {
+/// Whether the project got its first files in this chat. An agent may run `git init`, and even commit, before Memorie sees a file.
+fn is_begun(input: &Value, root: &Path, file: &Path) -> bool {
+    let is_listed = registry::list().is_ok_and(|known| known.iter().any(|project| project.root == root));
+    !is_listed && file.exists() && is_new_since(root, started(input))
+}
+
+/// The project outside the open one that a tool of the chat changed a file of. The chat stays where it is.
+pub(crate) struct Beside {
+    pub root: PathBuf,
+    pub file: PathBuf,
+    pub is_entry: bool,
+    pub is_new: bool,
+}
+
+pub(crate) fn beside(agent: Agent, input: &Value, open: &Path) -> Option<Beside> {
+    let (root, file) = changed(agent, input, open, Some(open))?;
+    let is_entry = !registry::list().ok()?.iter().any(|project| project.root == root);
+    // A worktree has the files of another folder.
+    if is_entry && root.join(".git").is_file() || !registry::may_begin(&root) {
+        return None;
+    }
+    let is_new = is_begun(input, &root, &file);
+    (registry::add(&root).ok()?).then_some(Beside { root, file, is_entry, is_new })
+}
+
+/// The project that a tool changed a file of, and the file. With `open`, only one outside that project.
+fn changed(agent: Agent, input: &Value, folder: &Path, open: Option<&Path>) -> Option<(PathBuf, PathBuf)> {
+    let place = |file: &Path, folder: &Path| {
+        // Most calls stay in the open project, and they end here.
+        let is_in = |path: &Path| open.is_some_and(|open| path.starts_with(open));
+        if is_in(file) && !file.components().any(|part| part.as_os_str() == "..") {
+            return None;
+        }
+        registry::place_of(file, folder).filter(|root| !is_in(root))
+    };
     let tool = input["tool_name"].as_str()?;
     let folder = input["cwd"].as_str().map_or(folder, Path::new);
     if tool != "Bash" {
@@ -150,7 +182,7 @@ fn changed(agent: Agent, input: &Value, folder: &Path) -> Option<(PathBuf, PathB
         }
         return tools::changes(tool, &input["tool_input"]).iter().find_map(|change| {
             let file = folder.join(&change.path);
-            Some((registry::place_of(&file, folder)?, file))
+            Some((place(&file, folder)?, file))
         });
     }
     let command = input["tool_input"]["command"].as_str()?;
@@ -163,8 +195,8 @@ fn changed(agent: Agent, input: &Value, folder: &Path) -> Option<(PathBuf, PathB
     let mut left = LOOK_FILES;
     let mut seen: Vec<PathBuf> = Vec::new();
     // What the command names comes first: a general folder is never read whole.
-    for place in named(command, folder).into_iter().chain([folder.join("any")]) {
-        let Some(root) = registry::place_of(&place, folder).filter(|root| !seen.contains(root)) else { continue };
+    for named in named(command, folder).into_iter().chain([folder.join("any")]) {
+        let Some(root) = place(&named, folder).filter(|root| !seen.contains(root)) else { continue };
         // A chat in a project of its own hears of the files there by that project.
         if let Some(file) = newer(&root, since, end, &mut left) {
             return Some((root, file));
@@ -255,7 +287,10 @@ pub(crate) fn is_new(root: &Path) -> bool {
 /// The same for one that got its first files since the chat began.
 fn is_new_since(root: &Path, since: SystemTime) -> bool {
     let is_later = |file: &Path| fs::metadata(file).and_then(|found| found.created()).is_ok_and(|made| made >= since);
-    let is_clone = fs::read_to_string(root.join(".git/config")).is_ok_and(|text| text.contains("[remote "));
+    // A new project may have been pushed already; what came from a remote brings these.
+    let git = root.join(".git");
+    let is_clone = ["packed-refs", "FETCH_HEAD", "refs/remotes/origin/HEAD"].iter().any(|name| git.join(name).exists())
+        && fs::read_to_string(git.join("config")).is_ok_and(|text| text.contains("[remote "));
     !is_clone && (!share::page::exists(root) || is_later(&root.join(registry::PAGE))) && no_files(root, &is_later)
 }
 

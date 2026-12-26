@@ -399,6 +399,118 @@ fn pages_can_be_turned_off() {
 }
 
 #[test]
+fn a_project_made_beside_the_open_one_gets_its_own_memory() {
+    let world = World::new();
+    let control = world.folder("control");
+    fs::write(control.join("CLAUDE.md"), "Each project has a folder of its own\n").unwrap();
+    git(&control, &["init", "-q"]);
+    registry::touch(&control).unwrap();
+    let chat = world.chat("a", &control);
+    chat.start();
+    chat.ask("Build a shop in its own folder");
+
+    let shop = world.home.join("Projects/shop");
+    chat.ran("ls ../Projects; cat CLAUDE.md");
+    assert_eq!(listed(), std::slice::from_ref(&control));
+    fs::create_dir_all(&shop).unwrap();
+    git(&shop, &["init", "-q"]);
+    chat.ran("mkdir -p ../Projects/shop && git -C ../Projects/shop init");
+    let told = chat.write(&shop.join("index.html"), "<h1>Tea</h1>\n");
+    assert!(told.contains("Memorie has just written it") && told.contains(shop.to_str().unwrap()), "{told}");
+    assert!(page(&shop).contains("## About"));
+    assert_eq!(chat.write(&shop.join("src/till.js"), "let a = 1\n"), "", "said once");
+    let store = Store::open(&shop).unwrap();
+    store.set_purpose(&store::NewPurpose { subject: "folder:src".into(), purpose: "The till".into(), author: "claude".into(), ..Default::default() }).unwrap();
+    chat.stop("Done");
+    assert!(page(&shop).contains("- `src/`: The till"), "{}", page(&shop));
+    let files = store.files().unwrap();
+    assert!(files.iter().any(|file| file.path == "src/till.js"));
+    // The words and the chat stay where it was opened.
+    assert!(texts(&shop, "a").is_empty() && links(&world).is_empty());
+    assert_eq!(texts(&control, "a"), ["Build a shop in its own folder", "Done"]);
+
+    // From the shell, committed and pushed in the same command, with the page of the agent in the next one.
+    for (name, by_agent) in [("blog", false), ("wiki", true)] {
+        let root = world.folder(&format!("Projects/{name}"));
+        git(&root, &["init", "-q"]);
+        fs::write(root.join("a.md"), "# Hello\n").unwrap();
+        if by_agent {
+            fs::write(root.join("MEMORIE.md"), FORM).unwrap();
+        }
+        git(&root, &["add", "."]);
+        git(&root, &["-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-qm", "First"]);
+        git(&root, &["remote", "add", "origin", "https://example.invalid/a.git"]);
+        let told = chat.ran(&format!("mkdir -p ../Projects/{name} && cd ../Projects/{name} && git init && cat > a.md && git commit -am First"));
+        assert_eq!(told.contains("Memorie has just written it"), !by_agent, "{told}");
+        assert!(listed().contains(&root) && root.join("MEMORIE.md").is_file());
+        chat.stop("Done");
+        assert_eq!(page(&root).starts_with(FORM), by_agent);
+    }
+    let mut left: Vec<_> = fs::read_dir(&control).unwrap().map(|item| item.unwrap().file_name()).collect();
+    left.sort();
+    assert_eq!(left, [".git", "CLAUDE.md"]);
+}
+
+#[test]
+fn a_subagent_makes_a_project_beside_too() {
+    let world = World::new();
+    let control = world.folder("control");
+    registry::touch(&control).unwrap();
+    let chat = world.chat("a", &control);
+    chat.ask("Build a shop");
+    let shop = world.folder("Projects/shop");
+    fs::write(shop.join("a.js"), "x\n").unwrap();
+    let call = json!({"tool_name": "Write", "agent_id": "sub", "tool_input": {"file_path": shop.join("a.js"), "content": "x\n"}, "tool_response": {}});
+    assert_eq!(chat.send("PostToolUse", call), "");
+    assert!(listed().contains(&shop) && shop.join("MEMORIE.md").is_file());
+}
+
+#[test]
+fn projects_beside_that_were_there_stay_what_they_are() {
+    let world = World::new();
+    let control = world.folder("control");
+    registry::touch(&control).unwrap();
+    let old = world.folder("Projects/old");
+    fs::write(old.join("a.js"), "x\n").unwrap();
+    git(&old, &["init", "-q"]);
+    git(&old, &["add", "."]);
+    git(&old, &["-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-qm", "First"]);
+    let tree = world.home.join("Projects/tree");
+    git(&old, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+    let clone = world.home.join("Projects/clone");
+    let gone = world.folder("Projects/gone");
+    registry::touch(&gone).unwrap();
+    registry::remove(&store::project_id(&gone)).unwrap();
+    thread::sleep(std::time::Duration::from_millis(1_500));
+
+    let chat = world.chat("a", &control);
+    chat.ask("Fix the others");
+    git(&control, &["clone", "-q", old.to_str().unwrap(), clone.to_str().unwrap()]);
+    for root in [&old, &clone, &gone, &tree] {
+        chat.ran(&format!("cat {}/a.js", root.display()));
+        assert_eq!(listed(), std::slice::from_ref(&control));
+    }
+    for root in [&old, &clone, &gone, &tree] {
+        assert_eq!(chat.write(&root.join("b.js"), "x\n"), "", "{}", root.display());
+    }
+    chat.stop("Done");
+    assert_eq!(listed(), [clone.clone(), old.clone(), control.clone()].into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+    for root in [&old, &clone, &gone, &tree] {
+        assert!(!root.join("MEMORIE.md").exists(), "{}", root.display());
+    }
+
+    share::set_pages(false).unwrap();
+    let quiet = world.home.join("Projects/quiet");
+    assert_eq!(chat.write(&quiet.join("a.js"), "x\n"), "");
+    chat.stop("Done");
+    assert!(listed().contains(&quiet) && !quiet.join("MEMORIE.md").exists());
+}
+
+fn git(folder: &Path, args: &[&str]) {
+    assert!(std::process::Command::new("git").args(args).current_dir(folder).status().unwrap().success());
+}
+
+#[test]
 fn words_of_one_project_never_reach_another() {
     let world = World::new();
     let (first, second) = (world.folder("first"), world.folder("second"));
