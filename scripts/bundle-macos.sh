@@ -42,23 +42,31 @@ for program in memorie memorie-app; do
   fi
 done
 
-# The mark on a white rounded tile, with the margins macOS icons have.
-{
-  printf '%s' '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">'
-  printf '%s' '<rect x="100" y="100" width="824" height="824" rx="185" fill="#fff" stroke="#d9d9d9" stroke-width="2"/>'
-  # The mark turns white on dark systems; the tile is always white.
-  sed -e 's/@media(prefers-color-scheme:dark){[^}]*}}//' \
-    -e 's/<svg /<svg x="232" y="232" width="560" height="560" /' "$root/design/brand/memorie-mark.svg"
-  printf '%s' '</svg>'
-} > "$work/icon.svg"
-sips -s format png "$work/icon.svg" --out "$work/icon.png" >/dev/null
-mkdir "$work/icon.iconset"
-for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$work/icon.png" --out "$work/icon.iconset/icon_${size}x${size}.png" >/dev/null
-  double=$((size * 2))
-  sips -z "$double" "$double" "$work/icon.png" --out "$work/icon.iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$work/icon.iconset" -o "$contents/Resources/Memorie.icns"
+# The tree over the product's own lines, drawn by design/brand/icon.mjs. The app shows the dark one while the
+# computer is dark (crates/app/src/dock.rs).
+make_icon() { # theme, name
+  set="$work/$2.iconset"
+  mkdir "$set"
+  for drawing in "" -128 -32 -16; do
+    sips -s format png "$root/design/brand/icon/$1$drawing.svg" --out "$work/$1$drawing.png" >/dev/null
+  done
+  for size in 16 32 64 128 256 512 1024; do
+    case "$size" in
+      16) drawing=-16 ;;
+      32) drawing=-32 ;;
+      64 | 128) drawing=-128 ;;
+      *) drawing="" ;;
+    esac
+    sips -z "$size" "$size" "$work/$1$drawing.png" --out "$work/size.png" >/dev/null
+    case "$size" in 64 | 1024) ;; *) cp "$work/size.png" "$set/icon_${size}x${size}.png" ;; esac
+    half=$((size / 2))
+    case "$size" in 16 | 128) ;; *) cp "$work/size.png" "$set/icon_${half}x${half}@2x.png" ;; esac
+  done
+
+  iconutil -c icns "$set" -o "$contents/Resources/$2.icns"
+}
+make_icon light Memorie
+make_icon dark Memorie-dark
 
 cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

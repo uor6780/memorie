@@ -3,6 +3,8 @@
 mod assets;
 mod check;
 mod clipboard;
+#[cfg(target_os = "macos")]
+mod dock;
 mod look;
 #[cfg(target_os = "macos")]
 mod menu;
@@ -23,7 +25,7 @@ use std::{
 };
 use tao::{
     dpi::LogicalSize,
-    event::{Event, WindowEvent},
+    event::{Event, StartCause, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
     window::{Theme, WindowBuilder},
 };
@@ -292,6 +294,9 @@ fn run(mut check: Option<Check>) -> Result<()> {
                     }
                 },
             },
+            // The Dock shows the icon of the bundle until the app has started.
+            #[cfg(target_os = "macos")]
+            Event::NewEvents(StartCause::Init) if shown => dock::follow(),
             _ => {}
         }
     })
