@@ -182,3 +182,33 @@ fn many_long_answers_stay_within_the_size_asked_for() {
     let text = gather(dir.path(), &request).unwrap().text;
     assert!(text.len() < 7_000 && text.contains("INCOMPLETE:"), "{}", text.len());
 }
+
+#[test]
+fn an_outline_has_the_right_lines_of_each_language() {
+    let cases: &[(&str, &str, &[usize])] = &[
+        ("a.rs", "use std::fmt;\npub const MAX: usize = 3;\nimpl<'a> Basket<'a> {\n    pub(crate) fn total(&self) -> usize {\n        let n = 0;\n        n\n    }\n}\n", &[2, 3, 4]),
+        ("a.ts", "export default class Basket extends Base<Line> {\n  private lines: Line[] = [];\n  get total(): number {\n    return this.lines.reduce((sum, line) => sum + line, 0);\n  }\n  onClick = (event: Event) => {\n    const send = (now) => {\n    };\n  };\n}\nexport const useBasket = () => {\n  if (open) {\n  }\n};\n", &[1, 3, 6, 11]),
+        ("a.py", "import os\nLIMIT = 3\nRATES: dict[str, int] = {\n    'es': 4,\n}\nlimit = LIMIT\nclass Basket:\n    @property\n    def total(self):\n        n = 0\n    async def add(\n        self,\n    ):\n        pass\nif MAX == 3:\n    main()\n", &[2, 3, 7, 9, 11]),
+        ("a.go", "package shop\n\nconst Max = 3\n\ntype Payer interface {\n\tPay(int) error\n}\n\nfunc (b *Basket) Total() int {\n\tn := 0\n\treturn n\n}\n", &[3, 5, 9]),
+        ("a.swift", "@main\nstruct Shop: App {\n    @State private var count = 0\n    var body: some Scene {\n        Group { Text(\"init\") }\n    }\n    init(lines: [Line]) {\n        let n = 1\n    }\n    @MainActor func load() async {\n    }\n    mutating func clear() { }\n}\n", &[2, 4, 7, 10, 12]),
+        ("a.html", "<html>\n<head>\n<style>\n.a { color: red }\n</style>\n</head>\n<body>\n<p>Cheap</p>\n<button class=\"b\" id=\"buy\">Buy</button>\n<script>\nfunction pay(card) {\n  return card;\n}\n</script>\n</body>\n</html>\n", &[2, 3, 7, 9, 10, 11]),
+        ("a.css", "/* Colours */\n:root {\n  --ink: #111;\n}\n.card,\n.panel > a:hover {\n  color: red;\n}\n@media (max-width: 600px) {\n  .card { color: blue; }\n}\na { color: green }\n", &[1, 2, 6, 9]),
+    ];
+    for (path, text, wanted) in cases {
+        let dir = project(&[(path, text)]);
+        let root = dir.path().join("p");
+        let seen: Vec<usize> = check(&root, &ask(&root, json!({ "outline": [path] }))).into_iter().map(|(_, line)| line).collect();
+        assert_eq!(&seen, wanted, "{path}");
+    }
+}
+
+#[test]
+fn an_outline_cuts_long_lines_and_a_read_does_not() {
+    let long = format!("function pay(card) {{ return '{}'; }}\n", "é".repeat(400));
+    let dir = project(&[("a.js", &long)]);
+    let root = dir.path().join("p");
+    let text = ask(&root, json!({ "outline": ["a.js"] }));
+    assert!(text.contains("1\tfunction pay(card) {") && text.contains(" more]") && text.len() < 300, "{text}");
+    let text = ask(&root, json!({ "outline": ["a.js"], "read": ["a.js"] }));
+    assert!(text.contains(long.trim_end()), "{text}");
+}

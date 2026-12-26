@@ -323,3 +323,25 @@ fn a_note_or_an_error_of_many_lines_stays_under_its_own() {
         }
     }
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_page_from_a_closed_shell_says_how_to_write_it() {
+    let place = Place::new();
+    let (shop, data) = (place.folder("shop"), place.folder("data"));
+    fs::create_dir(shop.join(".git")).unwrap();
+    let rules = format!("(version 1)(allow default)(deny file-write* (subpath {data:?}))");
+    let closed = |args: &[&str]| {
+        let mut command = Command::new("/usr/bin/sandbox-exec");
+        command.args(["-p", &rules, env!("CARGO_BIN_EXE_memorie")]).args(args).current_dir(&shop);
+        command.env("HOME", place.dir.path()).env("MEMORIE_HOME", &data).stdin(Stdio::null()).output().unwrap()
+    };
+    let (yes, no) = (closed(&["page"]), closed(&["page", "--no"]));
+    let said = String::from_utf8(yes.stderr).unwrap();
+    assert!(!yes.status.success() && !shop.join("MEMORIE.md").exists());
+    for part in ["your own Write tool", "<!-- memorie:page v1 -->", "## About"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("registry.lock") && no.status.success(), "{said} {no:?}");
+    assert!(place.ok(&shop, &["page"]).contains("Wrote MEMORIE.md"));
+}

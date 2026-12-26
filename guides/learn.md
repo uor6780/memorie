@@ -1,13 +1,13 @@
 # Learn
 
-Ask: would the next agent spend minutes finding this again? Save it only if yes.
+Chats, the user's words and what files are for are kept without a call. Ask at the end of a task: did I decide or find something that neither the files nor the chat show, and would the next agent spend minutes finding it again? Save it only if yes.
 
 | Save | How |
 | --- | --- |
 | A file or folder you now understand and the map lacks or has wrong | `folders` or `files` |
 | A connection you found the hard way | `links`, with `why` |
 | A path through several files | `flows` |
-| A choice and its reason | note `decision` |
+| A decision of the user, or a choice, and its reason | note `decision` |
 | A surprising fact you confirmed | note `finding` |
 | Something that did not work | note `failed_attempt`, with the reason in `why` |
 | Work left undone | note `todo` |

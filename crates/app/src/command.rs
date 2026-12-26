@@ -11,6 +11,8 @@ pub enum Command {
     Ready,
     /// The text that connects an agent, by itself or by hand.
     Copy { agent: String, manual: bool },
+    /// The person pressed Connect for these. Only the ones that can be set up from here.
+    Connect { agents: Vec<String> },
     /// The person chose light or dark.
     Theme { dark: bool },
     /// Quit and open the version that took the place of this one.
@@ -31,6 +33,7 @@ struct Message {
     cmd: String,
     project: Option<String>,
     agent: Option<String>,
+    agents: Option<Vec<String>>,
     note: Option<Value>,
     id: Option<String>,
     status: Option<String>,
@@ -57,6 +60,13 @@ pub fn parse(body: &str) -> Option<Command> {
                 "manual" => true,
                 _ => return None,
             },
+        },
+        "connect" => Command::Connect {
+            agents: message.agents.filter(|ids| match &ids[..] {
+                [one] => is_claude(one),
+                [one, two] => is_claude(one) && is_claude(two) && one != two,
+                _ => false,
+            })?,
         },
         "theme" => Command::Theme { dark: message.on? },
         "restart" => Command::Restart,
@@ -89,6 +99,10 @@ pub fn parse(body: &str) -> Option<Command> {
 
 pub(crate) fn is_project_id(id: &str) -> bool {
     id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_claude(id: &str) -> bool {
+    matches!(id, "claude" | "claude-desktop")
 }
 
 fn is_agent_id(id: &str) -> bool {
@@ -140,6 +154,10 @@ mod tests {
             );
         }
         assert_eq!(
+            parse(r#"{"cmd":"connect","agents":["claude","claude-desktop"]}"#),
+            Some(Command::Connect { agents: vec!["claude".into(), "claude-desktop".into()] })
+        );
+        assert_eq!(
             parse(r#"{"cmd":"forget","project":"0123456789abcdef"}"#),
             Some(Command::Forget { project: "0123456789abcdef".into() })
         );
@@ -148,6 +166,10 @@ mod tests {
     #[test]
     fn rejects_everything_else() {
         for body in [
+            r#"{"cmd":"connect"}"#,
+            r#"{"cmd":"connect","agents":[]}"#,
+            r#"{"cmd":"connect","agents":["cursor"]}"#,
+            r#"{"cmd":"connect","agents":["claude","claude"]}"#,
             "",
             "[]",
             r#"{"cmd":"run"}"#,

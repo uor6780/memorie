@@ -178,9 +178,11 @@ impl Projects {
             return;
         }
         open.in_use = true;
+        agent::tidy_apart(root);
         open._watcher = Store::open(root).ok().and_then(|mirror| {
             watch::start(root, move |_| {
                 let _ = atlas::publish(&mirror);
+                let _ = share::page::keep(&mirror);
             })
             .ok()
         });
@@ -197,7 +199,7 @@ fn is_gone(root: &Path) -> anyhow::Error {
 
 fn usable(folder: &Path) -> Option<PathBuf> {
     let folder = fs::canonicalize(folder).ok().filter(|folder| folder.is_dir())?;
-    (!is_off_limits(&folder)).then_some(folder)
+    (!is_off_limits(&folder) && !registry::is_general(&folder)).then_some(folder)
 }
 
 /// The local path of a `file://` address.

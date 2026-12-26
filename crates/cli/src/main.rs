@@ -21,7 +21,8 @@ Memorie: one shared memory per project for every coding agent.
 
 Usage: memorie <command>
 
-  install [agent]              Install Memorie in an agent, or in all it finds, for every project
+  install [agent]              Install Memorie in an agent, or in all it finds, for every project. Claude Code and
+                               Claude Desktop are set up together
                                Claude Code also gets earlier compaction of chats and subagents. Every
                                tool, skill and connector stays available to both
       --no-savings             Only the memory, without those savings, also in later updates
@@ -31,7 +32,9 @@ Usage: memorie <command>
       --lean-main              Claude Code only: the main session leaves the connectors it never used in
                                your chats to a subagent, so using one takes a subagent; each install looks
                                again
-  uninstall <agent>            Remove what install added
+      --repair                 Only put back what is missing, broken or old in the agents that have Memorie. It also
+                               happens by itself, once a day and when the app opens
+  uninstall <agent>            Remove what install added, for good
   join [--agent <name>]        Set up this project for the agent that runs it
   open [dir]                   Index a project and add it to your list
   agents                       List the agents Memorie knows and whether they are connected
@@ -62,6 +65,9 @@ Usage: memorie <command>
   keeper                       List things to tidy
   keeper --run [--agent claude]   Tidy them, optionally with your own agent
   keeper --undo <run>          Undo a Keeper run
+  keeper --off, --on           Whether Memorie also tidies by itself, once a day, only what is certain
+  page                         Write MEMORIE.md, the page that tells every agent what this project is
+      --no  Not in this project                 --off  In no project by itself      --on  By itself again
   faults [text]                Show the list of Memorie's own faults, or add one. Off until you choose the file
       --to <file>  --off
   share                        Put this project's map in its repository, in the branch memorie-map, for everyone
@@ -112,9 +118,15 @@ fn main() -> ExitCode {
     }
     let words: Vec<OsString> = words.collect();
     if command == "update" && words.iter().any(|word| word == "--auto") {
-        // It runs unseen, so it says nothing and never fails.
-        panic::set_hook(Box::new(|_| {}));
-        let _ = panic::catch_unwind(|| update::auto(&agent::launchers()?));
+        quietly(|| update::auto(&agent::launchers()?));
+        quietly(|| {
+            agent::repair();
+            Ok(())
+        });
+        return ExitCode::SUCCESS;
+    }
+    if command == "keeper" && words.iter().any(|word| word == "--auto") {
+        quietly(|| keep(words));
         return ExitCode::SUCCESS;
     }
     let words = iter::once(command).chain(words).map(OsString::into_string).collect::<Result<Vec<_>, _>>();
@@ -134,6 +146,30 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether this shell may not write to Memorie's folder, as in the sandbox of an agent.
+fn is_shut_out() -> bool {
+    let Ok(data) = store::data_dir() else { return false };
+    let lock = std::fs::OpenOptions::new().append(true).create(true).open(data.join("registry.lock"));
+    lock.is_err_and(|error| matches!(error.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem))
+}
+
+/// For what runs unseen: it says nothing and never fails.
+fn quietly(work: impl FnOnce() -> Result<()>) {
+    panic::set_hook(Box::new(|_| {}));
+    let _ = panic::catch_unwind(panic::AssertUnwindSafe(work));
+}
+
+/// The daily tidying of a project that already has a memory.
+fn keep(words: Vec<OsString>) -> Result<()> {
+    let start = match words.iter().position(|word| word == "--project") {
+        Some(at) => PathBuf::from(words.get(at + 1).context("--project needs a folder")?),
+        None => env::current_dir()?,
+    };
+    let root = project_root(&start);
+    anyhow::ensure!(store::has_memory(&root), "there is no Memorie project here");
+    keeper::auto(&root)
 }
 
 /// Always answers with JSON and never fails, so a problem here cannot block the agent.
@@ -260,6 +296,11 @@ fn run(command: &str, words: &[String]) -> Result<()> {
             args.finish()?;
             join(&mut out, &start, &root, name.as_deref())?;
         }
+        "install" if args.flag("--repair") => {
+            args.finish()?;
+            let said = agent::repair();
+            writeln!(out, "{}", if said.is_empty() { "Nothing to repair.".to_owned() } else { said.join("\n") })?;
+        }
         "install" => {
             let on = match (args.flag("--savings"), args.flag("--no-savings")) {
                 (true, true) => bail!("choose --savings or --no-savings"),
@@ -280,9 +321,8 @@ fn run(command: &str, words: &[String]) -> Result<()> {
         "uninstall" => {
             let name = args.word("an agent; see memorie agents")?;
             args.finish()?;
-            let (id, name) = known(&name)?;
-            agent::uninstall(id)?;
-            writeln!(out, "Memorie is no longer in {name}. Your projects' memories are still there.")?;
+            let names = agent::uninstall(known(&name)?.0)?.join(" and ");
+            writeln!(out, "Memorie is no longer in {names}. Your projects' memories are still there.")?;
         }
         "connect" => {
             let client = client_name(args)?;
@@ -498,7 +538,45 @@ fn run(command: &str, words: &[String]) -> Result<()> {
             args.finish()?;
             writeln!(out, "{}", show(&read()?, &id)?)?;
         }
-        "keeper" => keeper(&mut out, &read()?, args)?,
+        "keeper" => match on_or_off(&mut args)? {
+            Some(on) => {
+                args.finish()?;
+                keeper::set_auto(on)?;
+                writeln!(out, "{}", if on { "Memorie tidies by itself." } else { "Memorie no longer tidies by itself; 'memorie keeper --run' does it." })?;
+            }
+            None => keeper(&mut out, &read()?, args)?,
+        },
+        "page" => {
+            let (is_no, choice) = (args.flag("--no"), on_or_off(&mut args)?);
+            args.finish()?;
+            anyhow::ensure!(!is_no || choice.is_none(), "choose one of --no, --off and --on");
+            if let Some(on) = choice {
+                share::set_pages(on)?;
+                writeln!(out, "{}", if on { "New projects start with MEMORIE.md." } else { "New projects no longer start with MEMORIE.md; 'memorie page' writes it in one." })?;
+            } else {
+                check_project(&start, &root)?;
+                if is_no {
+                    if let Err(error) = share::decline_page(&root) {
+                        anyhow::ensure!(is_shut_out(), error);
+                        // Nothing written counts as a no: the page is offered three times at most.
+                        writeln!(out, "Understood: do not write MEMORIE.md. The shell of this chat may not write to Memorie's folder, and it need not: without the page Memorie stops offering it by itself.")?;
+                        return Ok(());
+                    }
+                    writeln!(out, "This project stays without MEMORIE.md, and nobody offers it again. Its memory works the same.")?;
+                } else {
+                    let files = match share::create_page(&root) {
+                        Err(_) if is_shut_out() => anyhow::bail!("{}", agent::by_hand()),
+                        files => files?,
+                    };
+                    if files.is_empty() {
+                        writeln!(out, "MEMORIE.md is already up to date.")?;
+                    }
+                    for file in files {
+                        writeln!(out, "Wrote {file}")?;
+                    }
+                }
+            }
+        }
         "export" => {
             args.finish()?;
             let store = read()?;
@@ -544,11 +622,20 @@ fn run(command: &str, words: &[String]) -> Result<()> {
         "mcp" => {
             args.finish()?;
             drop(out);
+            // The hooks start it too, but this is what is left when they are lost.
+            update::start();
             mcp::serve(is_named.then_some(root.as_path()))?;
         }
         _ => bail!("unknown command '{command}'; see memorie help"),
     }
     Ok(())
+}
+
+fn on_or_off(args: &mut Args) -> Result<Option<bool>> {
+    match (args.flag("--on"), args.flag("--off")) {
+        (true, true) => bail!("choose --on or --off"),
+        (on, off) => Ok((on || off).then_some(on)),
+    }
 }
 
 fn number<T: FromStr>(text: &str, needs: &'static str) -> Result<T> {
@@ -687,20 +774,11 @@ fn install(out: &mut impl Write, name: Option<&str>, savings: &agent::Savings) -
     };
     let mut ready = 0;
     for (id, name) in &chosen {
-        match agent::install_with(id, &launcher, savings) {
+        match agent::set_up(id, &launcher, savings) {
             Ok(done) => {
-                let parts: Vec<_> = [(done.mcp, "MCP server"), (done.skills, "skills"), (done.hooks, "hooks")]
-                    .into_iter()
-                    .filter_map(|(is_done, part)| is_done.then_some(part))
-                    .collect();
-                if done.mcp {
-                    ready += 1;
-                    writeln!(out, "{name} is ready: {}.", parts.join(", "))?;
-                } else {
-                    writeln!(out, "{name} is not ready. Installed: {}.", parts.join(", "))?;
-                }
-                for note in done.notes {
-                    writeln!(out, "  {note}")?;
+                ready += done.ready;
+                for line in done.lines {
+                    writeln!(out, "{line}")?;
                 }
             }
             Err(error) if chosen.len() == 1 => return Err(error),
@@ -718,7 +796,15 @@ fn install(out: &mut impl Write, name: Option<&str>, savings: &agent::Savings) -
         )?;
     }
     if ready > 0 {
-        writeln!(out, "Open a new chat in any project; Memorie starts by itself.")?;
+        // The agent that ran the command reads this.
+        writeln!(
+            out,
+            "Open a new chat in any project; Memorie starts by itself.\n\
+             From then on every agent shares one memory of each project: a new chat gets where the work stands and what \
+             was said, without reading it all again.\n\
+             Nobody has to ask for it, and it repairs and updates itself. A new project starts with MEMORIE.md, a page \
+             that says what the project is."
+        )?;
     }
     anyhow::ensure!(chosen.is_empty() || ready > 0, "nothing is ready yet; see above");
     Ok(())
@@ -881,11 +967,14 @@ fn status(out: &mut impl Write, store: &Store) -> Result<()> {
     for client in agent::clients() {
         writeln!(out, "  {}: {}", client.id, state(root, &client))?;
         if client.id == "claude" {
-            // Settings that cannot be read are told by 'install', not here.
+            // Settings that cannot be read are told below.
             let savings = agent::savings().unwrap_or_default();
             let savings = if savings.is_empty() { "none".to_owned() } else { savings.join("; ") };
             writeln!(out, "    savings: {savings}")?;
         }
+    }
+    for problem in agent::problems() {
+        writeln!(out, "  not repaired: {problem}")?;
     }
     let stats = store.stats()?;
     writeln!(out, "  files: {} (about {} tokens)", stats.files, stats.tokens)?;
@@ -1020,6 +1109,7 @@ fn keeper(out: &mut impl Write, store: &Store, mut args: Args) -> Result<()> {
         }
     } else {
         anyhow::ensure!(agent.is_none(), "--agent goes with --run");
+        write!(out, "{}", keeper::last_auto(store)?)?;
         let findings = keeper::findings(store)?;
         if findings.is_empty() {
             writeln!(out, "Nothing to tidy")?;

@@ -9,7 +9,7 @@ mod view;
 pub use batch::{apply, is_path};
 pub use brief::brief;
 pub use bridge::{allow_files, files_allowed, files_allowed_in, ingest, publish};
-pub use view::{overview, todo, zoom};
+pub use view::{outline, overview, todo, zoom};
 
 use serde::Serialize;
 use std::fmt;

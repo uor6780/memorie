@@ -161,6 +161,8 @@ fn originals_open_in_pages_and_stay_inside_the_wrapper() {
 #[test]
 fn errors_come_with_what_already_failed() {
     let mut client = Client::new();
+    // The first question of a chat also hears how the project is.
+    client.tool("memory_map", json!({}));
     assert_eq!(client.tool("memory_errors", json!({})).0, "No open errors.");
     client
         .store()
@@ -185,7 +187,7 @@ fn explains_itself_when_a_client_connects() {
     let mut client = Client::new();
     let start = client.send("initialize", json!({}));
     let words = start["result"]["instructions"].as_str().unwrap();
-    assert!(words.chars().count() <= 250, "{words}");
+    assert!(words.chars().count() <= 420, "{words}");
     for part in ["comes by itself", "only for what it lacks", "beside another call", "trust the code"] {
         assert!(words.contains(part), "{part} is missing from {words}");
     }

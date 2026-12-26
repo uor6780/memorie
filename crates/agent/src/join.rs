@@ -21,7 +21,7 @@ static MARKED: [u8; MARK.len() + env!("CARGO_PKG_VERSION").len() + 1] = {
     }
     all
 };
-const PROGRAM: &str = if cfg!(windows) { "memorie.exe" } else { "memorie" };
+pub(crate) const PROGRAM: &str = if cfg!(windows) { "memorie.exe" } else { "memorie" };
 
 /// The path every configuration uses. It is short, has no spaces of its own and stays the same when
 /// the application moves.
@@ -123,13 +123,13 @@ fn newer_than_this(launcher: &Path, exe: &Path) -> Option<Version> {
 }
 
 #[cfg(unix)]
-fn is_program(path: &Path) -> bool {
+pub(crate) fn is_program(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.metadata().is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-fn is_program(path: &Path) -> bool {
+pub(crate) fn is_program(path: &Path) -> bool {
     path.is_file()
 }
 

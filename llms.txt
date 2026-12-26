@@ -2,13 +2,13 @@
 
 > Memorie keeps one memory per project, shared by coding agents, on the user's computer. It is a command, an MCP server, hooks and a macOS app, written in Rust, under the Mozilla Public License 2.0.
 
-It keeps nobody's data: there is no account, server or telemetry, each person runs and controls their own copy, and signed updates install themselves unless turned off (`memorie update --off`). It stores prompts, replies, edits, command output, errors and notes in a local SQLite database. Once a day at most it runs `curl` to ask getmemorie.pages.dev for a new version; the request carries nothing about the person or their projects, and the web host sees the connection. The program opens no other network connections. If a project's map is shared (`memorie share`) or a shared one is loaded (`memorie share --get`), it runs the user's `git` to fetch and push the branch `memorie-map`, which holds purposes, links, flows and notes; in a public repository they are public. Text it adds to a chat reaches that agent's provider. It is an early version for macOS 14.5 or later, without an Apple Developer ID signature.
+It keeps nobody's data: there is no account, server or telemetry, each person runs and controls their own copy, and signed updates install themselves unless turned off (`memorie update --off`). It stores prompts, replies, edits, command output, errors and notes in a local SQLite database. Once a day at most it runs `curl` to ask getmemorie.pages.dev for a new version; the request carries nothing about the person or their projects, and the web host sees the connection. The program opens no other network connections. A new project starts with `MEMORIE.md`, a page with what the project is and what its folders are for, without chats or errors; an existing project gets it only if the person says yes, and `memorie page --off` stops it. If a project's map is shared (`memorie share`) or a shared one is loaded (`memorie share --get`), it runs the user's `git` to fetch and push the branch `memorie-map`, which holds purposes, links, flows and notes; in a public repository they are public. Text it adds to a chat reaches that agent's provider. It is an early version for macOS 14.5 or later, without an Apple Developer ID signature.
 
 Install the app, without changing any agent's settings:
 
     curl -fsSL https://getmemorie.pages.dev/install.sh | sh
 
-Connect Claude Code. This changes its user settings, adds hooks and skills, replaces the `general-purpose` subagent with one that has the same tools, skills and connectors, and adds a light one, `memorie-light`, that Claude may choose:
+Connect Claude Code, with the Connect button in the window or this command. This changes its user settings, adds hooks and skills, replaces the `general-purpose` subagent with one that has the same tools, skills and connectors, adds a light one, `memorie-light`, that Claude may choose, and has long chats and subagents compacted earlier (`--no-savings` leaves the subagents and the compaction out):
 
     /Applications/Memorie.app/Contents/MacOS/memorie install claude
 

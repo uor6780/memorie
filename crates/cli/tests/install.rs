@@ -116,7 +116,7 @@ impl Home {
         fn walk(dir: &Path, all: &mut BTreeMap<PathBuf, String>) {
             for entry in fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
-                if path.ends_with(".memorie") || path.ends_with("tools") {
+                if [".memorie", "tools", "calls"].iter().any(|name| path.ends_with(name)) {
                     continue;
                 }
                 if path.is_dir() { walk(&path, all) } else { all.insert(path.clone(), fs::read_to_string(&path).unwrap()); }

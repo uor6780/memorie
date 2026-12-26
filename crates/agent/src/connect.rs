@@ -306,7 +306,7 @@ fn hooks_in(old: Option<String>, agent: Agent, program: Option<&str>) -> Result<
     }
 }
 
-fn is_ours(hook: &Value, agent: Agent) -> bool {
+pub(crate) fn is_ours(hook: &Value, agent: Agent) -> bool {
     hook["command"]
         .as_str()
         .map(|command| command.rsplit_once(PART).filter(|(_, part)| part.parse::<usize>().is_ok()).map_or(command, |(command, _)| command))
@@ -603,7 +603,7 @@ fn object(value: &mut Value) -> Result<&mut Map<String, Value>> {
     value.as_object_mut().context("the configuration is not a JSON object")
 }
 
-fn child<'a>(value: &'a mut Value, key: &str) -> Result<&'a mut Map<String, Value>> {
+pub(crate) fn child<'a>(value: &'a mut Value, key: &str) -> Result<&'a mut Map<String, Value>> {
     object(value)?
         .entry(key)
         .or_insert_with(|| json!({}))

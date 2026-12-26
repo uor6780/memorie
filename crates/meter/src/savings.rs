@@ -10,6 +10,8 @@
 //! A command output that the hook shortened was sent shorter, and so was every
 //! later call until the chat was compacted. The hook noted how long it was.
 //!
+//! A chat that Claude Code compacted because of a window that Memorie set sent less from then on: see `earlier.rs`.
+//!
 //! What it cost is taken off: calls that only used Memorie, agents with every tool that a light one started,
 //! light runs that had to be done again, and all the text Memorie put in
 //! any chat, for as many calls as it stayed there.
@@ -27,10 +29,12 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+use crate::causes::{self, Cause, Now, Type, Waits};
 use crate::cuts::Cuts;
+use crate::earlier::{self, Spared, Step, Windows};
 use crate::read::{self, Call, Session};
 use crate::report::short;
-use crate::totals::{OUTPUT, READ, READ_WHOLE, WRITE, WRITE_1H, median, reported};
+use crate::totals::{OUTPUT, READ_WHOLE, WRITE, WRITE_1H, median, reported};
 
 /// Fewer runs than this on a side are not enough to compare.
 pub const MIN_RUNS: usize = 20;
@@ -46,12 +50,12 @@ const FULL: [&str; 3] = ["claude", "full", "memorie-full"];
 const LIGHT: [&str; 4] =
     ["memorie-light", "memorie-worker", "memorie-explorer", "memorie-general-purpose"];
 /// Fitted to how much real chats grew. Only used for the text Memorie adds.
-const CHARS_PER_TOKEN: f64 = 2.2;
+pub const CHARS_PER_TOKEN: f64 = 2.2;
 
-/// Changes when the cached facts change their meaning.
 /// For the outputs that Memorie shortened. High on purpose, so that it claims less.
 const CUT_CHARS_PER_TOKEN: f64 = 4.0;
-const VERSION: u32 = 4;
+/// Changes when the cached facts change their meaning.
+const VERSION: u32 = 5;
 
 /// What a project, or all of them, spent and saved since Memorie was installed, in tokens.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -60,6 +64,9 @@ pub struct Totals {
     pub spent: u64,
     /// What Memorie avoided less what it added. Negative if it added more.
     pub saved: i64,
+    /// The parts of it: subagents that began light, earlier compaction, shorter outputs, and what Memorie added,
+    /// which is not above 0.
+    pub parts: [i64; 4],
 }
 
 impl Totals {
@@ -108,7 +115,7 @@ pub struct Tokens {
 }
 
 impl Tokens {
-    fn times(self, by: f64) -> Self {
+    pub fn times(self, by: f64) -> Self {
         Tokens {
             sent: self.sent * by,
             weighted: self.weighted * by,
@@ -116,7 +123,7 @@ impl Tokens {
         }
     }
 
-    fn add(&mut self, more: Tokens) {
+    pub fn add(&mut self, more: Tokens) {
         self.sent += more.sent;
         self.weighted += more.weighted;
         self.weighted_reads_whole += more.weighted_reads_whole;
@@ -131,6 +138,13 @@ pub struct Parts {
     /// What was cut from command outputs, on every call that would have carried it (estimated from its length).
     pub shortened: Tokens,
     pub shortened_outputs: usize,
+    /// What calls did not send because Memorie had the chat compacted earlier, less the summary calls and what was
+    /// read again (estimated). Negative if that cost more.
+    pub earlier: Tokens,
+    pub earlier_compactions: usize,
+    /// Already taken off it.
+    pub earlier_summaries: Tokens,
+    pub read_again: Tokens,
     /// Taken off: the starts of agents with every tool that light ones launched.
     pub full_agents: Tokens,
     pub full_agent_runs: usize,
@@ -145,7 +159,7 @@ pub struct Parts {
 
 impl Parts {
     fn net(&self, of: fn(&Tokens) -> f64) -> f64 {
-        of(&self.smaller_starts) + of(&self.shortened) - of(&self.full_agents) - of(&self.done_again) - of(&self.added)
+        of(&self.smaller_starts) + of(&self.shortened) + of(&self.earlier) - of(&self.full_agents) - of(&self.done_again) - of(&self.added)
     }
 }
 
@@ -174,6 +188,10 @@ pub struct Savings {
     pub since: Option<f64>,
     /// Both sides have enough runs to compare them.
     pub comparable: bool,
+    /// Which chats spent the most, and what Memorie does about them now.
+    pub causes: Vec<Cause>,
+    /// Subagents that wrote their context again because it waited too long.
+    pub waits: Waits,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -213,6 +231,15 @@ struct Run {
     added_before: Tokens,
     shortened: Tokens,
     shortened_outputs: usize,
+    /// It has the instructions of an agent of Memorie.
+    ours: bool,
+    model: String,
+    /// How large it was each time it was compacted for its size.
+    full_at: Vec<f64>,
+    /// Its calls, if any was sent after such a compaction since then.
+    steps: Vec<Step>,
+    kind_name: Type,
+    waits: Waits,
     /// Its calls since then: a hash of the id and the tokens of each.
     log: Vec<(u64, u64)>,
 }
@@ -228,6 +255,8 @@ struct Entry {
 struct Cache {
     version: u32,
     since: Option<f64>,
+    /// Each window that Memorie had in the settings.
+    windows: Vec<f64>,
     files: HashMap<String, Entry>,
 }
 
@@ -239,6 +268,9 @@ pub struct Measured {
     /// What each of those folders spent.
     spent: HashMap<String, u64>,
     since: Option<f64>,
+    windows: Windows,
+    causes: causes::Sums,
+    now: Now,
 }
 
 /// Reads the transcripts of the user whose home folder is `home`. Only changed
@@ -263,6 +295,17 @@ fn look(home: &Path, news: bool) -> Measured {
 /// Savings of the user whose home folder is `home`, in all projects or in one.
 pub fn savings(home: &Path, project: Option<&Path>) -> Savings {
     measured(home).of(project)
+}
+
+/// The window that Memorie has now in the settings in `base`, and the person's own.
+fn windows(base: &Path, data: Option<&Path>) -> (Option<f64>, Option<f64>) {
+    let json = |file: &Path| serde_json::from_slice::<serde_json::Value>(&std::fs::read(file).ok()?).ok();
+    let settings = base.join("settings.json");
+    let notes = data.and_then(|data| json(&data.join("savings.json")));
+    let ours = notes.and_then(|notes| notes.get(settings.to_str()?)?["keys"]["autoCompactWindow"].as_f64());
+    // Settings with comments are not read: then the default of Claude Code is taken, or what other chats show.
+    let set = json(&settings).and_then(|settings| settings["autoCompactWindow"].as_f64());
+    (ours, set.filter(|set| Some(*set) != ours))
 }
 
 /// When `memorie install claude` added the savings to the settings in `base`.
@@ -290,7 +333,7 @@ fn measure_with(base: &Path, data: Option<&Path>, news: bool) -> Measured {
         .and_then(|file| std::fs::read(file).ok())
         .and_then(|bytes| serde_json::from_slice::<Cache>(&bytes).ok())
         .filter(|cache| cache.version == VERSION && cache.since == since)
-        .unwrap_or(Cache { version: VERSION, since, files: HashMap::new() });
+        .unwrap_or(Cache { version: VERSION, since, ..Cache::default() });
 
     let root = base.join("projects");
     let mut runs = Vec::new();
@@ -315,7 +358,12 @@ fn measure_with(base: &Path, data: Option<&Path>, news: bool) -> Measured {
             stale.push((path, key, size, changed));
         }
     }
+    let (ours, person) = windows(base, data);
     let mut fresh = false;
+    if let Some(window) = ours.filter(|window| !cache.windows.contains(window)) {
+        cache.windows.push(window);
+        fresh = true;
+    }
     let cuts = data.filter(|_| !stale.is_empty()).map(Cuts::read).unwrap_or_default();
     // In parts, so that only the text of a few files is ever held.
     for part in stale.chunks(64) {
@@ -324,7 +372,7 @@ fn measure_with(base: &Path, data: Option<&Path>, news: bool) -> Measured {
             // One that cannot be read, or is not described yet, is asked again next time.
             let Some((session, _)) = read else { continue };
             let Some(origin) = Origin::of(path) else { continue };
-            let run = facts(&session, origin, since, &cuts);
+            let run = facts(&session, origin, since, &cuts, path);
             runs.extend(run.clone().map(|run| (project_of(&root, path), run)));
             cache.files.insert(key.clone(), Entry { size: *size, changed: *changed, run });
             fresh = true;
@@ -342,12 +390,17 @@ fn measure_with(base: &Path, data: Option<&Path>, news: bool) -> Measured {
     // Two copies may go on differently, so what they spent is told apart call by call.
     let mut spent = HashMap::new();
     let mut seen = std::collections::HashSet::new();
+    let mut causes = causes::Sums::default();
     for (folder, run) in &mut runs {
-        let sum: u64 = std::mem::take(&mut run.log).into_iter().filter(|(id, _)| seen.insert(*id)).map(|(_, tokens)| tokens).sum();
+        let news: Vec<u64> = std::mem::take(&mut run.log).into_iter().filter(|(id, _)| seen.insert(*id)).map(|(_, tokens)| tokens).collect();
+        let sum: u64 = news.iter().sum();
+        causes.add(folder, run.kind_name, news.len(), sum, run.start, run.kind == Kind::Light);
         *spent.entry(folder.clone()).or_default() += sum;
     }
     runs.dedup_by(|(_, a), (_, b)| a.first == b.first);
-    Measured { runs, spent, since }
+    let mut windows = Windows { chats: cache.windows, person, ..Windows::default() };
+    windows.learn(runs.iter().map(|(_, run)| (run.model.as_str(), run.ours, run.full_at.as_slice())));
+    Measured { runs, spent, since, windows, causes, now: Now::read(base, ours.is_some()) }
 }
 
 /// The folder of the project a transcript belongs to.
@@ -373,7 +426,7 @@ fn hash(path: &Path) -> u64 {
     hash_text(&path.to_string_lossy())
 }
 
-fn hash_text(text: &str) -> u64 {
+pub fn hash_text(text: &str) -> u64 {
     text.bytes()
         .fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
 }
@@ -432,7 +485,12 @@ fn weight(call: &Call, hit: f64) -> Tokens {
     let hour = call.hour_share();
     let write = WRITE * (1.0 - hour) + WRITE_1H * hour;
     let of = |read: f64| hit * read + (1.0 - hit) * (plain + (1.0 - plain) * write);
-    Tokens { sent: 1.0, weighted: of(READ), weighted_reads_whole: of(READ_WHOLE) }
+    Tokens { sent: 1.0, weighted: of(call.read_price()), weighted_reads_whole: of(READ_WHOLE) }
+}
+
+/// Price of a new token of `call`.
+pub fn new_price(call: &Call) -> f64 {
+    weight(call, 0.0).weighted
 }
 
 /// Everything that `call` processed.
@@ -447,7 +505,7 @@ fn answered(tokens: f64) -> Tokens {
     Tokens { sent: tokens, weighted: tokens * OUTPUT, weighted_reads_whole: tokens * OUTPUT }
 }
 
-fn facts(session: &Session, origin: Origin, since: Option<f64>, cuts: &Cuts) -> Option<Run> {
+fn facts(session: &Session, origin: Origin, since: Option<f64>, cuts: &Cuts, transcript: &Path) -> Option<Run> {
     let first = session.calls.first()?;
     let start = first.context();
     let kind = origin.kind(session);
@@ -461,6 +519,7 @@ fn facts(session: &Session, origin: Origin, since: Option<f64>, cuts: &Cuts) -> 
     let (mut held, mut before) = (0.0_f64, 0.0_f64);
     let (mut shortened, mut shortened_outputs, mut cut) = (Tokens::default(), 0, 0.0);
     let mut log = Vec::new();
+    let (mut own, mut waits) = (vec![0.0; session.calls.len()], Waits::default());
     // Without that moment, a chat counts from the first sign of Memorie in it.
     let mut met = since.is_some() || session.own_tools > 0;
     for (at, call) in session.calls.iter().enumerate() {
@@ -486,6 +545,9 @@ fn facts(session: &Session, origin: Origin, since: Option<f64>, cuts: &Cuts) -> 
             }
             cut += less;
         }
+        if session.subagent && at > 0 && !is_old(call) {
+            waits.note(&session.calls[at - 1], call);
+        }
         let news = tokens(call.own_chars);
         if at == 0 && kind == Kind::Light {
             held += tokens(call.own_input);
@@ -495,6 +557,7 @@ fn facts(session: &Session, origin: Origin, since: Option<f64>, cuts: &Cuts) -> 
         if at == 0 || crate::sim::starts_over(call, before) {
             held = if kind == Kind::Light { 0.0 } else { own_tools };
         }
+        own[at] = held + news;
         let side = if is_old(call) { &mut added_before } else { &mut added };
         if call.only_own {
             side.add(whole(call));
@@ -506,7 +569,14 @@ fn facts(session: &Session, origin: Origin, since: Option<f64>, cuts: &Cuts) -> 
         held += news + tokens(call.own_input);
         before = call.context();
     }
+    let out: Vec<bool> = session.calls.iter().map(|call| is_old(call) || call.only_own).collect();
     Some(Run {
+        ours: kind == Kind::Light || session.whole || origin.agent.as_deref() == Some("memorie-full"),
+        model: session.model.clone(),
+        full_at: (0..session.calls.len()).filter_map(|at| earlier::full(session, at)).collect(),
+        steps: earlier::steps(session, &own, &out, transcript),
+        kind_name: Type::of(origin.agent.as_deref()),
+        waits,
         kind,
         old: is_old(first),
         full: origin.agent.is_some_and(|name| FULL.contains(&name.as_str())),
@@ -587,11 +657,23 @@ impl Measured {
         };
 
         let mut parts = Parts::default();
+        let mut waits = Waits::default();
         for run in mine() {
+            waits.add(&run.waits);
             parts.added.add(run.added);
             parts.shortened.add(run.shortened);
             parts.shortened_outputs += run.shortened_outputs;
             parts.added_before.add(run.added_before);
+            // One that was done again is a waste as a whole.
+            if !run.handed_back {
+                let is_smaller = run.kind == Kind::Light && !run.old && usual.len() >= MIN_RUNS;
+                let larger = if is_smaller { (replaced(run) - run.start).max(0.0) } else { 0.0 };
+                let Spared { net, compactions, summaries, again } = earlier::spared(&run.steps, &run.model, run.ours, larger, &self.windows);
+                parts.earlier.add(net);
+                parts.earlier_compactions += compactions;
+                parts.earlier_summaries.add(summaries);
+                parts.read_again.add(again);
+            }
             if run.old {
                 continue;
             }
@@ -608,7 +690,7 @@ impl Measured {
         let light = side(mine().filter(is_light));
         let ordinary = side(mine().filter(is_ordinary));
         let known = light.runs > 0 && usual.len() >= MIN_RUNS;
-        let counts = known || parts.shortened.sent > 0.0 || parts.added.sent > 0.0;
+        let counts = known || parts.shortened.sent > 0.0 || parts.added.sent > 0.0 || parts.earlier_compactions > 0;
         let net = |of: fn(&Tokens) -> f64| counts.then(|| parts.net(of));
         let spent = match folder {
             Some(folder) => self.spent.get(folder).copied().unwrap_or_default(),
@@ -617,7 +699,7 @@ impl Measured {
         let saved = parts.net(|part| part.sent).round() as i64;
         Savings {
             spent,
-            percent: Totals { spent, saved }.percent(),
+            percent: Totals { spent, saved, ..Totals::default() }.percent(),
             replaced_start: known.then(|| median(&mut mine().filter(is_light).map(replaced).collect::<Vec<_>>())),
             net_tokens: net(|part| part.sent),
             net_weighted: net(|part| part.weighted),
@@ -627,13 +709,21 @@ impl Measured {
             light,
             ordinary,
             parts,
+            causes: self.causes.largest(folder, spent, &self.now),
+            waits,
         }
     }
 }
 
 impl Savings {
     pub fn totals(&self) -> Totals {
-        Totals { spent: self.spent, saved: self.parts.net(|part| part.sent).round() as i64 }
+        let parts = &self.parts;
+        let light = parts.smaller_starts.sent - parts.full_agents.sent - parts.done_again.sent;
+        Totals {
+            spent: self.spent,
+            saved: parts.net(|part| part.sent).round() as i64,
+            parts: [light, parts.earlier.sent, parts.shortened.sent, -parts.added.sent].map(|part| part.round() as i64),
+        }
     }
 }
 
@@ -690,6 +780,16 @@ pub fn text(found: &Savings) -> Result<String, std::fmt::Error> {
         short(parts.shortened.sent),
         parts.shortened_outputs
     )?;
+    if parts.earlier_compactions > 0 {
+        writeln!(
+            out,
+            "  {} because Memorie had long chats compacted earlier, {} times: what each later call would have sent until Claude Code compacted by itself (estimated), less {} for the summaries and {} for calls that only read again",
+            signed(parts.earlier.sent),
+            parts.earlier_compactions,
+            short(parts.earlier_summaries.sent),
+            short(parts.read_again.sent)
+        )?;
+    }
     for (runs, tokens, what) in [
         (parts.full_agent_runs, parts.full_agents.sent, "agents with every tool that light ones started"),
         (parts.done_again_runs, parts.done_again.sent, "light runs that lacked a tool and were done again"),
@@ -710,7 +810,11 @@ pub fn text(found: &Savings) -> Result<String, std::fmt::Error> {
     if found.since.is_some() && parts.added_before.sent > 0.5 {
         writeln!(out, "Before that day, Memorie added {} that are not in these figures (estimated).", short(parts.added_before.sent))?;
     }
-    writeln!(out, "Not in these figures: earlier compaction and smaller main chats, whose effect is not measured.")?;
+    writeln!(
+        out,
+        "Not in these figures: new chats that carry on from an earlier one, since what they would have read without Memorie cannot be proven."
+    )?;
+    causes::text(&mut out, found)?;
     writeln!(
         out,
         "Subagent runs still on this computer: {} light ({} calls), {} ordinary ({} calls). Light ones are 'memorie-light' and, up to Memorie 0.1.2, its 'general-purpose'.",
@@ -728,7 +832,7 @@ pub fn text(found: &Savings) -> Result<String, std::fmt::Error> {
         )?;
         return Ok(out);
     }
-    writeln!(out, "Before and after, weighted cost with cache reads at x{READ} | x{READ_WHOLE}:")?;
+    writeln!(out, "Before and after, weighted cost with cache reads at their price | whole:")?;
     for (name, before, after) in [
         ("per call, average", (ordinary.call_cost, ordinary.call_cost_reads_whole), (light.call_cost, light.call_cost_reads_whole)),
         ("per run, median", (ordinary.run_cost, ordinary.run_cost_reads_whole), (light.run_cost, light.run_cost_reads_whole)),

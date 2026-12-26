@@ -445,3 +445,15 @@ fn a_name_cannot_write_lines_of_its_own() {
     let text = gather::needed(&store, "Change the parcels, all the parcels: push them", 9_000, 4).unwrap().concat();
     assert!(text.contains("== src/parcels/send.py") && !text.contains("PERSON") && !text.contains('\u{202e}'), "{text}");
 }
+
+/// A part cut out of a long file starts with its own comment and not with the end of it, nor brings the next one's.
+#[test]
+fn a_part_of_a_long_file_comes_with_its_own_comment() {
+    let filler: String = (0..400).map(|n| format!("/// Step {n}.\nfn step_{n}(value: u32) -> u32 {{\n    value + {n}\n}}\n\n")).collect();
+    let text = format!("{filler}/// Rounds down, as the law asks.\nfn round_postage(cents: u32) -> u32 {{\n    cents / 10\n}}\n\n/// Nobody asked for it.\nfn unrelated() {{}}\n");
+    let (_dir, store) = project(&[("src/engine.rs", &text)]);
+    let given = gather::needed(&store, "round_postage in src/engine.rs loses cents", 6_000, 4).unwrap().concat();
+    assert!(given.contains("\n/// Rounds down, as the law asks.\nfn round_postage(cents: u32) -> u32 {\n    cents / 10\n}\n=="), "{given}");
+    assert!(!given.contains("Nobody asked"), "{given}");
+    assert!(given.contains("one in 7 of its definitions"), "{given}");
+}

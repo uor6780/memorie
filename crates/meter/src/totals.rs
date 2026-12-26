@@ -6,7 +6,10 @@ use crate::read::{Call, Session};
 
 /// Price weights against plain input. How a plan's limit counts cache reads is
 /// not published, so every cost is shown with reads at their price and whole.
+/// Reading the cache, on models without a lower price.
 pub const READ: f64 = 0.1;
+/// The same on Opus and Sonnet 5.5 and 5.6.
+pub const READ_LOW: f64 = 0.05;
 pub const READ_WHOLE: f64 = 1.0;
 pub const WRITE: f64 = 1.25;
 pub const WRITE_1H: f64 = 2.0;
@@ -20,6 +23,8 @@ pub struct Totals {
     pub cache_write: f64,
     pub cache_write_1h: f64,
     pub cache_read: f64,
+    /// The same at the price of the model of each call.
+    pub cache_read_cost: f64,
     pub output: f64,
     pub compactions: usize,
 }
@@ -27,16 +32,12 @@ pub struct Totals {
 impl Totals {
     /// Cost in tokens of plain input, with cache reads at their price.
     pub fn cost(&self) -> f64 {
-        self.cost_with(READ)
+        self.input + self.write_cost() + self.cache_read_cost + self.output * OUTPUT
     }
 
     /// The same if the plan counts each token read from cache as a whole one.
     pub fn cost_reads_whole(&self) -> f64 {
-        self.cost_with(READ_WHOLE)
-    }
-
-    pub fn cost_with(&self, read: f64) -> f64 {
-        self.input + self.write_cost() + self.cache_read * read + self.output * OUTPUT
+        self.input + self.write_cost() + self.cache_read * READ_WHOLE + self.output * OUTPUT
     }
 
     pub fn write_cost(&self) -> f64 {
@@ -47,6 +48,12 @@ impl Totals {
     pub fn write(&mut self, tokens: f64, hour: f64) {
         self.cache_write += tokens;
         self.cache_write_1h += tokens * hour;
+    }
+
+    /// Adds tokens read from the cache, as `call` pays for them.
+    pub fn read(&mut self, tokens: f64, call: &Call) {
+        self.cache_read += tokens;
+        self.cache_read_cost += tokens * call.read_price();
     }
 
     pub fn context_per_call(&self) -> f64 {
@@ -61,7 +68,7 @@ pub fn reported<'a>(sessions: impl IntoIterator<Item = &'a Session>) -> Totals {
         total.calls += 1.0;
         total.input += call.input;
         total.write(call.cache_write, call.hour_share());
-        total.cache_read += call.cache_read;
+        total.read(call.cache_read, call);
         total.output += call.output;
     }
     total
@@ -152,7 +159,7 @@ pub fn pauses(sessions: &[Session]) -> Vec<Pause> {
             let lost = before.context() - call.cache_read;
             pause.misses += 1;
             pause.rewritten += lost;
-            pause.extra_cost += lost * (WRITE + (WRITE_1H - WRITE) * call.hour_share() - READ);
+            pause.extra_cost += lost * (WRITE + (WRITE_1H - WRITE) * call.hour_share() - call.read_price());
         }
     }
     all
@@ -194,9 +201,9 @@ pub fn kinds(sessions: &[Session]) -> [Kind; 2] {
 }
 
 /// Median context after a real compaction without the fixed prefix, if there are enough.
-pub fn after_compaction(sessions: &[Session], chars_per_token: f64) -> Option<f64> {
+pub fn after_compaction<'a>(sessions: impl IntoIterator<Item = &'a Session>, chars_per_token: f64) -> Option<f64> {
     let mut sizes: Vec<f64> = sessions
-        .iter()
+        .into_iter()
         .flat_map(|s| {
             let fixed = fixed_prefix(&s.calls[0], chars_per_token);
             s.calls

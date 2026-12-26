@@ -57,25 +57,32 @@ a project map that you share, or join, goes to that project's Git repository.
 
 ## Start
 
-For macOS 14.5 or later, in a terminal:
+For macOS 14.5 or later. No terminal needed:
+
+1. [Download Memorie.dmg](https://getmemorie.pages.dev/Memorie.dmg), drag it to Applications and open it. Apple has not signed it, so allow the
+   first opening in System Settings, Privacy & Security, Open Anyway.
+2. Press **Connect** for Claude in Memorie's window, once for every project. If Claude Desktop is open, quit it and open it again.
+3. Start a new chat in the Code tab of Claude Desktop, or in Claude Code.
+
+**Or in a terminal,** without that warning. This line does steps 1 and 2:
 
 ```sh
-curl -fsSL https://getmemorie.pages.dev/install.sh | sh
+curl -fsSL https://getmemorie.pages.dev/install.sh | sh -s -- --connect claude
 ```
 
-It checks the download's checksum, puts Memorie in Applications and connects no agent. macOS does not mark terminal
-downloads, so the app opens without its warning. Then connect Claude Code, once for every project:
-
-```sh
-/Applications/Memorie.app/Contents/MacOS/memorie install claude
-```
-
-Start a new chat in any Git project and it appears in Memorie. `uninstall claude` in place of `install claude` takes the connection
-back out. To do both steps at once, end the first line with `sh -s -- --connect claude`. New versions then install themselves.
-
-**Or with the disk image:** [download Memorie.dmg](https://getmemorie.pages.dev/Memorie.dmg), drag it to Applications and open it. Apple
-has not signed it, so allow the first opening in System Settings, Privacy & Security, Open Anyway. You can also
+It checks the download's checksum. Leave out ` -s -- --connect claude` to install without connecting anything. You can also
 [build it from source](docs/usage.md#install-from-source).
+
+## From then on
+
+- **In a new project,** Claude starts by creating `MEMORIE.md`, a page that says what the project is and how any agent carries it on. The project
+  appears in Memorie by itself.
+- **In a project you already have,** the memory works without the page. Claude offers it, and a no is remembered.
+- **By itself,** Memorie records the work, describes files from their own first words, tidies repeated notes once a day at most, and repairs and updates
+  itself.
+- **Still yours to decide:** sharing a map, erasing a project, and anything that costs money.
+
+[What is in the page, and how to turn each thing off](docs/usage.md#what-happens-by-itself).
 
 ## Share the map with your team
 
@@ -92,7 +99,8 @@ Claude keeps every tool, skill and connector, and so do its general subagents. M
 
 - **A light subagent, `memorie-light`,** for work that needs only files, the shell, the web and the memory. Its first call is about 9,650
   tokens against 26,800 in a large setup. Claude chooses when to use it.
-- **Earlier compaction** of long chats and subagents.
+- **Earlier compaction** of long chats and subagents. What was asked, the files changed and the last checks come back after it. In a large chat that
+  turns to another job, Claude may suggest a new one, once.
 - **Shorter command output,** with the original kept in the memory.
 
 What you save depends on your work. The app shows your own tokens spent and saved, [counted from your chats](docs/usage.md#your-own-numbers), and

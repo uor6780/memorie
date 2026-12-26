@@ -104,7 +104,7 @@ fn every_tool() -> Value {
         },
         {
             "name": "memory_learn",
-            "description": "Save what you learned. Paths from the root; purpose up to 160 characters, why 200.",
+            "description": "Save what you learned. Paths from the root; A purpose is cut at 160 characters, a why at 200.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "batch": {
@@ -255,9 +255,10 @@ pub fn carry_on(store: &Store, author: &str, arguments: &Value) -> Option<String
     }
     let about = arguments["query"].as_str().or_else(|| arguments["target"].as_str());
     // The agent asked for something else, which must not be lost if this fails.
-    let start = agent::carry::text(store, None, None).ok().flatten()?;
+    let start = agent::carry::text(store, None, None).ok().flatten();
     let more = about.and_then(|about| agent::carry::text(store, None, Some(about)).ok().flatten());
-    Some([Some(start), more].into_iter().flatten().collect::<Vec<_>>().join("\n\n"))
+    let parts: Vec<String> = [agent::on_page(store), start, more].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// Answers from the files as they are now. Slightly old results are better than none.

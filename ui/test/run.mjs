@@ -1,5 +1,5 @@
 /* Drives the interface in a headless Chrome shell: node ui/test/run.mjs [folder for captures]
-   CHROME sets another browser, and ONLY=moving, ONLY=camera, ONLY=steady, ONLY=tidy, ONLY=theme or ONLY=home runs just that part. The page is served from memory with the fixture in place of the app's data.js. */
+   CHROME sets another browser, and ONLY=moving, ONLY=camera, ONLY=steady, ONLY=tidy, ONLY=theme, ONLY=home or ONLY=join runs just that part. The page is served from memory with the fixture in place of the app's data.js. */
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync} from 'node:fs';
@@ -39,6 +39,38 @@ const last = async () => JSON.stringify(await js('sent.at(-1)')), seen = sel => 
 
 
 const key = async (k, code, modifiers) => { for (const type of ['rawKeyDown','keyUp']) await cdp('Input.dispatchKeyEvent', {type, key:k, code, windowsVirtualKeyCode:k.toUpperCase().charCodeAt(0), modifiers}); };
+
+/* A project that an agent starts shows by itself, and Claude is connected from the window only when the person asks. */
+async function joins() {
+  const size = (width, height) => cdp('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor:shots ? 3 : 1, mobile:false}), set = value => cdp('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme', value}]});
+  const about = 'About%0ASells tickets for a small cinema.%0A%0AWhat is where%0A- src: the shop and its payments%0A- docs: how the printer works', sheet = `MEMORIE.md|0.05|210 B|0||0|${about}|`;
+  const add = (raw, id = 'fresh') => js(`(() => { const p = {id:${JSON.stringify(id)}, kind:'folder', name:'cinema', root:'~/Work/cinema', missing:false, sizes:{'':'210 B'}, failing:[], used:null, spent:null, saved:null, purposes:[{subject:'file:src/shop.ts', purpose:'Sells a ticket and prints it', author:'automatic', old:false}], relations:[], flows:[], raw:${JSON.stringify(raw)}}; memorieUpdate([...MEMORIE.filter(m => m.id !== p.id), p].map(m => structuredClone(m))); memorieOpened(p.id); })()`);
+  const cards = () => js('[...document.querySelectorAll(".hc-name")].map(e => e.textContent).join()'), listed = () => js('[...document.querySelectorAll("#list b")].map(e => e.textContent).join()');
+  for (const theme of ['light','dark']) { await set(theme); await size(1240,800); await open('few','#home'); await wait(1800);
+    const top = await js('document.querySelector("main").scrollTop = 40, document.querySelector("main").scrollTop'); await add(sheet);
+    await check(`${theme}: a new project comes to Home and the sidebar by itself`, async () => /cinema/.test(await cards()) && /cinema/.test(await listed())); check('without leaving the page', await js('location.hash') === '#home' && await js('document.querySelector("main").scrollTop') === top);
+    if (theme === 'light') { check('the cards there slide to their new place', await js('[...document.querySelectorAll(".hc-grid li")].some(e => e.style.transform)')); await wait(120); await shot('join-0-arriving'); }
+    await wait(1500); check('and rest there', !(await js('[...document.querySelectorAll(".hc-grid li")].some(e => e.style.transform)'))); await js('document.querySelector("main").scrollTop = 0'); await wait(200); await shot(`join-1-${theme}-home`);
+    await add(`${sheet}\nsrc/shop.ts|2|3 KB|1|C|0|Sells a ticket|pay.ts\nsrc/pay.ts|1|2 KB|1|C|0|Takes the money|\npackage.json|1|1 KB|1|C|0|Starts it|`); await wait(1500); await shot(`join-2-${theme}-growing`);
+    await js('location.hash = "project/fresh?node=src/shop.ts"'); await check('what Memorie read by itself is not said by an agent', async () => await js('document.querySelector(".card .about small")?.textContent') === 'Read from the files by Memorie'); await wait(1200); await shot(`join-9-${theme}-automatic`); await js('location.hash = "home"'); await wait(600);
+    await add(sheet); await js('location.hash = "project/fresh"'); await till('!!document.querySelector(\'#world .n[data-id="MEMORIE.md"]\')'); await wait(1500); await shot(`join-3-${theme}-map`);
+    await js('location.hash = "project/fresh?node=MEMORIE.md"'); await check(`${theme}: MEMORIE.md opens with its text`, async () => /What is where\n- src: the shop/.test(await js('document.querySelector(".card .last")?.innerText || ""')), async () => JSON.stringify(await js('document.querySelector(".card .last")?.innerText || ""'))); check('and its own mark', await js('!!document.querySelector(".card header use[href=\'#i-memorie\']")')); await wait(900); await shot(`join-4-${theme}-text`); }
+  await open('race','#project/driftmap'); await wait(1500); await js('memorieUpdate(MEMORIE.map(m => ({...structuredClone(m), raw:m.raw+"\\nnew.ts|1|1 KB|1|C|0|New|"})))'); await add(sheet); await check('a map being arranged does not hold a new project back', async () => /cinema/.test(await listed()));
+  const LONG = 'I have just installed Memorie, a free app that gives all my agents one memory of my projects, so that new chats carry on where the last one stopped and need fewer tokens. Please connect it by running this command:\n\nmemorie install claude\n\nIt adds a local MCP server, skills, hooks and two subagents to Claude Code, and has long chats compacted earlier. If I have Claude Desktop, its chats get the server too. It changes only settings of my account, no project. `memorie uninstall claude` undoes it.\n\nThen tell me in one line if it went well.';
+  const agents = (...ready) => js(`memorieConnect({agents:[MEMORIE_CONNECT.agents[0], {...MEMORIE_CONNECT.agents[0], id:'claude-desktop', name:'Claude Desktop chats', auto:'memorie install claude-desktop'}, ...MEMORIE_CONNECT.agents.filter(a => !/^claude/.test(a.id)).slice(0)].map(a => ({...a, auto:a.id === 'claude' ? ${JSON.stringify(LONG)} : a.auto, detected:a.detected || a.id === 'claude-desktop', installed:${JSON.stringify(ready)}.includes(a.id)}))})`);
+  const head = () => js('document.querySelector("#start h2").textContent'), words = () => js('document.querySelector(".cn-say p").textContent'), state = () => js('document.querySelector(".cn-state").textContent'), asked = () => js('sent.filter(m => m.cmd === "connect").length');
+  for (const theme of ['light','dark']) for (const [w,h] of [[1240,800],[860,560]]) { const at = `${theme} ${w}`; await set(theme); await size(w,h); await open('none'); await js('document.querySelector(".cn-join")?.id'); await agents(); await wait(1500);
+    await check(`${at}: the whole text is shown`, async () => await js('document.querySelector(".cn-text").textContent') === LONG); await check('Connect names what it sets up', async () => /Claude Code and Claude Desktop chats/.test(await words()) && /new Claude chat, in the Code tab/.test(await words()), words); check('nothing is asked before the click', await asked() === 0);
+    const out = await js(`(() => { const m = document.querySelector('main').getBoundingClientRect(), c = document.querySelector('.cn').getBoundingClientRect(), b = document.querySelector('.cn-join').getBoundingClientRect(); return c.bottom <= m.bottom && c.top >= m.top && c.right <= m.right && b.width > 60; })()`); check(`${at}: it fits`, out); await shot(`join-5-${theme}-${w}-connect`);
+    await click('.cn-join'); await check('the click asks the app', async () => await last() === '{"cmd":"connect","agents":["claude","claude-desktop"]}', last); check('once', await js('document.querySelector(".cn-join").disabled') && await state() === 'Connecting'); await wait(300); await shot(`join-6-${theme}-${w}-connecting`);
+    await agents('claude-desktop'); await js('memorieConnected([{id:"claude",ready:false,started:true,why:""},{id:"claude-desktop",ready:true,started:true,why:""}])'); await check('half done is told plainly', async () => /is not ready yet\. Open it once/.test(await state()) && await js('document.querySelector(".cn-join").textContent') === 'Try again', state); await wait(300); await shot(`join-7-${theme}-${w}-half`);
+    await click('.cn-join'); await check('trying again asks only for what is missing', async () => await last() === '{"cmd":"connect","agents":["claude"]}', last); await agents('claude','claude-desktop'); await js('memorieConnected([{id:"claude",ready:true,started:true,why:""}])');
+    await check('done says what to do next', async () => await head() === 'Claude Code is connected' && /Open a new chat/.test(await words()) && !(await seen('.cn-join')), words); await wait(300); await shot(`join-8-${theme}-${w}-done`); }
+  await open('none'); await agents(); await click('.cn-join'); await agents('claude','claude-desktop'); await js('memorieConnected([{id:"claude",ready:true,started:true,why:""},{id:"claude-desktop",ready:true,started:true,why:""}])'); await check('both at once say to quit Claude', async () => /Quit Claude and open it again/.test(await words()), words);
+  await open('none'); await agents(); await click('.cn-join'); await js('memorieConnected([{id:"claude",ready:false,started:false,why:"<b>~/.claude</b> is not a folder"}])'); await check('a reason is shown as text', async () => /was not connected\. <b>/.test(await state()), state);
+  await open('none'); await agents(); await click('[data-mode=manual]'); await check('setting it up by hand has no Connect', async () => !(await seen('.cn-join'))); await click('[data-mode=auto]'); await click('.cn-logos [data-agent=codex]'); await check('nor has another agent', async () => !(await seen('.cn-join')));
+  await size(1440,900);
+}
 
 /* The button only asks: the app changes the window, and the page follows the window. */
 async function themes() {
@@ -231,6 +263,7 @@ try {
   if (!process.env.ONLY || process.env.ONLY === 'steady') await steady();
   if (!process.env.ONLY || process.env.ONLY === 'tidy') await tidy();
   if (!process.env.ONLY || process.env.ONLY === 'home') await atHome();
+  if (!process.env.ONLY || process.env.ONLY === 'join') await joins();
 } catch (e) { failed.push(e.message); console.error(e); }
 check('no console errors', !problems.length, [...new Set(problems)].join('\n'));
 ws.close(); chrome.kill(); server.close(); await wait(300); rmSync(home, {recursive:true, force:true, maxRetries:5});

@@ -24,11 +24,12 @@ const BUDGET: &str = "skillListingBudgetFraction";
 const SKILLS: &str = "skillOverrides";
 /// Claude Code accepts no smaller window.
 const LEAST: u64 = 100_000;
-/// Compaction starts about 33,000 tokens below the window, and one near the end of a chat is a loss, so it
-/// is late enough for that to be rare. Replaying 30 days of real chats, none lost with these. A chat that
-/// starts above them compacts when Claude Code decides, near 367,000 tokens: a window over 400,000 would
-/// delay that and cost more, and a smaller one made some of those chats dearer.
-const WINDOWS: [(u64, u64); 2] = [(60_000, 260_000), (85_000, 300_000)];
+/// The largest start and the window for it. Compaction begins about 33,000 tokens below the window, and one near the
+/// end of a chat is a loss. Chosen by replaying 30 days of real chats and subagents with what was really read again
+/// after a compaction: these save tokens, and chats and subagents together cost no more by price than leaving it to
+/// Claude Code (which compacts near 367,000 tokens). Smaller windows cost more. Above the last start nothing is set.
+/// It also reaches every type of subagent, and one that its own file compacts earlier stays so.
+const WINDOWS: [(u64, u64); 2] = [(85_000, 260_000), (140_000, 300_000)];
 /// The chats of these days tell how big the start is.
 const RECENT_DAYS: u64 = 14;
 /// What to do besides connecting the memory. Only Claude Code has them.
@@ -150,6 +151,16 @@ pub(crate) fn is_off(file: &Path, savings: &Savings) -> Result<bool> {
         Some(on) => !on,
         None => written(file)?["off"] == true,
     })
+}
+
+/// The settings file is gone, so the person deleted none of its settings one by one.
+pub(crate) fn forget_keys(file: &Path) -> Result<()> {
+    let mut known = written(file)?;
+    if known.get("keys").is_some() {
+        known["keys"] = json!({});
+        note(file, Some(known))?;
+    }
+    Ok(())
 }
 
 /// Takes them out and remembers it, so that an update does not bring them back.
@@ -336,8 +347,8 @@ mod tests {
     #[test]
     fn the_window_leaves_room_after_the_start() {
         for (start, window) in [
-            (None, None), (Some(15_000), Some(260_000)), (Some(60_000), Some(260_000)), (Some(60_001), Some(300_000)),
-            (Some(85_000), Some(300_000)), (Some(85_001), None), (Some(200_000), None),
+            (None, None), (Some(15_000), Some(260_000)), (Some(85_000), Some(260_000)), (Some(85_001), Some(300_000)),
+            (Some(140_000), Some(300_000)), (Some(140_001), None), (Some(200_000), None),
         ] {
             assert_eq!(window_for(start), window, "{start:?}");
         }

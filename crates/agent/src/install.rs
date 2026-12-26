@@ -5,7 +5,7 @@ use crate::{
     Agent,
     clients::{Shape, known_names, program, shape},
     connect::{self as hooks, add_codex_server, is_program, read, read_json, remove, write},
-    jsonc,
+    jsonc, repair,
     savings::{self, Savings},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -27,7 +27,7 @@ pub struct Installed {
 
 const NAME: &str = "memorie";
 const FOREIGN: &str = "Claude Code already has another server named 'memorie'; rename it and try again";
-const SKILLS: [(&str, &str); 3] = [
+pub(crate) const SKILLS: [(&str, &str); 3] = [
     ("memorie", include_str!("../../../skills/memorie/SKILL.md")),
     ("memorie-map", include_str!("../../../skills/memorie-map/SKILL.md")),
     ("memorie-share", include_str!("../../../skills/memorie-share/SKILL.md")),
@@ -58,7 +58,7 @@ fn claude_state() -> Result<PathBuf> {
 }
 
 /// The account's MCP settings and the key that holds the servers.
-fn server_file(id: &str) -> Result<Option<(PathBuf, &'static str)>> {
+pub(crate) fn server_file(id: &str) -> Result<Option<(PathBuf, &'static str)>> {
     let home = home()?;
     let pick = |folder: &str, names: [&str; 2]| {
         let folder = home.join(folder);
@@ -105,7 +105,7 @@ fn server_file(id: &str) -> Result<Option<(PathBuf, &'static str)>> {
 }
 
 /// The folder where the agent looks for the account's skills.
-fn skills_folder(id: &str) -> Result<Option<PathBuf>> {
+pub(crate) fn skills_folder(id: &str) -> Result<Option<PathBuf>> {
     let home = home()?;
     Ok(Some(match id {
         "claude" => claude_folder()?.join("skills"),
@@ -118,7 +118,7 @@ fn skills_folder(id: &str) -> Result<Option<PathBuf>> {
     }))
 }
 
-fn hooks_file(agent: Agent) -> Result<PathBuf> {
+pub(crate) fn hooks_file(agent: Agent) -> Result<PathBuf> {
     Ok(match agent {
         Agent::Claude => claude_folder()?.join("settings.json"),
         Agent::Codex => base("CODEX_HOME", ".codex")?.join("hooks.json"),
@@ -126,21 +126,21 @@ fn hooks_file(agent: Agent) -> Result<PathBuf> {
 }
 
 /// Where Claude Code looks for the account's subagents.
-fn helpers_folder() -> Result<PathBuf> {
+pub(crate) fn helpers_folder() -> Result<PathBuf> {
     let folder = claude_folder()?.join("agents");
     check_place(&folder)?;
     Ok(folder)
 }
 
 /// Checked for links that lead elsewhere.
-fn claude_settings() -> Result<PathBuf> {
+pub(crate) fn claude_settings() -> Result<PathBuf> {
     let path = hooks_file(Agent::Claude)?;
     check_place(&path)?;
     Ok(path)
 }
 
 /// Links are followed only inside the home folder, or the folder the person chose for the agent.
-fn check_place(path: &Path) -> Result<()> {
+pub(crate) fn check_place(path: &Path) -> Result<()> {
     let mut allowed = vec![home()?];
     allowed.extend(
         ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "APPDATA"].iter().filter_map(env::var_os).map(PathBuf::from),
@@ -185,6 +185,61 @@ pub fn install(id: &str, launcher: &Path) -> Result<Installed> {
 
 /// The same, choosing which savings Claude Code gets.
 pub fn install_with(id: &str, launcher: &Path, savings: &Savings) -> Result<Installed> {
+    install_beside(id, launcher, savings, None)
+}
+
+/// What a person reads after `set_up`, a line for each thing to know.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct SetUp {
+    /// How many agents have the memory now.
+    pub ready: usize,
+    pub lines: Vec<String>,
+}
+
+/// Claude Code and the chats of Claude Desktop are one Claude for most people.
+fn partner(id: &str) -> Option<&'static str> {
+    match id {
+        "claude" => Some("claude-desktop"),
+        "claude-desktop" => Some("claude"),
+        _ => None,
+    }
+}
+
+/// Installs Memorie in `id`. Claude Code and Claude Desktop are set up together when both are on this computer,
+/// except the one the person took Memorie out of. `launcher` is what `install_launcher` or `launcher` returns.
+pub fn set_up(id: &str, launcher: &Path, savings: &Savings) -> Result<SetUp> {
+    let mut all = SetUp::default();
+    all.add(known_name(id)?, install_with(id, launcher, savings)?);
+    let is_here = |other: &str| crate::clients().iter().any(|client| client.id == other && client.detected);
+    if let Some(other) = partner(id).filter(|other| is_here(other) && !repair::was_removed(other)) {
+        // One the person had asked for by its name stays when the other goes.
+        let is_own = installed(other) && !repair::came_with(other, id);
+        let done = if is_own { install(other, launcher) } else { install_beside(other, launcher, &Savings::default(), Some(id)) };
+        match done {
+            Ok(done) => all.add(known_name(other)?, done),
+            Err(error) => all.lines.push(format!("{} is not ready: {error:#}.", known_name(other)?)),
+        }
+    }
+    Ok(all)
+}
+
+impl SetUp {
+    fn add(&mut self, name: &str, done: Installed) {
+        let parts: Vec<_> = [(done.mcp, "MCP server"), (done.skills, "skills"), (done.hooks, "hooks")]
+            .into_iter()
+            .filter_map(|(is_done, part)| is_done.then_some(part))
+            .collect();
+        self.ready += usize::from(done.mcp);
+        self.lines.push(if done.mcp {
+            format!("{name} is ready: {}.", parts.join(", "))
+        } else {
+            format!("{name} is not ready. Installed: {}.", parts.join(", "))
+        });
+        self.lines.extend(done.notes.into_iter().map(|note| format!("  {note}")));
+    }
+}
+
+fn install_beside(id: &str, launcher: &Path, savings: &Savings, with: Option<&str>) -> Result<Installed> {
     savings.check()?;
     let name = known_name(id)?;
     let exe = hooks::text(launcher)?;
@@ -220,17 +275,10 @@ pub fn install_with(id: &str, launcher: &Path, savings: &Savings) -> Result<Inst
         })
         .transpose()?;
 
-    if id == "claude" {
-        match add_to_claude(&file, exe) {
-            Ok(()) => done.mcp = true,
-            Err(error) => done.notes.push(format!("The MCP server is not connected: {error:#}")),
-        }
-    } else {
-        let old = read(&file)?.unwrap_or_default();
-        let new = with_server(id, key, &old, exe)
-            .with_context(|| format!("{} was not changed", file.display()))?;
-        write(&file, &new)?;
-        done.mcp = true;
+    match add_server(id, &file, key, exe) {
+        Ok(()) => done.mcp = true,
+        Err(error) if id == "claude" => done.notes.push(format!("The MCP server is not connected: {error:#}")),
+        Err(error) => return Err(error),
     }
     if let Some(folder) = skills {
         for (skill, text) in SKILLS {
@@ -251,11 +299,25 @@ pub fn install_with(id: &str, launcher: &Path, savings: &Savings) -> Result<Inst
     }
     match id {
         "codex" => done.notes.push("Codex asks once to trust Memorie's hooks: open /hooks and accept them.".into()),
-        "claude-desktop" => done.notes.push("Quit Claude and open it again. Its Code tab uses 'memorie install claude'.".into()),
+        "claude-desktop" => done.notes.push("Quit Claude Desktop and open it again, so that its chats use Memorie too.".into()),
         "amp" => done.notes.push("Approve it once: amp mcp approve memorie".into()),
         _ => {}
     }
+    // Only the repairs need it.
+    if let Err(error) = repair::note_install(id, exe, with) {
+        done.notes.push(format!("Memorie could not note what it installed, so it cannot repair it by itself: {error:#}"));
+    }
     Ok(done)
+}
+
+/// Adds or updates the MCP server in the account's settings.
+pub(crate) fn add_server(id: &str, file: &Path, key: &str, exe: &str) -> Result<()> {
+    if id == "claude" {
+        return add_to_claude(file, exe);
+    }
+    let old = read(file)?.unwrap_or_default();
+    let new = with_server(id, key, &old, exe).with_context(|| format!("{} was not changed", file.display()))?;
+    write(file, &new)
 }
 
 fn set_savings(settings: &Path, wanted: &Savings) -> Result<Vec<String>> {
@@ -276,9 +338,23 @@ pub fn savings() -> Result<Vec<String>> {
     savings::active(&claude_settings()?, &helpers_folder()?)
 }
 
-/// Removes exactly what `install` added.
-pub fn uninstall(id: &str) -> Result<()> {
+/// Removes exactly what `install` added, also from the partner that `set_up` brought with it.
+/// Returns the names of those it left.
+pub fn uninstall(id: &str) -> Result<Vec<&'static str>> {
+    let other = partner(id).filter(|other| repair::came_with(other, id));
+    let mut names = vec![known_name(id)?];
+    let outcome = uninstall_one(id, None);
+    if let Some(other) = other {
+        uninstall_one(other, Some(id))?;
+        names.push(known_name(other)?);
+    }
+    outcome.map(|()| names)
+}
+
+fn uninstall_one(id: &str, with: Option<&str>) -> Result<()> {
     known_name(id)?;
+    // First, so that nothing puts back what is left when this stops halfway.
+    repair::note_uninstall(id, with)?;
     let Some((file, key)) = server_file(id)? else { return Ok(()) };
     check_place(&file)?;
     let home = home()?;
@@ -347,7 +423,7 @@ pub fn installed(id: &str) -> bool {
     }
 }
 
-fn is_our_skill(name: &str, text: &str) -> bool {
+pub(crate) fn is_our_skill(name: &str, text: &str) -> bool {
     text.trim_start().starts_with(&format!("---\nname: {name}\n")) && (text.contains("memory_") || text.contains("memorie share"))
 }
 
@@ -470,7 +546,7 @@ fn table(text: &str, header: &str, is_prefix: bool) -> Option<(usize, usize, boo
     start.map(|start| (start, end, ours))
 }
 
-fn valid_toml(text: &str) -> Result<toml::Table> {
+pub(crate) fn valid_toml(text: &str) -> Result<toml::Table> {
     text.parse().map_err(|error: toml::de::Error| anyhow::anyhow!("it is not valid TOML: {}", error.message()))
 }
 
@@ -524,7 +600,7 @@ fn without_codex_table(old: &str) -> String {
 }
 
 /// Our lines under `extensions:`.
-fn goose_entry(text: &str) -> Option<(usize, usize, bool)> {
+pub(crate) fn goose_entry(text: &str) -> Option<(usize, usize, bool)> {
     let (mut at, mut inside, mut start, mut end, mut depth, mut ours) = (0, false, None, 0, 0, false);
     for line in text.split_inclusive('\n') {
         let indent = line.len() - line.trim_start().len();

@@ -1,7 +1,10 @@
 //! Measures what agents really spend, from their own local transcripts, and
 //! replays those sessions to estimate what a change would save.
 
+mod causes;
 mod cuts;
+mod earlier;
+mod plan;
 mod read;
 mod report;
 mod savings;
@@ -12,13 +15,19 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
 
+pub use causes::{Cause, Waits};
 pub use read::folder_name;
 pub use savings::{MIN_RUNS, Measured, Parts, Savings, Side, Tokens, Totals, known, line, measured, savings};
 
 const HELP: &str = "memorie usage [--days N] [--project DIR] [--simulate | --savings] [--json]
 Reads the local Claude Code transcripts and counts the calls of the last N days (default 7).
 --project DIR  only the sessions of that folder
---simulate     replay them under each way of saving
+--simulate     replay them under each way of saving, or under yours:
+    --window W   compact with this window, for all or by type: main=260000,agents=200000,claude=150000
+    --start S    begin with this many tokens, the same way: agents=19000
+    --back C     characters given to a chat after each compaction
+    --again N    calls repeated after each compaction
+    --by-start   by how large the chats start instead of by type
 --savings      tokens spent and saved since Memorie was installed, over every transcript still on disk
 --json         numbers for a program";
 
@@ -47,6 +56,7 @@ struct Options {
     days: Option<u64>,
     project: Option<PathBuf>,
     simulate: bool,
+    plan: plan::Plan,
     savings: bool,
     json: bool,
 }
@@ -61,7 +71,8 @@ pub fn command(args: &[String]) -> anyhow::Result<String> {
 }
 
 fn run(base: &Path, data: Option<&Path>, args: &[String]) -> anyhow::Result<String> {
-    let mut options = Options { days: None, project: None, simulate: false, savings: false, json: false };
+    let mut options = Options { days: None, project: None, simulate: false, plan: plan::Plan::default(), savings: false, json: false };
+    let mut planned = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -81,9 +92,16 @@ fn run(base: &Path, data: Option<&Path>, args: &[String]) -> anyhow::Result<Stri
             "--savings" => options.savings = true,
             "--json" => options.json = true,
             "--help" | "-h" => return Ok(HELP.to_string()),
+            "--window" | "--start" | "--back" | "--again" | "--by-start" => {
+                let value = if arg == "--by-start" { None } else { args.next() };
+                options.plan.take(arg, value)?;
+                planned = true;
+            }
             other => bail!("unknown option '{other}'\n{HELP}"),
         }
     }
+    ensure!(!planned || options.simulate, "--window, --start, --back and --again go with --simulate");
+    ensure!(!planned || !options.plan.is_empty(), "say what to try: --window, --start or both");
     if options.savings {
         ensure!(
             options.days.is_none() && !options.simulate,
@@ -107,7 +125,9 @@ fn run(base: &Path, data: Option<&Path>, args: &[String]) -> anyhow::Result<Stri
             format!("No sessions with model calls in the last {days} days.")
         });
     }
-    if options.simulate {
+    if planned {
+        plan::text(&loaded, days, &options.plan, options.json)
+    } else if options.simulate {
         report::simulation(&loaded, days, options.json)
     } else {
         report::usage(&loaded, days, options.json)

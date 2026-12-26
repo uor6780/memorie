@@ -3,6 +3,7 @@
 use crate::{computer, slips, transcript::is_from_person, warned, words};
 use anyhow::Result;
 use digest::shorten;
+use gather::{open_part, open_text};
 use rusqlite::{OptionalExtension, params};
 use std::{
     collections::HashSet,
@@ -26,8 +27,10 @@ pub struct State {
     pub done: Vec<String>,
     /// The last checks with their result, and the errors still open.
     pub checks: Vec<String>,
-    /// The end of the last reply of the last chat, as the agent wrote it: an agent's word, not the person's.
+    /// The end of the last reply of the chat whose work goes on, as the agent wrote it: an agent's word, not the person's.
     pub last_reply: Option<String>,
+    /// That reply is of an earlier chat, where the work is. The last one was a question or a small task.
+    pub is_earlier: bool,
     /// What is unfinished: todos, uncommitted files, a chat cut off in the middle.
     pub left: Vec<String>,
     /// Commands that this computer refused in earlier chats, and what worked after.
@@ -98,13 +101,17 @@ pub fn now(store: &Store, current: Option<&str>) -> Result<State> {
     let asked = AHEAD.lock().ok().and_then(|mut ahead| ahead.take_if(|(root, _)| *root == store.root)).map(|(_, asked)| asked);
     let asked = asked.unwrap_or_else(|| ask(&store.root, GIT_WAIT));
     let mut worked = None;
-    for chat in &chats {
+    // A question or a small task after it does not take the place of the work left open.
+    let main = gather::main(store, &store.files()?, current)?.map(|work| work.session);
+    let main = chats.iter().find(|chat| main.as_deref() == Some(&chat.id));
+    for chat in main.into_iter().chain(&chats) {
         let files = changed(store, chat)?;
         if !files.is_empty() {
             worked = Some((chat, files));
             break;
         }
     }
+    let work = worked.as_ref().map_or(last, |(chat, _)| *chat);
     let since = worked.as_ref().map_or(last.started, |(chat, _)| chat.started) / 1000;
 
     let mut state = State::default();
@@ -113,14 +120,15 @@ pub fn now(store: &Store, current: Option<&str>) -> Result<State> {
         let which = if chat.id == last.id { "the last chat" } else { "an earlier chat" };
         state.done.push(format!("- Files changed in {which}, {}: {}", ago(chat.last_seen), listed(files, FILES)));
         if chat.id != last.id
-            && let Some((id, text)) = last_event(store, &chat.id, "reply")?
+            && let Some((id, text)) = last_event(store, &last.id, "reply")?
         {
-            state.done.push(format!("- That chat ended with: {} [event:{id}]", shorten(&one_line(&text), 600)));
+            state.done.push(format!("- The last chat came after it, {}, and ended with: {} [event:{id}]", ago(last.last_seen), shorten(&one_line(&text), 200)));
         }
     }
-    let runs = runs(store, &last.id)?;
+    let runs = runs(store, &work.id)?;
     let errors = store.open_errors()?;
-    state.last_reply = last_event(store, &last.id, "reply")?.map(|(id, text)| ends(text.trim(), id));
+    state.last_reply = last_event(store, &work.id, "reply")?.map(|(id, text)| ends(text.trim(), id));
+    state.is_earlier = work.id != last.id && state.last_reply.is_some();
 
     if let Some(line) = cut_off(store, last)? {
         state.left.push(line);
@@ -154,7 +162,7 @@ pub fn now(store: &Store, current: Option<&str>) -> Result<State> {
             older += 1;
         }
     }
-    if let Some(tasks) = tasks(store, &last.id)? {
+    if let Some(tasks) = tasks(store, &work.id)? {
         state.left.push(tasks);
     }
     state.slips = slips::lines(store)?;
@@ -301,7 +309,8 @@ fn runs(store: &Store, session: &str) -> Result<Vec<Run>> {
 
 fn checks(store: &Store, runs: Vec<Run>, errors: &[ErrorRow], changed: &[String], uncommitted: &[String]) -> Vec<String> {
     let uncommitted = uncommitted.iter().filter_map(|file| file.split_once(' ')).map(|(_, path)| path);
-    let written = changed.iter().map(String::as_str).chain(uncommitted).filter_map(|path| {
+    // Memorie writes its own page when a turn ends, and no check depends on it.
+    let written = changed.iter().map(String::as_str).chain(uncommitted).filter(|path| *path != "MEMORIE.md").filter_map(|path| {
         let time = fs::metadata(store.root.join(path)).ok().filter(|found| found.is_file())?.modified().ok()?;
         Some((time.duration_since(UNIX_EPOCH).ok()?.as_millis() as i64, path))
     });
@@ -309,11 +318,9 @@ fn checks(store: &Store, runs: Vec<Run>, errors: &[ErrorRow], changed: &[String]
     let mut lines: Vec<String> = runs
         .into_iter()
         .map(|Run { name, ok, ts, .. }| {
-            let result = match ok {
-                Some(true) => "Passed",
-                Some(false) => "FAILED",
-                None => "Ran, result not known",
-            };
+            // Said as a missing result, a new chat takes it for work left to do.
+            let Some(ok) = ok else { return format!("- This project is checked with `{}`", shorten(&one_line(&name), 160)) };
+            let result = if ok { "Passed" } else { "FAILED" };
             let old = newest
                 .filter(|(time, _)| *time > ts + 1_000)
                 .map(|(_, path)| format!("; not run since {path} changed"))
@@ -405,7 +412,7 @@ fn tasks(store: &Store, session: &str) -> Result<Option<String>> {
     if more > 0 {
         list += &format!("; and {more} more");
     }
-    Ok((!open.is_empty()).then(|| format!("- Open on the last chat's own task list: {list}")))
+    Ok((!open.is_empty()).then(|| format!("- Open on that chat's own task list: {list}")))
 }
 
 fn last_event(store: &Store, session: &str, kind: &str) -> Result<Option<(i64, String)>> {
@@ -449,56 +456,8 @@ fn spoken(store: &Store, chat: &Chat) -> Result<String> {
 
 /// Whether the `later` chats speak of half of what `text` names: then they did it, or tell themselves what is left.
 fn is_told(store: &Store, later: &[Chat], text: &str) -> Result<bool> {
-    const COMMON: [&str; 24] = [
-        "still", "open", "left", "then", "with", "this", "that", "from", "have", "need", "needs", "next", "step", "steps", "done", "remaining", "pending",
-        "unfinished", "points", "after", "queda", "falta", "pendiente", "para",
-    ];
     let later = later.iter().map(|chat| spoken(store, chat)).collect::<Result<String>>()?;
-    let later: HashSet<&str> = later.split(|c: char| !c.is_alphanumeric()).collect();
-    let text = text.to_lowercase();
-    let names: HashSet<&str> =
-        text.split(|c: char| !c.is_alphanumeric()).filter(|word| word.chars().count() > 3 && !COMMON.contains(word)).collect();
-    Ok(names.is_empty() || names.iter().filter(|name| later.contains(*name)).count() * 2 >= names.len())
-}
-
-/// What a reply says is not finished: the part under such a heading, or else the sentences that say it.
-fn open_text(reply: &str) -> Option<String> {
-    const OPEN: [&str; 15] = [
-        "still to do", "left to do", "still open", "still missing", "still need", "remains to", "remaining:", "not done yet", "not started", "next step",
-        "unfinished", "queda por", "quedan por", "falta por", "pendiente",
-    ];
-    const NOTHING: [&str; 5] = ["nothing", "none", "nada", "no open", "ningun"];
-    let text = digest::visible(reply);
-    let open = match open_part(&text) {
-        Some(at) => text[at..].to_owned(),
-        None => {
-            let says = |sentence: &&str| OPEN.iter().any(|words| sentence.to_lowercase().contains(words));
-            text.lines().flat_map(|line| line.split_inclusive(". ")).filter(says).collect::<Vec<_>>().join(" ")
-        }
-    };
-    let start: String = open.chars().take(80).collect::<String>().to_lowercase();
-    (!open.trim().is_empty() && !NOTHING.iter().any(|word| start.contains(word))).then_some(open)
-}
-
-/// Where a heading, or a short line that ends in a colon, begins what is unfinished.
-fn open_part(text: &str) -> Option<usize> {
-    const OPEN: [&str; 16] = [
-        "still open", "open point", "open question", "left to do", "what is left", "what's left", "remaining", "not done", "pending", "next step",
-        "to do", "unfinished", "pendiente", "queda", "falta", "siguiente",
-    ];
-    let mut from = 0;
-    let mut found = None;
-    for line in text.split_inclusive('\n') {
-        let start = from;
-        from += line.len();
-        let line = line.trim();
-        let is_heading = line.starts_with(['#', '*']) || line.trim_end_matches('*').ends_with(':');
-        let line = line.to_lowercase();
-        if is_heading && line.chars().count() <= 80 && OPEN.iter().any(|words| line.contains(words)) {
-            found = Some(start);
-        }
-    }
-    found
+    Ok(gather::is_told(&later, text))
 }
 
 fn one_line(text: &str) -> String {

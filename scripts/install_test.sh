@@ -66,6 +66,8 @@ skill="$(find "$HOME" -path '*/memorie/SKILL.md' | head -n 1)"
 [ -n "$skill" ] || bad "no skill to renew"
 cp "$skill" "$work/skill"
 echo "from an earlier version" >> "$skill"
+# Earlier versions kept no record of what they installed.
+find "$HOME" -name installed.json -delete
 plutil -replace CFBundleShortVersionString -string 0.1.0 "$app/Contents/Info.plist"
 install || bad "update"
 grep -q "^Updated Memorie from 0.1.0 to " "$work/log" || bad "no update message"

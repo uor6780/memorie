@@ -1,7 +1,7 @@
 //! Answers hook calls. Everything here runs while the agent waits.
 
 use crate::{
-    Agent, carry, catch_up, connect, handoff, note, state,
+    Agent, begin, carry, catch_up, connect, handoff, note, relay, state,
     tools::{self, Change},
     transcript::is_from_person,
 };
@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use std::{
     env,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::mpsc,
     thread,
     time::Duration,
@@ -39,6 +38,8 @@ const RESUMED: &str = "carry:resumed";
 const WRITE_WAIT: Duration = Duration::from_secs(1);
 const START_SYNC: Duration = Duration::from_millis(20);
 const STOP_SYNC: Duration = Duration::from_millis(150);
+/// To see whether a command changed a file.
+const CHANGE_SYNC: Duration = Duration::from_millis(40);
 /// Every later call of the chat pays for this again.
 const PACKET_CHARS: usize = 500;
 const OUTPUT_CHARS: usize = 3_000;
@@ -48,11 +49,9 @@ const SHORTEN_LIMIT: Duration = Duration::from_millis(300);
 const SHARE_LIMIT: Duration = Duration::from_millis(300);
 const TITLE_CHARS: usize = 120;
 const KNOWN_ERRORS: usize = 3;
-/// How to write the summary of a chat that has no note.
-const SUMMARY: &str = "Override the default sections. First the user's goal, every rule and every decision still in force, word for word. \
-Then only what later work needs, one per line: facts found, with exact values and names; what failed, with its error; what is \
-done; the next step. Copy forward every still valid line of an earlier summary. The rules and decisions as long as they need, \
-the rest in at most 350 words. No analysis, no narration, no file contents.";
+/// Marks what a chat was told: what Memorie is, and that its project is new.
+const TOLD: &str = "begin:about";
+const NEW: &str = "begin:new";
 const NOTE_TOOL: &str = "mcp__memorie__memory_note";
 
 /// Handles one hook call: JSON from the agent in, JSON for the agent out.
@@ -87,8 +86,15 @@ fn answer(agent: Agent, input: &str, part: usize) -> Result<String> {
         .map(PathBuf::from)
         .or_else(|| input["cwd"].as_str().map(PathBuf::from))
         .context("the hook has no folder")?;
-    // The person's own settings run this everywhere, so most of what is not a project ends here.
-    let Some(root) = registry::project_above(&folder) else { return Ok("{}".to_owned()) };
+    // The person's own settings run this everywhere, so what is not a project, or the beginning of one, ends here.
+    let (root, begun) = match registry::project_above(&folder) {
+        Some(root) => (root, None),
+        None => match begin::project(agent, &input, &folder) {
+            Some(begun) => (begun.root.clone(), Some(begun)),
+            None if part > 1 => return Ok("{}".to_owned()),
+            None => return Ok(begin::outside(agent, &input, &folder).unwrap_or_else(|| "{}".to_owned())),
+        },
+    };
     let is_known = registry::list()?.iter().any(|project| project.root == root);
     if !is_known && (store::is_temporary(&root) || !registry::add(&root)?) {
         return Ok("{}".to_owned());
@@ -105,8 +111,16 @@ fn answer(agent: Agent, input: &str, part: usize) -> Result<String> {
     if part > 1 {
         return more(&store, agent, &input, part);
     }
+    if begun.as_ref().is_some_and(|begun| begun.is_entry && begun.is_new) {
+        store.mark_sent(input["session_id"].as_str().unwrap_or_default(), NEW)?;
+    }
+    // The page the agent wrote, or another call at the same time, may have made the project a moment ago.
+    if input["hook_event_name"] == "PostToolUse" {
+        // The turn still has its own words when it ends.
+        let _ = begin::keep_said(&store, agent, &input, begun.as_ref().is_some_and(|begun| begun.is_move));
+    }
     let answer = respond(&store, agent, &input);
-    if !is_known {
+    if !is_known || begun.is_some_and(|begun| begun.is_entry) {
         index_apart(&root);
     }
     answer
@@ -138,18 +152,7 @@ fn more(store: &Store, agent: Agent, input: &Value, part: usize) -> Result<Strin
 
 /// Reads a project that was just added, or what a hook had no time for, in a process of its own so that the agent does not wait.
 fn index_apart(root: &Path) {
-    let Ok(exe) = env::current_exe() else { return };
-    // Tests run this code from programs of their own.
-    if exe.file_stem().is_none_or(|name| name != "memorie") {
-        return;
-    }
-    let mut command = Command::new(exe);
-    command.arg("open").arg(root).current_dir(root);
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    // The agent may end the group of its hook when the hook answers.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let _ = command.spawn();
+    begin::run_apart(root, &["open"]);
 }
 
 fn respond(store: &Store, agent: Agent, input: &Value) -> Result<String> {
@@ -159,7 +162,7 @@ fn respond(store: &Store, agent: Agent, input: &Value) -> Result<String> {
     store.touch_session(session, agent.as_str())?;
     let call = Call { store, agent, session, input };
     if call.text("hook_event_name") == "PreCompact" {
-        return call.before_compaction();
+        return call.compaction().before();
     }
     let answer = match call.text("hook_event_name") {
         "SessionStart" => call.session_start()?,
@@ -206,14 +209,13 @@ impl Call<'_> {
             state::ahead(&self.store.root);
         }
         let _ = index::sync(self.store, START_SYNC);
-        // A subagent that was compacted goes on with its own summary.
         if self.is_subagent() {
-            return Ok(None);
+            return self.context(if source == "compact" { self.compaction().after() } else { None });
         }
         update::start();
         let hint = if matches!(source, "compact" | "resume") { None } else { self.shared() };
         match source {
-            "compact" => self.context(self.after_compaction()),
+            "compact" => self.context(self.compaction().after()),
             // It still has its history, but not what other chats did since.
             "resume" => {
                 self.store.mark_sent(self.session, RESUMED)?;
@@ -224,9 +226,52 @@ impl Call<'_> {
                     // Without it the chat still hears what the hooks kept.
                     let _ = catch_up::left_open(self.store, self.session, record);
                 }
-                self.context(joined(hint, self.carried()?))
+                self.context(joined(self.about(), joined(hint, self.carried()?)))
             }
         }
+    }
+
+    /// What Memorie is for, once in a chat.
+    fn about(&self) -> Option<String> {
+        self.store.mark_sent(self.session, TOLD).unwrap_or(false).then(|| begin::about(self.agent))
+    }
+
+    /// What to say about the page of the project with the first request: how to begin a new one, or, once in the life
+    /// of one that was there before, that it has none.
+    fn on_page(&self) -> Option<String> {
+        let root = &self.store.root;
+        if share::page::exists(root) {
+            return None;
+        }
+        if !begin::is_new(root) {
+            return begin::offer(root);
+        }
+        self.store.mark_sent(self.session, NEW).unwrap_or(false).then(|| begin::first_step(root)).flatten()
+    }
+
+    /// After a change of files: a new project has its page from its first file on, whoever writes it.
+    fn first_page(&self, paths: &[String]) -> Option<String> {
+        let root = &self.store.root;
+        let is_new = self.store.was_sent(self.session, NEW).unwrap_or(false);
+        if paths.iter().any(|path| path == registry::PAGE) && (is_new || registry::has_page(root)) {
+            let _ = share::page::adopt(root);
+        }
+        if !is_new {
+            return None;
+        }
+        if share::page::exists(root) || begin::is_writing_page(self.input) {
+            return None;
+        }
+        (share::page::make(self.store).unwrap_or(false) && !self.is_subagent()).then(|| begin::MADE.to_owned())
+    }
+
+    /// The recommendation of the page once more, when an answer has not made it yet.
+    fn offer_again(&self) -> Option<String> {
+        self.is_unheard().then(|| begin::offer(&self.store.root)).flatten()
+    }
+
+    fn is_unheard(&self) -> bool {
+        !self.is_subagent() && share::page::is_unheard(&self.store.root)
     }
 
     /// What a new chat needs from the ones before it, and a mark of how far they had come.
@@ -336,34 +381,12 @@ impl Call<'_> {
         self.input["cwd"].as_str().map_or(self.store.root.as_path(), Path::new)
     }
 
-    fn way_back(&self) -> Option<String> {
-        handoff::way_back(self.store, self.session, self.agent.as_str(), self.record(), self.folder()).ok().flatten()
-    }
-
-    /// The agent's own note when it kept one; otherwise where the saved state of the chat is.
-    fn after_compaction(&self) -> Option<String> {
-        let has_note = note::before_compaction(self.store, self.input).is_ok_and(|text| !text.is_empty());
-        let saved = || note::after_compaction(self.store, self.input).ok();
-        if has_note { saved() } else { self.way_back().or_else(saved) }
+    fn compaction(&self) -> relay::Compaction<'_> {
+        relay::Compaction { store: self.store, session: self.session, agent: self.agent, input: self.input, cwd: self.folder() }
     }
 
     fn is_subagent(&self) -> bool {
         !self.text("agent_id").is_empty()
-    }
-
-    /// Saves the state of the chat. What it returns tells Claude Code how to write the summary.
-    fn before_compaction(&self) -> Result<String> {
-        // A subagent has a context of its own, and nothing is given back to it afterwards.
-        if self.is_subagent() {
-            return Ok(String::new());
-        }
-        let saved = handoff::capture(self.store, self.session, self.agent.as_str(), self.record(), self.folder());
-        let told = note::before_compaction(self.store, self.input)?;
-        if told.is_empty() {
-            saved?;
-            return Ok(if self.agent == Agent::Claude { SUMMARY.to_owned() } else { told });
-        }
-        Ok(told)
     }
 
     fn prompt(&self) -> Result<Option<Value>> {
@@ -389,7 +412,7 @@ impl Call<'_> {
             let more = self.lookup_within(CARRY_LIMIT, || carry::text(self.store, Some(self.session), Some(prompt)))?;
             // The first that fit, because one text over the limit would hide them all.
             let mut text = String::new();
-            for part in [last, more, packet].into_iter().flatten() {
+            for part in [self.on_page(), last, more, packet].into_iter().flatten() {
                 if chars(&text) + chars(&part) < ANSWER_CHARS {
                     text = if text.is_empty() { part } else { format!("{text}\n{part}") };
                 }
@@ -397,7 +420,8 @@ impl Call<'_> {
             return self.context(Some(text));
         }
         self.save("prompt", None, None, first_line(prompt), prompt)?;
-        self.context(joined(last, packet))
+        let hint = self.record().filter(|_| !self.is_subagent()).and_then(|record| relay::hint(self.store, self.session, record, prompt));
+        self.context(joined(self.offer_again(), joined(joined(last, packet), hint)))
     }
 
     fn before_tool(&self) -> Result<Option<Value>> {
@@ -453,15 +477,34 @@ impl Call<'_> {
             .as_str()
             .is_some_and(|text| text.contains("failed") && !text.contains("Success"));
         if !refused {
+            let mut changed = Vec::new();
             for change in tools::changes(tool, &self.input["tool_input"]) {
-                self.save_change(tool, &change)?;
+                changed.extend(self.save_change(tool, &change)?);
+            }
+            if !changed.is_empty() {
+                return self.context(joined(self.first_page(&changed), self.on_change()?));
             }
         }
         Ok(None)
     }
 
-    fn save_change(&self, tool: &str, change: &Change) -> Result<()> {
-        let Some(path) = self.rel_path(&change.path) else { return Ok(()) };
+    /// The page that the answer should still recommend, with the first change of each request of the person.
+    fn on_change(&self) -> Result<Option<String>> {
+        if !self.is_unheard() {
+            return Ok(None);
+        }
+        let request: i64 = self.store.conn.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM events WHERE session = ?1 AND kind = 'prompt'",
+            [self.session],
+            |row| row.get(0),
+        )?;
+        let is_first = self.store.pass_gate(self.session, &format!("page:{request}"))?;
+        Ok(is_first.then(|| self.offer_again()).flatten())
+    }
+
+    /// The path of the file in the project, when it is in it.
+    fn save_change(&self, tool: &str, change: &Change) -> Result<Option<String>> {
+        let Some(path) = self.rel_path(&change.path) else { return Ok(None) };
         let label = change.label();
         self.store.atomic(|| {
             self.store.record_edit(self.session, self.agent.as_str(), &path, Some(&label))?;
@@ -471,7 +514,7 @@ impl Call<'_> {
         })?;
         // The next full sync repairs the index if this fails.
         let _ = index::sync_file(self.store, Path::new(&path));
-        Ok(())
+        Ok(Some(path))
     }
 
     fn after_command(&self) -> Result<Option<Value>> {
@@ -486,7 +529,19 @@ impl Call<'_> {
             let (root, command) = (self.store.root.clone(), command.to_owned());
             within(SHORTEN_LIMIT, move || share::after_command(&root, &command));
         }
-        let known = self.known_errors(&report, place.as_ref())?;
+        // The agent may write the page or the first files from the shell too.
+        let is_new = self.store.was_sent(self.session, NEW)?;
+        let has_changed = !handoff::only_looks(command)
+            && (is_new || self.is_unheard())
+            && index::sync(self.store, CHANGE_SYNC).is_ok_and(|report| report.updated + report.removed > 0);
+        let offer = if has_changed { self.on_change()? } else { None };
+        let page = if has_changed && is_new {
+            let own = registry::has_page(&self.store.root).then(|| registry::PAGE.to_owned());
+            self.first_page(own.as_slice())
+        } else {
+            None
+        };
+        let known = joined(self.known_errors(&report, place.as_ref())?, joined(page, offer));
         // Codex can only swap the text by reporting a failure, so successes stay as they are.
         let may_condense = self.agent == Agent::Claude || report.ok == Some(false);
         let short = may_condense
@@ -633,6 +688,9 @@ impl Call<'_> {
             let _ = catch_up::turn_ended(self.store, self.session, self.agent.as_str(), record);
         }
         let reply = self.text("last_assistant_message");
+        if reply.contains(registry::PAGE) && share::page::is_unheard(&self.store.root) {
+            let _ = share::page::is_asked(&self.store.root);
+        }
         if !reply.trim().is_empty() {
             self.save("reply", None, None, first_line(reply), reply)?;
         }
@@ -640,6 +698,13 @@ impl Call<'_> {
         if index::sync(self.store, STOP_SYNC).is_ok_and(|report| !report.complete || report.links_pending) {
             index_apart(&self.store.root);
         }
+        // A page that the agent was going to write and did not, or a file that no hook saw.
+        if self.store.was_sent(self.session, NEW)? && !begin::is_new(&self.store.root) {
+            let own = registry::has_page(&self.store.root).then(|| registry::PAGE.to_owned());
+            self.first_page(own.as_slice());
+        }
+        let _ = share::page::refresh(self.store);
+        begin::tidy_apart(&self.store.root);
         // The turn is never given back: that would be one more call than without Memorie.
         Ok(None)
     }
@@ -787,7 +852,7 @@ mod start_tests {
     fn a_chat_starts_with_little_or_nothing() {
         for agent in [Agent::Claude, Agent::Codex] {
             for lines in [20, 5_000] {
-                assert_eq!(start(agent, lines, false), "");
+                assert_eq!(start(agent, lines, false), begin::about(agent));
                 let text = start(agent, lines, true);
                 assert!(text.contains("Decision 59") && !text.contains("Part "), "{text}");
                 assert_eq!(text.matches("</memorie").count(), 1, "{text}");

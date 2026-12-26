@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    env, fs, iter,
     path::{Path, PathBuf},
 };
 use store::Store;
@@ -206,7 +206,7 @@ pub fn clients() -> Vec<Client> {
             id: known.id,
             name: known.name,
             scope: known.scope(),
-            detected: known.found_by.iter().any(is_found),
+            detected: known.found_by.iter().any(is_found) || known.id == "claude" && claude_in_desktop().is_some(),
         })
         .chain([Client { id: OTHER, name: "Any other agent", scope: Scope::Project, detected: false }])
         .collect()
@@ -228,6 +228,23 @@ pub(crate) fn program(name: &str) -> Option<PathBuf> {
         .iter()
         .flat_map(|dir| endings.iter().map(move |end| dir.join(format!("{name}{end}"))))
         .find(|path| path.is_file())
+        .or_else(|| if name == "claude" { claude_in_desktop() } else { None })
+}
+
+/// The Claude Code that Claude Desktop brings for its Code tab. Most people have no other. It is in a folder by
+/// version, and in some versions in one more below.
+fn claude_in_desktop() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let folders = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
+    let mut versions = folders(&env::home_dir()?.join("Library/Application Support/Claude/claude-code"));
+    versions.sort_by_key(|dir| dir.file_name().and_then(|name| update::version(name.to_str()?)));
+    versions.iter().rev().find_map(|version| {
+        iter::once(version.clone()).chain(folders(version))
+            .flat_map(|dir| [dir.join("claude.app/Contents/MacOS/claude"), dir.join("claude")])
+            .find(|path| path.is_file())
+    })
 }
 
 /// `PATH` and the usual places, because an application starts with a short `PATH`.

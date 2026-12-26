@@ -141,7 +141,8 @@ fn work_moves_from_claude_to_codex() {
         "UserPromptSubmit",
         json!({"prompt": "The cart total is rounded wrong, fix it", "prompt_id": "p1"}),
     );
-    assert_eq!(context(&packet), "", "nothing was decided yet, and files are not guessed");
+    let told = context(&packet);
+    assert!(told.contains("`memorie page --no`") && !told.contains("src/"), "nothing was decided yet, and files are not guessed: {told}");
 
     world.edit("c1", ".round() as i64", ".ceil() as i64");
     world.fail("c1");
@@ -353,13 +354,27 @@ fn secrets_never_reach_the_disk() {
     world.hook("claude", "c1", "Stop", json!({"last_assistant_message": format!("Logged in with {secret}")}));
     world.run(&["note", &format!("Log in with {secret}")], b"");
 
-    let folder = fs::read_dir(world.home.join("projects")).unwrap().next().unwrap().unwrap().path();
-    for file in fs::read_dir(folder).unwrap() {
-        let file = file.unwrap().path();
-        let bytes = fs::read(&file).unwrap();
-        let found = bytes.windows(secret.len()).any(|part| part == secret.as_bytes());
-        assert!(!found, "{} has the secret", file.display());
+    // Everything Memorie keeps, with the copies that the tidying makes and the chats that are no project yet.
+    let mut folders = vec![world.home.clone()];
+    let mut read = 0;
+    while let Some(folder) = folders.pop() {
+        for file in fs::read_dir(folder).into_iter().flatten() {
+            let path = file.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            // The tidying that the last hook started may close the database, and SQLite then takes its side files away.
+            let bytes = match fs::read(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                found => found.unwrap(),
+            };
+            read += 1;
+            let found = bytes.windows(secret.len()).any(|part| part == secret.as_bytes());
+            assert!(!found, "{} has the secret", path.display());
+        }
     }
+    assert!(read > 1);
 }
 
 #[test]
@@ -410,7 +425,8 @@ fn a_broken_memory_never_stops_an_agent() {
         let _ = fs::remove_file(folder.join(name));
     }
     fs::write(folder.join("memory.db"), "this is not a database, and it is long enough to be read").unwrap();
-    assert_eq!(start(), json!({}));
+    let told = start();
+    assert!(told == json!({}) || context(&told).starts_with("Memorie is at work here"), "{told}");
 }
 
 #[test]

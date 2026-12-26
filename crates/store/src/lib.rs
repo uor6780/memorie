@@ -10,7 +10,7 @@ mod shared;
 mod types;
 
 pub use export::export;
-pub use map::RELATION_KINDS;
+pub use map::{AUTOMATIC, Found, RELATION_KINDS};
 pub use paths::{data_dir, db_path, find_root, holds_secrets, is_off_limits, is_plain_path, is_temporary, private_dir, project_id};
 pub use place::has_memory;
 pub use types::*;
@@ -123,9 +123,15 @@ impl Store {
         let conn = Connection::open(db).with_context(|| format!("cannot open {}", db.display()))?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         // The last one gives back the room of a log that grew while something was reading.
-        conn.execute_batch(
-            "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = 16777216;",
-        )?;
+        // These are the first to read, and the first read of a connection starts SQLite's shared index or waits for who
+        // is starting it. When that one stands still for ten seconds, SQLite gives up with a locking protocol error,
+        // whatever the busy timeout says. Nothing is wrong with the memory then, so it is asked again. While this
+        // connection is open, nobody starts the index again.
+        again(|| {
+            Ok(conn.execute_batch(
+                "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = 16777216;",
+            )?)
+        })?;
         conn.set_prepared_statement_cache_capacity(64);
         let store = Self {
             conn,
@@ -543,6 +549,11 @@ impl Store {
             }
             Ok(id)
         })
+    }
+
+    /// The same look at the room as the one that saving does now and then. Returns how many outputs were emptied.
+    pub fn trim_old_outputs(&self) -> Result<usize> {
+        self.atomic(|| self.trim_outputs(TOOL_BYTES, TRIM_BATCH))
     }
 
     /// Empties the oldest long tool outputs (shorter ones, as the index says, are always kept), at most `batch`, until the rest fits in `room` bytes. Prompts, replies and
@@ -1018,6 +1029,20 @@ impl Store {
     }
 }
 
+/// Each try already lasts as long as SQLite itself waits, so there are few.
+const TRIES: usize = 3;
+
+/// Repeats only what SQLite answers with a locking protocol error. Anything else comes back at once.
+fn again<T>(mut work: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut tries = 1;
+    loop {
+        match work() {
+            Err(error) if tries < TRIES && code(&error) == Some(ErrorCode::FileLockingProtocolFailed) => tries += 1,
+            done => return done,
+        }
+    }
+}
+
 fn code(error: &anyhow::Error) -> Option<ErrorCode> {
     error.downcast_ref::<rusqlite::Error>()?.sqlite_error_code()
 }
@@ -1114,6 +1139,24 @@ fn read_event(row: &Row<'_>) -> rusqlite::Result<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_locking_protocol_error_is_tried_again_and_not_forever() {
+        let failure = |code| anyhow::Error::from(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None));
+        for (code, failures, tries, is_done) in [
+            (rusqlite::ffi::SQLITE_PROTOCOL, 1, 2, true),
+            (rusqlite::ffi::SQLITE_PROTOCOL, 9, TRIES, false),
+            (rusqlite::ffi::SQLITE_BUSY, 1, 1, false),
+            (rusqlite::ffi::SQLITE_CORRUPT, 1, 1, false),
+        ] {
+            let mut tried = 0;
+            let done = again(|| {
+                tried += 1;
+                if tried > failures { Ok(()) } else { Err(failure(code)) }
+            });
+            assert_eq!((tried, done.is_ok()), (tries, is_done), "{code}");
+        }
+    }
 
     #[test]
     fn old_long_outputs_make_room_and_the_rest_stays() {

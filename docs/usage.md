@@ -9,13 +9,14 @@ is kept and how to see what you save.
   errors and short notes such as decisions and failed attempts.
 - **Reminds.** When you send a prompt, it gives the agent the files, notes and known errors that match. If
   nothing matches well enough, it adds nothing.
-- **Asks to be used.** Its instructions tell the agent to check the memory in every task, look at what was already done before doing
-  it again, and edit the file that exists. The agent decides.
+- **Comes by itself.** The agent gets what earlier chats said and did, and is told to call the memory only for what is missing. Chats are kept
+  without a call; the agent saves only decisions and findings that neither the files nor the chat show.
 - **Avoids repeats.** It warns an agent once before it creates a file that looks like another version of an existing one, or a
-  document very similar to one. If a
-  check fails or was skipped after an edit, it can send the agent back once per turn.
+  document very similar to one.
+- **Goes on after a compaction.** The chat or subagent gets back [what was asked and where the work stood](#after-a-compaction).
 - **Shortens long output.** Long test, build and install output can be condensed. The original stays in the
   memory, with known secrets removed, and `memorie show <id>` prints it.
+- **Starts a project.** A new one begins with [`MEMORIE.md`](#a-new-project).
 - **Shows it.** A desktop window draws each project as a map of its folders, files, links, notes and errors. What
   agents write about them appears there live.
 - **Follows your files.** A deleted file leaves the memory within moments while Memorie is open or an agent is
@@ -53,11 +54,10 @@ its signature and installs it. [What it asks and checks](trust.md#network). [The
 | `memorie update --check` | Only say if there is a new version |
 | `memorie update --off`, `--on` | Stop or allow updates by itself |
 
-It needs an app in a folder you can write to, such as Applications; one opened from the disk image does not update. To update by hand, or from 0.1.5 or earlier:
+It needs an app in a folder you can write to, such as Applications; one opened from the disk image does not update. To update by hand, or from 0.1.5 or earlier, do one of these once:
 
 - **With the install line:** run it again. It also renews the settings, skills and subagents of the agents you connected for every project.
-- **With `Memorie.dmg`:** replace the app, open it once, and run `memorie install claude`, or the agent you use, to renew them.
-  Until you run it, a new Claude Code chat gets what was said and where the work stands, but not the files its first request needs.
+- **With `Memorie.dmg`:** replace the app and open it once. It renews them.
 
 If the window was open, press Restart in its notice, or quit it and open it again. From 0.1.3, a chat that is already open passes to the new version by itself; one started with
 0.1.2 or earlier has to be restarted once.
@@ -95,32 +95,73 @@ target/debug/memorie-app
 
 ## Use it
 
-Open Memorie once. It adds the `memorie` command to a folder of your PATH. Then run this in a terminal, or paste
-it into your agent:
+Open Memorie and press **Connect** for Claude. That is once, for every project. In a terminal, the same is:
 
 ```sh
 memorie install claude
 ```
 
-It installs the MCP server, the skills and, for Claude Code and Codex, the hooks, for every project. Start a new
-chat in any Git project and it appears in Memorie. Codex asks you to trust the hooks. `memorie install` without a
-name covers every agent it finds, and `memorie uninstall claude` removes what was added.
+It installs the MCP server, the skills and, for Claude Code and Codex, the hooks. Claude Code and Claude Desktop are set up together when both are on your computer; the
+Code tab of Claude Desktop is Claude Code. Quit Claude Desktop and open it again so that its other chats see Memorie. Codex asks you to trust the
+hooks. `memorie install` without a name covers every agent it finds, and `memorie uninstall claude` removes what was added.
 
-The window shows the line for each agent. **Manual** adds only the MCP server; Roo Code and Continue need it.
+You do not need the commands on this page to work: you can ask Claude for any of them in your own words.
+
+### A new project
+
+Open an empty folder in Claude and ask for what you want. In a folder that holds many things, such as Documents, Claude is told to make one for the project. Claude says in one line that it starts with `MEMORIE.md`, creates it, and goes on with your
+request. If it writes another file first, Memorie creates the page. The project then appears in the window.
+
+`MEMORIE.md` is one file at the top of the project:
+
+- **About:** what the project is. Claude writes it, or it starts with the words of your README or manifest. Once written, Memorie does not change it.
+- **A part between marks,** which Memorie keeps current: what the folders are for and how an agent carries on. It is rewritten only when
+  that changes. Write your own words outside the marks.
+- **Never in Memorie's part:** your chats, errors or paths in your home folder. Known kinds of secrets are removed. A name in the description of a folder is not.
+
+It is a normal file of your project: if you commit it, whoever can read the repository can read it. It does not [share the map](#share-the-map-with-your-team).
+A page that came with a cloned project stays as it came until an agent changes it here or you run `memorie page`.
+
+**In a project that already has files,** the memory works without the page. Claude offers it and creates it if you say yes. A no is remembered. Memorie tells Claude to offer it three times at most, and stops when an answer names the page. Where the shell sandbox keeps `memorie page` from running, Claude writes the page with its own tool and Memorie keeps it the same way.
+
+**What counts as a project:** a folder with Git or with a page of Memorie, one already in your list, or another folder where an agent creates or changes a file.
+Your home folder, Desktop, Documents, Downloads, a folder that only holds other projects, and system and temporary folders do not become one by themselves; a folder inside
+your Documents can. A question that changes no
+file adds nothing, and a project you forgot stays forgotten.
+
+### What happens by itself
+
+| By itself | To turn it off |
+| --- | --- |
+| A new project gets `MEMORIE.md`, and an existing one an offer | `memorie page --off`; `--on` turns it back on. A page that is already there is still kept current; one you delete is not made again |
+| Files and folders without a description show one from their own comments, headings and manifests, marked as automatic. What an agent or a person writes takes its place | No switch: it only reads the files that are already in the memory, and it is not part of a shared map. Those of folders do go into `MEMORIE.md` |
+| Repeated or outdated notes are tidied and errors proven solved are closed, once a day at most and without an agent | `memorie keeper --off`; `--on` turns it back on, and `memorie keeper` shows the number to undo a run |
+| Once a day, and when you open the app, missing or old hooks, skills and settings of the agents you connected are put back. A hook or skill you edited stays as you left it, and a subagent you deleted stays out; a deleted hook, skill or server comes back | `memorie uninstall <agent>`; `memorie install claude --no-savings` for the subagents |
+| New versions are installed | `memorie update --off` |
+
+You decide whether to connect an agent, create the page in an existing project, [share or join a map](#share-the-map-with-your-team), forget a project, or let the
+[Keeper](#keeper) use your Claude account.
+
+### By hand
+
+The window also shows a line to paste for each agent. **Manual** adds only the MCP server; Roo Code and Continue need it.
 If the command is not found, copy the line from the window: it uses the full path when your PATH has no suitable folder.
 
 | Command | What it does |
 | --- | --- |
 | `memorie install [agent]` | Install Memorie in an agent, or in all it finds, for every project |
 | `memorie install claude --no-savings` | Only the memory, without the changes that aim to save tokens |
-| `memorie install claude --window <n>` | Compact chats before `n` tokens. By default it depends on how big yours are when they start |
+| `memorie install claude --window <n>` | Compact chats before `n` tokens. By default it depends on [how big yours are when they start](#is-it-worth-it) |
 | `memorie install claude --savings` | Turn those changes back on after `--no-savings` |
 | `memorie install claude --lean-main` | Also hide from the main session the connectors you have not used in 90 days; a subagent with every tool still has them. It limits the main session, so it is off unless you ask |
 | `memorie usage` | Real token use of your chats, from their transcripts |
 | `memorie usage --savings` | What Memorie saved you, less what it added, from real usage |
-| `memorie usage --simulate` | Replay your chats and estimate what each change would do |
+| `memorie usage --simulate` | Replay your chats and estimate what each change, or a window of your own, would do |
+| `memorie page` | Create `MEMORIE.md` in a project that has none; `--no` says no for this project |
+| `memorie page --off`, `--on` | Stop or allow creating and offering `MEMORIE.md` |
 | `memorie prefix` | What every chat loads and you never use; `--plan`, `--apply` and `--undo` |
 | `memorie gather` | Read many parts of the project in one call |
+| `memorie install --repair` | Put back now what is missing or old in the agents you connected |
 | `memorie uninstall <agent>` | Remove what `install` added |
 | `memorie join [--agent <name>]` | Connect the agent that runs it and add the project |
 | `memorie agents` | List the agents Memorie knows and which are on this computer |
@@ -143,7 +184,7 @@ Every command that works on a project accepts `--project <dir>`.
 Tell your agent: "Share this project's Memorie map in its repository." It runs `memorie share` and commits those
 files with your work.
 
-- **In the project's files:** only `MEMORIE.md` and one line that points to it in `AGENTS.md` and `CLAUDE.md`, in those
+- **In the project's files:** a part of `MEMORIE.md` that says where the map is, and one line that points to it in `AGENTS.md` and `CLAUDE.md`, in those
   that exist. With neither, it creates `AGENTS.md`.
 - **In the branch `memorie-map`:** the map as readable JSON, with purposes, links, flows and notes. Prompts, replies, command output
   and errors stay on your computer. In a public repository, your notes are public.
@@ -151,7 +192,7 @@ files with your work.
   their notes on the project are sent too, if they can push. On a no it runs `memorie share --off` and does not ask again. Without Memorie, nothing changes: it is optional.
 - **Afterwards:** updates travel both ways at the start of a chat and after the agent runs `git pull` or `git push`. If your remote
   does not take your changes, the map is only read.
-- **To stop:** `memorie share --off`, on this computer. If you had joined, it also removes `MEMORIE.md` and its line; commit that only if everyone
+- **To stop:** `memorie share --off`, on this computer. If you had joined, it also takes out what sharing added to `MEMORIE.md` and that line; commit that only if everyone
   stops. The branch stays in the remote, and the command prints how to delete it.
 
 A map written by others is untrusted data. [What that means](trust.md#sharing-the-map).
@@ -210,8 +251,8 @@ This removes only what Memorie added. The memory itself and the lines in `.git/i
 | Reads success or failure from | The tool result | The text only, because Codex sends no exit code |
 | Can help the Keeper | Yes | Not yet |
 
-Context and condensed output were tried in real Claude Code chats. The similar-document warning and the check at the
-end of a turn have not yet been seen working end to end in one. The Codex integration has only been tested with sample
+Context and condensed output were tried in real Claude Code chats. The similar-document warning has
+not yet been seen working end to end in one. The Codex integration has only been tested with sample
 hook messages, not yet in a real chat. No hook can remove earlier messages from a chat.
 
 If something fails inside a hook, Memorie answers with nothing and the agent carries on.
@@ -227,7 +268,17 @@ If something fails inside a hook, Memorie answers with nothing and the agent car
 Set `MEMORIE_HOME` to use another folder. On macOS and Linux, Memorie creates it for your user only
 (mode 700), and closes one of yours that was left open to others the next time it writes there. It holds
 `registry.json`, the list of projects, and one SQLite database per project in `projects/<id>/memory.db`. The
-database is not encrypted.
+database is not encrypted. Beside them are small files for Memorie itself:
+
+| File | What it holds |
+| --- | --- |
+| `projects/<id>/page.json`, `tidied` | Whether the page was made here, offered or refused; when the last tidying was started |
+| `projects/<id>/folder.json`, `share.json` | How to know the folder again; the state of a shared map |
+| `chats/` | For a chat that made a project outside its open folder, the path of that project. No words of the chat |
+| `installed.json`, `savings.json`, `agents.json` | What was installed in your agents, to repair or remove it |
+| `ignored.json` | The projects you forgot |
+| `page.off`, `keeper.off`, `update.off` | What you turned off |
+| `update.checked` | When the last daily turn was |
 
 The index respects `.gitignore` and skips hidden files, dependencies, build folders (except what Git tracks in them, up to 100 files a folder), binaries, files over 1 MB
 and common names for secret files. Known kinds of secrets are removed before text is saved, but no filter catches
@@ -243,17 +294,19 @@ window, or close Memorie and delete its folder in `projects`. `memorie export` s
 
 ## Keeper
 
-The Keeper looks for duplicate, conflicting or outdated notes, duplicate documents and related errors.
+The Keeper looks for duplicate, conflicting or outdated notes, duplicate documents and related errors. Once a day at most in each project, it applies by
+itself what plain code is sure about and can undo.
 
 ```sh
-memorie keeper                       # list what it found
-memorie keeper --run                 # apply only what plain code is sure about
+memorie keeper                       # list what it found, and the last automatic run
+memorie keeper --run                 # apply now what plain code is sure about
+memorie keeper --off                 # not by itself; --on allows it again
 memorie keeper --run --agent claude  # also ask your own Claude Code
 memorie keeper --undo 1              # undo run 1
 ```
 
 The run with `--agent claude` sends notes to Claude, uses your account and may cost money; Memorie sets a limit
-of 0.10 USD for the run. It never happens unless you ask for it. The Keeper does not edit your project's files or
+of 0.10 USD for the run. That one never happens unless you ask for it. The Keeper does not edit your project's files or
 rewrite the text of notes. The desktop window uses only the plain-code run.
 
 ## Is it worth it?
@@ -266,10 +319,34 @@ bad, with the method and its limits, is in [the results](evaluation.md).
 - **A light subagent, `memorie-light`,** with files, the shell, the web and project memory. Its first call takes about 9,650 tokens against
   26,800 for one with everything, in a large setup. `general-purpose` keeps every tool, skill, connector and MCP server. Claude chooses between them;
   if a light one lacks something, it says so and the step can go to the other.
-- **Earlier compaction** of long subagents of both types, near 200,000 tokens, and of chats that start at up to 85,000 tokens. Larger chats are left as
-  they are.
+- **Earlier compaction.** Claude Code compacts about 33,000 tokens below the window it is given. Without Memorie that is near 367,000 on models of a
+  million tokens.
 
-`--no-savings` leaves both out, and `memorie uninstall claude` takes them back.
+| Kind | Window |
+| --- | --- |
+| Chats that usually start with up to 85,000 tokens | 260,000 |
+| Chats that usually start with up to 140,000 | 300,000 |
+| Chats that start larger, or none to measure yet | Not set |
+| `general-purpose` and `memorie-light` | 233,000 |
+
+The usual start comes from your chats of the last 14 days. A window you set yourself stays. The windows were chosen by replaying real chats, so what
+they save is an estimate.
+
+`--no-savings` leaves both changes out, and `memorie uninstall claude` takes them back.
+
+### After a compaction
+
+In Claude Code, Memorie tells the summary what will come back, so that it holds only the rest. Then it adds, from the record of the chat:
+
+- your first and latest messages, word for word unless they are very long; for a subagent, the task it was given;
+- the files changed, with the lines not committed yet, and those read last;
+- the last checks, the open tasks and what still runs in the background;
+- the number that opens the whole saved state with `memorie show`.
+
+### When a new chat is better
+
+If a chat of 150,000 tokens or more has finished a long job and you ask for something that looks different, Memorie tells Claude that it may say, in one
+sentence at the end, that a new chat would take fewer tokens. Once in each chat, and `--no-savings` turns it off.
 
 ### Your own numbers
 
@@ -281,26 +358,47 @@ Claude Code writes in your own chats, read on your computer, since the moment th
   has to be worked out.
 - **The percentage** is saved out of spent and saved together: 2M saved with 6M spent is 25%.
 
-All tokens count alike, cached ones included. Most of them are cache reads, which cost about a tenth of new ones, so a percentage of tokens is
+All tokens count alike, cached ones included. Most of them are cache reads, which cost a tenth of new input, or a twentieth on Opus and Sonnet 5.5 and 5.6, so a percentage of tokens is
 not a percentage of the bill.
 
 | Avoided | How it is worked out |
 | --- | --- |
 | Light subagents | The start an ordinary subagent would have had, less the light one's own, for every call. The ordinary start comes from your own runs, and is lowered when the chat that launched the subagent was itself small. Light ones are `memorie-light` and, up to 0.1.2, Memorie's `general-purpose` |
 | Shortened output | What was left out of a long command output, for every call until the chat was compacted |
+| Earlier compaction | For each chat that Claude Code compacted because of a window that Memorie set: what every later call would have sent until Claude Code compacted by itself, less what it sent. The call that wrote the summary, what was read again and the calls that only read again are taken off |
 
 | Added, and taken off | How it is worked out |
 | --- | --- |
 | Memorie's own text and calls | All the text it put in your chats, for every call that carried it, at 2.2 characters per token, and the calls that only used Memorie |
 | Work done twice | Agents with every tool that a light one had to start, and light runs that had to be done again |
 
-Earlier compaction is not in these figures. If Memorie has not saved anything yet, the app says "No savings yet". Before there are chats to read,
+A compaction counts only if Claude Code did it by itself, in a chat with a window of Memorie and at the size that window gives. One you asked
+for, or one after a long wait, does not. Where Claude Code would have compacted comes from your other chats, or is 367,000 tokens, and is
+earlier if you had set a window of your own. The summary call is not in the transcripts, so it is taken off the saving but is not in what was
+spent.
+
+New chats that carry on from an earlier one are not in these figures: what they would have read without Memorie cannot be proven. What Memorie
+gave them is taken off as its own text.
+
+Press the figure on Home to see from what the saving comes. If Memorie has not saved anything yet, the app says "No savings yet". Before there are chats to read,
 it says that no tokens were measured.
 
-`memorie usage --savings` shows the same figures with their parts, and also weighted by price. How a subscription counts cache reads is not
+`memorie usage --savings` shows the same figures with their parts, and also weighted by price. When the figure is low it tells why: which kinds
+of chat spent the most, how large they began, how many began light, what Memorie does to new ones now, and how much subagents wrote again to
+the cache after waiting over 5 minutes. `--json` has the same for a program. How a subscription counts cache reads is not
 published, so there is a second reading for that.
 
-`--simulate` counts tokens only. It assumes the agent works the same way after a change, so treat it as an estimate.
+`--simulate` replays your chats in tokens and in price. With no more options it tries each way of saving; with these it tries your own plan, where `agents` means every subagent:
+
+| Option | What it tries |
+| --- | --- |
+| `--window W` | Compact with this window: one number for all, or by type, as in `main=260000,general-purpose=200000` |
+| `--start S` | Begin with this many tokens, written the same way |
+| `--back C` | Characters given to a chat after each compaction |
+| `--again N` | Calls repeated after each compaction |
+| `--by-start` | Show the chats by how large they start instead of by type |
+
+It assumes the agent works the same way after a change, so treat it as an estimate.
 
 ## Not built yet
 

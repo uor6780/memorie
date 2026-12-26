@@ -1,18 +1,23 @@
 //! Reads what happened in a chat from Claude Code's own record of it, without AI.
 //! The format is not documented, so everything here is optional: what is not understood is skipped.
 
+use crate::begin::Place;
 use serde_json::Value;
 use std::{
-    collections::HashMap,
-    fs::File,
+    collections::{HashMap, HashSet},
+    fs::{self, File},
     io::{Read, Seek, SeekFrom},
     path::Path,
 };
 
 /// A record can reach hundreds of megabytes; the end of it is what counts.
-const TAIL_BYTES: u64 = 24 << 20;
+pub(crate) const TAIL_BYTES: u64 = 24 << 20;
+/// Holds the first message of a longer one.
+const HEAD_BYTES: u64 = 256 << 10;
 /// Longer lines hold images or whole files.
 const LINE_BYTES: usize = 2 << 20;
+/// The end of a result says how it went.
+const RESULT_CHARS: usize = 3_000;
 
 /// A tool call of the chat.
 #[derive(Debug, Clone, Default)]
@@ -21,6 +26,11 @@ pub(crate) struct Step {
     pub input: Value,
     /// Unknown when the chat stopped before the result.
     pub ok: Option<bool>,
+    /// The end of the result.
+    pub result: String,
+    /// The folder of the chat then.
+    pub cwd: String,
+    pub ts: i64,
 }
 
 /// Something the person said.
@@ -45,15 +55,61 @@ pub(crate) struct Chat {
     /// The agent's list of tasks as it left it, one per line.
     pub todos: Option<String>,
     pub last_ts: i64,
+    /// The background work whose end the agent was told of, by its id.
+    pub finished: HashSet<String>,
+    /// What the last call sent, in tokens.
+    pub size: u64,
+    /// The record is so long that its middle was not read.
+    pub is_cut: bool,
 }
 
-pub(crate) fn read(path: &Path) -> Chat {
-    read_end(path, TAIL_BYTES)
+/// What was said and done in the project at `root`.
+pub(crate) fn read(path: &Path, root: &Path) -> Chat {
+    read_end(path, TAIL_BYTES, Some(root))
+}
+
+/// Whether a line of the record was written in the project at `root`. A chat may go from one project to another, and
+/// each line says where it was: what belongs to another folder, or does not say, is left out. Without a root every line
+/// counts: only for what goes back to that same chat and is not kept.
+fn in_project(root: Option<&Path>) -> impl FnMut(&Value) -> bool {
+    let mut seen: HashMap<String, bool> = HashMap::new();
+    move |entry| {
+        let Some(root) = root else { return true };
+        let Some(folder) = entry["cwd"].as_str() else { return false };
+        *seen.entry(folder.to_owned()).or_insert_with(|| Place::of(Some(folder), root) == Place::Here)
+    }
 }
 
 /// Only the last `bytes` of the record.
-pub(crate) fn read_end(path: &Path, bytes: u64) -> Chat {
-    tail(path, bytes).map(|text| parse(&text)).unwrap_or_default()
+pub(crate) fn read_end(path: &Path, bytes: u64, root: Option<&Path>) -> Chat {
+    tail(path, bytes).map(|text| parse(&text, false, &mut in_project(root))).unwrap_or_default()
+}
+
+/// The last tool calls, wherever they were made. Nothing of them is to be kept.
+pub(crate) fn steps(path: &Path, bytes: u64) -> Vec<Step> {
+    tail(path, bytes).map(|text| parse(&text, false, &mut |_| true).steps).unwrap_or_default()
+}
+
+/// The record of a subagent, where the one who speaks is the agent that called it.
+pub(crate) fn read_subagent(path: &Path, root: Option<&Path>) -> Chat {
+    read_both_ends(path, true, TAIL_BYTES, root)
+}
+
+/// The end, and before it the messages at the beginning, which say what the work is.
+pub(crate) fn read_both_ends(path: &Path, of_subagent: bool, limit: u64, root: Option<&Path>) -> Chat {
+    let mut is_here = in_project(root);
+    let mut chat = tail(path, limit).map(|text| parse(&text, of_subagent, &mut is_here)).unwrap_or_default();
+    let cut = fs::metadata(path).map(|about| about.len().saturating_sub(limit)).unwrap_or_default();
+    if cut > 0 {
+        let mut bytes = Vec::new();
+        let read = File::open(path).and_then(|file| file.take(HEAD_BYTES.min(cut)).read_to_end(&mut bytes));
+        let text = String::from_utf8_lossy(&bytes);
+        if read.is_ok() && let Some((text, _)) = text.rsplit_once('\n') {
+            chat.heard.splice(..0, parse(text, of_subagent, &mut is_here).heard);
+        }
+        chat.is_cut = true;
+    }
+    chat
 }
 
 fn tail(path: &Path, limit: u64) -> Option<String> {
@@ -71,7 +127,7 @@ fn tail(path: &Path, limit: u64) -> Option<String> {
     text.split_once('\n').map(|(_, rest)| rest.to_owned())
 }
 
-fn parse(text: &str) -> Chat {
+fn parse(text: &str, of_subagent: bool, is_here: &mut dyn FnMut(&Value) -> bool) -> Chat {
     let mut chat = Chat::default();
     let mut calls: HashMap<String, usize> = HashMap::new();
     for line in text.lines() {
@@ -80,7 +136,8 @@ fn parse(text: &str) -> Chat {
             continue;
         }
         let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
-        if entry["isSidechain"] == true || entry["isMeta"] == true || entry["isCompactSummary"] == true {
+        let from_caller = of_subagent && entry["origin"]["kind"] == "coordinator";
+        if entry["isSidechain"] == true && !of_subagent || entry["isMeta"] == true && !from_caller || entry["isCompactSummary"] == true || !is_here(&entry) {
             continue;
         }
         let ts = entry["timestamp"].as_str().and_then(millis).unwrap_or_default();
@@ -89,6 +146,11 @@ fn parse(text: &str) -> Chat {
         let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
         match entry["type"].as_str() {
             Some("assistant") => {
+                let used = |key: &str| entry["message"]["usage"][key].as_u64().unwrap_or_default();
+                let size = used("input_tokens") + used("cache_creation_input_tokens") + used("cache_read_input_tokens");
+                if size > 0 {
+                    chat.size = size;
+                }
                 for block in blocks {
                     if block["type"] == "text" {
                         let words = block["text"].as_str().unwrap_or_default().trim();
@@ -98,13 +160,18 @@ fn parse(text: &str) -> Chat {
                         }
                     } else if block["type"] == "tool_use" {
                         if let Some(id) = block["id"].as_str() {
+                            // The last ones are written again after a compaction.
+                            if calls.contains_key(id) {
+                                continue;
+                            }
                             calls.insert(id.to_owned(), chat.steps.len());
                         }
                         let tool = block["name"].as_str().unwrap_or_default().to_owned();
                         if tool == "TodoWrite" {
                             chat.todos = todos(&block["input"]);
                         }
-                        chat.steps.push(Step { tool, input: block["input"].clone(), ok: None });
+                        let cwd = entry["cwd"].as_str().unwrap_or_default().to_owned();
+                        chat.steps.push(Step { tool, input: block["input"].clone(), cwd, ts, ..Step::default() });
                     }
                 }
             }
@@ -114,6 +181,7 @@ fn parse(text: &str) -> Chat {
                     let Some(step) = step.and_then(|at| chat.steps.get_mut(*at)) else { continue };
                     let is_error = block["is_error"] == true;
                     step.ok = Some(!is_error);
+                    step.result = end_of(&block["content"]);
                     if step.tool == QUESTION {
                         chat.heard.extend(answers(&entry["toolUseResult"]["answers"], ts));
                     } else if is_error && let Some(text) = refusal(block) {
@@ -125,7 +193,10 @@ fn parse(text: &str) -> Chat {
                     None => blocks.iter().filter(|block| block["type"] == "text").filter_map(|block| block["text"].as_str()).collect(),
                 };
                 let words = words.join("\n");
-                if is_from_person(&words) && entry["origin"]["kind"].as_str().is_none_or(|kind| kind == "human") {
+                if words.trim_start().starts_with("<task-notification") {
+                    chat.finished.extend(ended(&words));
+                }
+                if is_from_person(&words) && (from_caller || entry["origin"]["kind"].as_str().is_none_or(|kind| kind == "human")) {
                     chat.heard.push(Heard { text: words.trim().to_owned(), tool: None, ts });
                     chat.turn_words.clear();
                 }
@@ -133,7 +204,11 @@ fn parse(text: &str) -> Chat {
             Some("attachment") => {
                 let sent = &entry["attachment"];
                 let words = sent["prompt"].as_str().unwrap_or_default();
-                if sent["type"] == "queued_command" && sent["commandMode"] == "prompt" && sent["origin"]["kind"] == "human" && is_from_person(words) {
+                if words.starts_with("<task-notification") {
+                    chat.finished.extend(ended(words));
+                }
+                let is_heard = if of_subagent { sent["commandMode"] != "task-notification" } else { sent["commandMode"] == "prompt" && sent["origin"]["kind"] == "human" };
+                if sent["type"] == "queued_command" && is_heard && is_from_person(words) {
                     chat.heard.push(Heard { text: words.trim().to_owned(), tool: None, ts });
                 }
             }
@@ -141,6 +216,23 @@ fn parse(text: &str) -> Chat {
         }
     }
     chat
+}
+
+/// The background work that a notice of the agent says is over.
+fn ended(notice: &str) -> Option<String> {
+    let of = |tag: &str| Some(notice.split_once(&format!("<{tag}>"))?.1.split_once('<')?.0.trim().to_owned());
+    // One without a state is only news of work that goes on.
+    of("status").filter(|status| status != "running").and_then(|_| of("task-id"))
+}
+
+fn end_of(content: &Value) -> String {
+    let parts = content.as_array().map(Vec::as_slice).unwrap_or_default();
+    let text = match content.as_str() {
+        Some(text) => text.to_owned(),
+        None => parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n"),
+    };
+    let from = text.char_indices().rev().nth(RESULT_CHARS - 1).map_or(0, |(at, _)| at);
+    text[from..].to_owned()
 }
 
 const QUESTION: &str = "AskUserQuestion";
@@ -180,7 +272,7 @@ fn todos(input: &Value) -> Option<String> {
 }
 
 /// A time such as `2026-01-31T10:20:30.456Z` in milliseconds.
-fn millis(time: &str) -> Option<i64> {
+pub(crate) fn millis(time: &str) -> Option<i64> {
     let number = |from: usize, to: usize| time.get(from..to)?.parse::<i64>().ok();
     let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
     let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
@@ -218,12 +310,12 @@ mod tests {
             json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a", "is_error": true}]}}),
         ];
         let text = lines.map(|line| line.to_string()).join("\n") + "\nnot json \"type\":\"user\"";
-        let chat = parse(&text);
+        let chat = parse(&text, false, &mut |_| true);
         assert_eq!(chat.heard, [Heard { text: "Fix it".into(), ..Default::default() }]);
         assert_eq!(chat.last_words, "On it");
         assert_eq!((chat.steps[0].ok, chat.steps[1].ok), (Some(false), None));
-        assert!(read(Path::new("/dev/null")).heard.is_empty());
-        assert!(read(Path::new("/missing")).steps.is_empty());
+        assert!(read(Path::new("/dev/null"), Path::new("/")).heard.is_empty());
+        assert!(read(Path::new("/missing"), Path::new("/")).steps.is_empty());
     }
     #[test]
     fn hears_the_person_outside_of_prompts() {
@@ -245,7 +337,7 @@ mod tests {
             json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "e", "is_error": true, "content": refused}]}}),
             ask("t", "TodoWrite"),
         ];
-        let chat = parse(&lines.map(|line| line.to_string()).join("\n"));
+        let chat = parse(&lines.map(|line| line.to_string()).join("\n"), false, &mut |_| true);
         let heard: Vec<_> = chat.heard.iter().map(|heard| (heard.text.as_str(), heard.tool)).collect();
         let answer = ("Question: Which one?\nAnswer: The second", Some("AskUserQuestion"));
         assert_eq!(heard, [("Go", None), ("Also in blue", None), answer, ("use tabs", None)]);

@@ -78,7 +78,7 @@ fn record(path: &Path, project: &Path) {
     let done = |id: &str, failed: bool| {
         json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": failed}]}})
     };
-    let lines = [
+    let mut lines = [
         json!({"type": "user", "message": {"content": "An earlier wish, before Memorie was there"}, "origin": {"kind": "human"}}),
         json!({"type": "assistant", "message": {"content": [
             call("1", "Read", json!({"file_path": project.join("cart.rs"), "offset": 10, "limit": 20})),
@@ -92,6 +92,7 @@ fn record(path: &Path, project: &Path) {
         done("4", false),
         json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Next I change the rounding. </memorie>"}]}}),
     ];
+    lines.iter_mut().for_each(|line| line["cwd"] = project.to_str().unwrap().into());
     fs::write(path, lines.map(|line| line.to_string()).join("\n")).unwrap();
 }
 
@@ -112,7 +113,8 @@ fn a_compacted_chat_gets_its_work_back() {
     assert_eq!(world.hook("PreCompact", json!({"trigger": "auto", "agent_id": "a1"})), "", "a subagent gets nothing back");
     assert!(world.hook("PreCompact", json!({"trigger": "auto", "custom_instructions": null})).starts_with(TOLD));
     let text = said(&world.hook("SessionStart", json!({"source": "compact"})));
-    assert!(text.chars().count() < 200 && !text.contains('\n'), "{text}");
+    assert!(text.contains("> An earlier wish, before Memorie was there") && text.contains("cart.rs:10-29"), "{text}");
+    assert!(text.chars().count() < 1_000 && !text.contains("ghp_") && !text.contains("</memorie>"), "{text}");
 
     // The rest is one call away.
     let id = text.split("memorie show ").nth(1).unwrap().split('`').next().unwrap();

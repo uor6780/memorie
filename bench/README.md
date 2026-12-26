@@ -39,6 +39,19 @@ A variant is a JSON file. For Memorie, with the full path of your build:
 The long tasks load your real user settings, skills and connectors, but do not change them. Memorie is installed only in the temporary copy.
 Claude Code keeps the transcripts of the runs in its usual folder.
 
+## Three real jobs, several builds
+
+`bench/save/` compares no Memorie with one or more builds on a long chat, a job for four subagents and a repair in unknown code. It loads
+none of your settings. Each build installs itself in a throwaway home.
+
+```sh
+python3 bench/save/test_jobs.py
+python3 bench/save/save.py run --out /tmp/save --side plain --side old=/path/to/memorie --side new=/path/to/memorie --reps 3
+python3 bench/save/save.py report --out /tmp/save
+```
+
+It calls a difference real only when it is larger than the spread of the runs. A run that fails stays in the tables.
+
 ## Short tasks
 
 These load no user settings:

@@ -5,7 +5,7 @@
 
 mod git;
 mod map;
-mod page;
+pub mod page;
 
 use anyhow::{Context, Result, bail, ensure};
 use git::Git;
@@ -58,6 +58,21 @@ struct State {
     /// The first exchange since this computer joined.
     #[serde(skip)]
     joining: bool,
+}
+
+/// For a yes of the person: writes `MEMORIE.md` in the project and returns the files that changed.
+pub fn create_page(root: &Path) -> Result<Vec<String>> {
+    page::create(root)
+}
+
+/// For a no of the person: the page is not made or offered again in this project.
+pub fn decline_page(root: &Path) -> Result<()> {
+    page::decline(root)
+}
+
+/// Whether pages are made and offered on this computer at all.
+pub fn set_pages(on: bool) -> Result<()> {
+    page::set_on(on)
 }
 
 fn data(root: &Path) -> Result<PathBuf> {
@@ -219,7 +234,7 @@ pub fn run(root: &Path, action: Action) -> Result<String> {
     let done = match action {
         Action::Share => share(&store, &git, &mut state),
         Action::Get => get(&store, &git, &mut state),
-        Action::Off => off(root, &git, &mut state),
+        Action::Off => off(&store, &git, &mut state),
         // It may have been turned off while this waited.
         _ if !state.joined => Ok(String::new()),
         _ => exchange(&store, &git, &mut state, true).map(|done| done.note),
@@ -266,7 +281,7 @@ fn share(store: &Store, git: &Git, state: &mut State) -> Result<String> {
         ));
     }
     let url = remote.and_then(|remote| git.text(&["remote", "get-url", "--", &remote]).ok()).and_then(|url| page::public_url(&url));
-    let written = page::write(&store.root, url.as_deref())?;
+    let written = page::write(store, url.as_deref())?;
     let mut text = format!("The shared map has {}.", map::count(&state.map));
     if !was_joined {
         text += &kept(state);
@@ -456,10 +471,11 @@ fn exchange(store: &Store, git: &Git, state: &mut State, may_push: bool) -> Resu
     Ok(done)
 }
 
-fn off(root: &Path, git: &Git, state: &mut State) -> Result<String> {
+fn off(store: &Store, git: &Git, state: &mut State) -> Result<String> {
+    let root = &store.root;
     // Somebody who never joined only says no; the page is there for the others.
     let was_joined = state.joined;
-    let changed = if was_joined { page::remove(root)? } else { Vec::new() };
+    let changed = if was_joined { page::remove(store)? } else { Vec::new() };
     // What was shared until now is kept, so joining again tells what changed since from what was always different.
     *state = State {
         off: true,

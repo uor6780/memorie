@@ -22,9 +22,10 @@ function read(raw) {
   return {files, notes};
 }
 /* The files that fit in a drawing: those with errors, then the heaviest. The rest wait inside the nearest folder drawn. */
+const shared = 'MEMORIE.md'; // What every agent reads first about the project, so it is always drawn.
 function pick(files, most, folders) {
   const dirs = new Set(['']), kept = new Set(), up = d => { const o = []; for (; d && !dirs.has(d); d = d.slice(0,Math.max(0,d.lastIndexOf('/')))) o.push(d); return o; };
-  for (const f of files.slice().sort((a,b) => (b.err > 0)-(a.err > 0) || b.w-a.w)) { const add = up(f.dir); if (kept.size+dirs.size+add.length+1 > most || dirs.size+add.length > folders) continue; for (const d of add) dirs.add(d); kept.add(f); }
+  for (const f of files.slice().sort((a,b) => (b.path === shared)-(a.path === shared) || (b.err > 0)-(a.err > 0) || b.w-a.w)) { const add = up(f.dir); if (kept.size+dirs.size+add.length+1 > most || dirs.size+add.length > folders) continue; for (const d of add) dirs.add(d); kept.add(f); }
   const hidden = new Map(); for (const f of files) if (!kept.has(f)) { let d = f.dir; while (!dirs.has(d)) d = d.slice(0,Math.max(0,d.lastIndexOf('/'))); hidden.has(d) ? hidden.get(d).push(f.name) : hidden.set(d,[f.name]); }
   return {files:files.filter(f => kept.has(f)), hidden};
 }
@@ -35,5 +36,5 @@ function finder(files) {
 }
 /* Equal for two versions of a project that differ only in the passing of time. */
 const mark = src => { const {files, notes} = read(src.raw); return JSON.stringify([src.name, files, notes, src.purposes || [], src.relations || [], src.flows || [], src.failing || []], (k,v) => k === 'when' ? undefined : v); };
-window.MemorieFormat = {read, pick, finder, mark};
+window.MemorieFormat = {read, pick, finder, mark, shared};
 })();

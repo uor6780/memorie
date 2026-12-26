@@ -22,6 +22,24 @@ static METHOD: LazyLock<Regex> = LazyLock::new(|| {
 static STATEMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:\}|if|else|for|while|switch|catch|return|do|try|with|match|loop|await|throw|new|describe|it|test)\b|=>|^\s*\}").expect("valid pattern")
 });
+/// `KEY = (event) => {` inside a class.
+static ARROW: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s+(?:(?:public|private|protected|static|readonly|override)\s+)*[\w$#]+\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*(?::[^=]+)?=>\s*\{\s*$").expect("valid pattern"));
+/// Swift writes marks before the keyword, and some members have none.
+static SWIFT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|fileprivate|internal|open|final|static|class|override|mutating|nonmutating|nonisolated|convenience|required|lazy|weak|indirect)(?:\(\w+\))?\s+)*",
+        r"(?:(?:func|class|struct|enum|protocol|extension|actor|typealias|macro)\s+[\w`]|init[?!]?\s*[(<]|deinit\b|subscript\s*[(<]|var\s+\w+\s*:[^={]+\{)|^(?:let|var)\s+\w",
+    ))
+    .expect("valid pattern")
+});
+/// Settings of a module, which Python writes in capitals.
+static PYTHON_CONSTANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Z_][A-Z0-9_]*\s*(?::[^=]+)?=[^=]").expect("valid pattern"));
+static LANDMARK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)<(?:head|body|header|main|nav|section|article|aside|footer|form|dialog|template|script|style|title|h[1-6])\b|<[a-z][\w-]*\s[^>]*\bid=").expect("valid pattern")
+});
+/// What opens a rule written over several lines, a condition around rules, or a comment that starts a section.
+static RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:@[\w-]+[^;]*\{|[^\s@/*{};][^{};]*\{\s*$)|^/\*").expect("valid pattern"));
 static LOCAL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(?:const|let|var|val|static)\s").expect("valid pattern"));
 static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#{1,6}\s").expect("valid pattern"));
@@ -49,9 +67,47 @@ pub fn outline(path: &str, lines: &[String]) -> Vec<usize> {
             !fenced && HEADING.is_match(line)
         }
         "toml" | "yaml" | "yml" | "json" | "ini" => SETTING.is_match(line),
+        "css" | "scss" | "less" => RULE.is_match(line),
+        "html" | "htm" => LANDMARK.is_match(line) || DEFINITION.is_match(line),
+        "vue" | "svelte" | "astro" if LANDMARK.is_match(line) => true,
+        "swift" => SWIFT.is_match(line),
+        "py" | "pyi" if PYTHON_CONSTANT.is_match(line) => true,
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" if ARROW.is_match(line) && !LOCAL.is_match(line) => true,
         _ => DEFINITION.is_match(line.trim_start_matches(BOM)) || bare && METHOD.is_match(line) && !STATEMENT.is_match(line),
     };
     lines.iter().map(is_entry).enumerate().filter(|(_, is_entry)| *is_entry).map(|(at, _)| at + 1).collect()
+}
+
+/// A definition with the comment that explains it, up to the next one.
+pub struct Part {
+    pub first: usize,
+    /// The line that opens it.
+    pub header: usize,
+    pub last: usize,
+}
+
+pub fn parts(path: &str, lines: &[String]) -> Vec<Part> {
+    let headers = definitions(path, lines);
+    // In a document a line of code may look like a comment.
+    let is_text = matches!(extension(path), "md" | "mdx" | "markdown" | "toml" | "yaml" | "yml" | "json" | "ini");
+    let firsts: Vec<usize> = headers.iter().map(|header| if is_text { *header } else { start(lines, header - 1) + 1 }).collect();
+    headers.iter().enumerate().map(|(at, header)| {
+        let mut last = firsts.get(at + 1).map_or(lines.len(), |next| next - 1).max(*header);
+        while last > *header && lines[last - 1].trim().is_empty() {
+            last -= 1;
+        }
+        Part { first: firsts[at], header: *header, last }
+    }).collect()
+}
+
+/// The same without the landmarks of pages and style sheets. In 4 runs of a change to a long style sheet, giving its
+/// sections with the request took as many tokens as leaving the agent to look, and cost 8% more.
+pub fn definitions(path: &str, lines: &[String]) -> Vec<usize> {
+    let mut found = outline(path, lines);
+    if matches!(extension(path), "css" | "scss" | "less" | "html" | "htm") {
+        found.retain(|at| DEFINITION.is_match(lines[at - 1].trim_start_matches(BOM)));
+    }
+    found
 }
 
 /// Where a definition is.

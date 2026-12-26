@@ -52,16 +52,14 @@ refresh() {
 renew() {
   # From an empty folder, because a project may have its own connections.
   (cd "$work" && "$program" agents </dev/null) > "$work/agents" 2>/dev/null || return 0
-  for id in $(sed -n 's/^\([a-z0-9-]*\)  .*  ready in every project$/\1/p' "$work/agents"); do
-    if [ "$id" = "$connect" ]; then continue; fi
-    renewed=yes
-    if "$program" install "$id" </dev/null > "$work/renewed" 2>&1; then
-      grep -v '^Open a new chat' "$work/renewed" || true
-    else
-      cat "$work/renewed"
-      echo "To try again: \"$program\" install $id"
-    fi
-  done
+  if grep -q '  ready in every project$' "$work/agents"; then renewed=yes; fi
+  # It knows what the person removed on purpose, which stays out.
+  if (cd "$work" && "$program" install --repair </dev/null) > "$work/renewed" 2>&1; then
+    grep -v '^Nothing to repair' "$work/renewed" || true
+  else
+    cat "$work/renewed"
+    echo "To try again: \"$program\" install --repair"
+  fi
 }
 
 main() {

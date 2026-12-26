@@ -157,7 +157,7 @@ fn close(store: &Store, item: &Value, closed: &mut Vec<i64>) -> Result<bool> {
 
 fn save_purpose(store: &Store, subject: String, purpose: &Value, keywords: &Value, author: &str) -> Result<bool> {
     let purpose = purpose.as_str().ok_or_else(|| anyhow!("'purpose' is missing; say in one sentence what it is for"))?;
-    let new = NewPurpose { subject, purpose: text(purpose, "purpose", MAX_PURPOSE)?, keywords: words(keywords)?, author: author.to_owned() };
+    let new = NewPurpose { subject, purpose: short(purpose, "purpose", MAX_PURPOSE)?, keywords: words(keywords)?, author: author.to_owned() };
     let changed = store.set_purpose(&new)?;
     make_searchable(store, &new.subject, &new.purpose, &new.keywords)?;
     Ok(changed)
@@ -211,7 +211,7 @@ fn link(store: &Store, project: &Project, item: &Value, author: &str) -> Result<
         src: known_path(store, project, required(item, "from")?)?,
         dst: known_path(store, project, required(item, "to")?)?,
         kind: required(item, "kind")?.trim().to_lowercase(),
-        why: text(required(item, "why")?, "why", MAX_WHY)?,
+        why: short(required(item, "why")?, "why", MAX_WHY)?,
         author: author.to_owned(),
     })
 }
@@ -224,14 +224,14 @@ fn flow(store: &Store, project: &Project, item: &Value, author: &str) -> Result<
         .map(|step| {
             Ok(FlowStep {
                 path: known_path(store, project, required(step, "path")?)?,
-                does: text(required(step, "does")?, "does", MAX_PURPOSE)?,
+                does: short(required(step, "does")?, "does", MAX_PURPOSE)?,
             })
         })
         .collect::<Result<_>>()?;
     store.set_flow(&NewFlow {
         name: text(required(item, "name")?, "name", MAX_NAME)?,
         steps,
-        why: optional(item, "why", MAX_WHY)?,
+        why: optional(item, "why", usize::MAX)?.map(|why| short(&why, "why", MAX_WHY)).transpose()?,
         author: author.to_owned(),
     })
 }
@@ -312,6 +312,28 @@ fn text(value: &str, key: &str, max: usize) -> Result<String> {
     Ok(value)
 }
 
+/// A description is cut to its size: sending it back would cost the agent another call for a few words.
+fn short(value: &str, key: &str, max: usize) -> Result<String> {
+    Ok(cut(text(value, key, usize::MAX)?, max))
+}
+
+/// Up to the end of a sentence when that keeps at least half, otherwise of a word.
+fn cut(text: String, max: usize) -> String {
+    let Some((end, _)) = text.char_indices().nth(max) else { return text };
+    let mut sentence = text[..end].char_indices().filter(|(at, letter)| {
+        let mut after = text[at + letter.len_utf8()..].chars();
+        ".!?;".contains(*letter) && after.next() == Some(' ') && (*letter == ';' || after.next().is_some_and(char::is_uppercase))
+    });
+    if let Some((at, letter)) = sentence.next_back().filter(|(at, _)| at * 2 >= end) {
+        let kept = &text[..at + letter.len_utf8()];
+        return kept.trim_end_matches(';').to_owned();
+    }
+    // One place is for the mark that something is missing.
+    let room = text.char_indices().nth(max - 1).map_or(end, |(at, _)| at);
+    let word = if text[room..].starts_with(' ') { room } else { text[..room].rfind(' ').filter(|at| at * 2 >= room).unwrap_or(room) };
+    format!("{}…", text[..word].trim_end_matches([' ', ',', ':', ';', '-', '(']))
+}
+
 pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -339,12 +361,26 @@ fn clean_author(author: &str) -> String {
         .filter(|letter| letter.is_alphanumeric() || "-_. ".contains(*letter))
         .take(40)
         .collect();
-    if author.trim().is_empty() { "agent".into() } else { author.trim().into() }
+    if matches!(author.trim(), "" | store::AUTOMATIC) { "agent".into() } else { author.trim().into() }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_path;
+    use super::{cut, is_path};
+
+    #[test]
+    fn a_long_description_ends_at_a_sentence_or_a_word() {
+        let cut = |text: &str, max| cut(text.to_owned(), max);
+        assert_eq!(cut("Sells tickets.", 14), "Sells tickets.");
+        assert_eq!(cut("Sells tickets. Sends them by mail to the person.", 20), "Sells tickets.");
+        assert_eq!(cut("Sells tickets, e.g. for trains and boats", 24), "Sells tickets, e.g. for…");
+        assert_eq!(cut("Hi. Sells tickets for trains", 20), "Hi. Sells tickets…");
+        assert_eq!(cut("Añade señales, número a número", 15), "Añade señales…");
+        assert_eq!(cut(&"ñ".repeat(30), 10), format!("{}…", "ñ".repeat(9)));
+        for max in 2..40 {
+            assert!(cut("Añade el año; the rest (as is) follows. Then more", max).chars().count() <= max);
+        }
+    }
 
     #[test]
     fn paths_and_descriptions_are_told_apart() {

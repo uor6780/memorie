@@ -180,6 +180,8 @@ impl Command {
                 exact_exit &= part.then == Operator::End || (part.then == Operator::Pipe && pipefail);
             }
         }
+        // Kept in a variable first, and then only some of its lines shown.
+        filtered |= crate::proof::hides(&parts);
         let silent_on_success = checks == 1
             && parts.iter().any(|s| {
                 let words = tool_words(&s.words);
@@ -446,11 +448,20 @@ fn tool_words(words: &[String]) -> Vec<String> {
         let second = rest.get(1).map_or("", String::as_str).to_owned();
         let drop = if is_variable(first) {
             // `out=$(cargo test 2>&1)`: what closes the variable is no part of the command in it.
+            let first = first.clone();
             if first.contains("=$(") && !first.contains(')')
                 && let Some(last) = rest.last_mut()
                 && last.ends_with(')')
             {
                 last.pop();
+            }
+            // `out=$(cargo test)`: a check is one also when its output is kept for later.
+            if let Some((_, inner)) = first.split_once("=$(") && !first.contains(')') && !inner.is_empty() {
+                let kept: Vec<String> = std::iter::once(inner.to_owned()).chain(rest[1..].iter().cloned()).collect();
+                if check_words(&kept) {
+                    rest = kept;
+                    continue;
+                }
             }
             1
         } else {

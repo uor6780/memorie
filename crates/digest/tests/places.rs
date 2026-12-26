@@ -118,6 +118,8 @@ fn a_whole_suite_that_passes_closes_what_it_covers() {
         ("cargo test -p a --test cart -- --exact empty", "cargo test --workspace --locked --no-fail-fast"),
         ("cargo test --workspace --locked", "cargo test --workspace"),
         ("cargo test --lib", "cargo test"),
+        // Only one check of its line could give the error of a test.
+        ("cargo test -p a && cargo clippy", "cargo test --workspace"),
         ("cargo test -p a cart::empty", "cargo test -p a -p b"),
         ("cargo test -p a", "cd HERE && cargo test --workspace > $O"),
         ("cd HERE && cargo test -p a", "cargo test --workspace >log 2>&1 && cargo clippy"),
@@ -195,7 +197,6 @@ fn an_unclear_or_partial_pass_closes_nothing() {
         ("cargo test -p a", "(cargo test --workspace) || true"),
         ("cargo test -p a", "cargo test --workspace | tail -3"),
         ("cargo test -p a", "cargo test --workspace && python3 - <<'E'\nprint()\nE\ntrue"),
-        ("cargo test -p a && cargo clippy", "cargo test --workspace"),
         ("cargo clippy -- -D warnings", "cargo clippy"),
         ("cargo clippy", "cargo clippy -- -A clippy::all"),
         ("cargo clippy --all-targets", "cargo clippy"),

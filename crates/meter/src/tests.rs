@@ -490,7 +490,7 @@ fn the_agent_with_every_tool_saves_nothing_and_tells_the_usual_start() {
     let look = || savings::measure(home.path(), None).of(None);
     assert_eq!((look().light.runs, look().ordinary.runs, look().net_tokens), (0, MIN_RUNS, None));
     let text = savings::text(&look()).unwrap();
-    assert!(text.contains("no light agent was used yet") && text.contains("whose effect is not measured"), "{text}");
+    assert!(text.contains("no light agent was used yet") && text.contains("cannot be proven"), "{text}");
     agent(home.path(), "light", "memorie-light", 10_000);
     close(look().net_tokens.unwrap(), 80_000.0);
     // One that started larger is said to.
@@ -888,6 +888,238 @@ fn the_line_never_calls_a_loss_a_saving() {
         (5_000, 0, "Spent 5k tokens. No saving yet."),
         (5_000, -2_000, "Spent 5k tokens. No saving yet: Memorie has added 2k more than it saved."),
     ] {
-        assert_eq!(line(&Totals { spent, saved }), text);
+        assert_eq!(line(&Totals { spent, saved, ..Totals::default() }), text);
     }
+}
+
+#[test]
+fn a_plan_is_replayed_by_type_of_chat() {
+    let chat = |name: &str, agent: Option<&str>| {
+        // 20k of start, then 30k more on each call: 20, 50, 80, ... 230k.
+        let calls = (0..8).map(|n| call(&format!("{name}{n}"), if n == 0 { 20_000.0 } else { 30_000.0 }, if n == 0 { 0.0 } else { n as f64 * 30_000.0 - 10_000.0 }));
+        Session { calls: calls.collect(), subagent: agent.is_some(), agent: agent.unwrap_or_default().into(), ..Session::default() }
+    };
+    let sessions = [chat("m", None), chat("c", Some("claude")), chat("e", Some("Explore"))];
+    let mut plan = plan::Plan::default();
+    for (option, value) in [("--window", "agents=300000,claude=193000"), ("--start", "main=10000"), ("--back", "20000"), ("--again", "2")] {
+        plan.take(option, Some(&value.to_string())).unwrap();
+    }
+    let rows: std::collections::HashMap<_, _> = plan::rows(&sessions, &plan).into_iter().collect();
+    let sent = |t: &crate::totals::Totals| t.input + t.cache_write + t.cache_read + t.output;
+    // 20 + 50 + ... + 230 = 1000k, and 100 of output on each call.
+    for row in rows.values() {
+        close(sent(&row.now), 1_000_800.0);
+    }
+    close(sent(&rows["main"].then), 1_000_800.0 - 8.0 * 10_000.0);
+    close(sent(&rows["Explore"].then), 1_000_800.0);
+    // It compacts at 160k, so before the call that has 170k. Until then 20 + 50 + 80 + 110 + 140 = 400k. Making it reads
+    // 140k and writes 5k. The call has 20k of start, 25k left, 5k given back (20000 / 4) and its own 30k: 80k. Two calls
+    // of 80k are repeated, that add 2k each and write 300. The last two have 84k + 30k and 60k.
+    let claude = &rows["claude"].then;
+    assert_eq!(claude.compactions, 1);
+    close(sent(claude), 400_000.0 + 140_000.0 + 80_000.0 + 2.0 * 80_000.0 + 2.0 * 2_000.0 + 114_000.0 + 144_000.0 + 8.0 * 100.0 + 5_000.0 + 600.0);
+}
+
+#[test]
+fn a_plan_is_checked_and_shown_in_tokens_and_price() {
+    let home = home();
+    let ask = |args: &[&str]| run(home.path(), None, &strings(args));
+    let text = ask(&["--simulate", "--window", "200000"]).unwrap();
+    assert!(text.contains("tokens") && text.contains("price") && text.contains("main") && text.contains("unknown"), "{text}");
+    let json: Value = serde_json::from_str(&ask(&["--simulate", "--start", "agents=1000", "--json"]).unwrap()).unwrap();
+    assert_eq!(json["total"]["chats"], 2);
+    assert!(json["total"]["tokens_percent"].as_f64().unwrap() < 0.0, "{json}");
+    for wrong in [&["--window", "200000"][..], &["--simulate", "--window", "main=x"], &["--simulate", "--window", "90000"], &["--simulate", "--back", "5"], &["--simulate", "--start"]] {
+        assert!(ask(wrong).is_err(), "{wrong:?}");
+    }
+}
+
+#[test]
+fn each_call_is_priced_by_its_model_and_the_kind_of_write() {
+    let line = |id: &str, model: &str, hour: u64| {
+        json!({"type": "assistant", "message": {"id": id, "model": model, "content": [], "usage": {"input_tokens": 100,
+            "cache_creation_input_tokens": 1_000, "cache_creation": {"ephemeral_1h_input_tokens": hour},
+            "cache_read_input_tokens": 10_000, "output_tokens": 10}}}).to_string()
+    };
+    for (model, hour, cost) in [
+        ("claude-opus-5-6", 0, 100.0 + 1_250.0 + 500.0 + 50.0),
+        ("claude-sonnet-5-5-20260901", 1_000, 100.0 + 2_000.0 + 500.0 + 50.0),
+        ("claude-haiku-5-5", 0, 100.0 + 1_250.0 + 1_000.0 + 50.0),
+        ("claude-opus-4-6", 1_000, 100.0 + 2_000.0 + 1_000.0 + 50.0),
+    ] {
+        let sessions = [read::session(line("a", model, hour).as_bytes()).0];
+        close(reported(&sessions).cost(), cost);
+        close(reported(&sessions).cost_reads_whole(), if hour > 0 { 12_150.0 } else { 11_400.0 });
+        close(replay(&sessions, &Lever::default(), &ASSUMED).cost(), cost);
+    }
+}
+
+#[test]
+fn an_earlier_window_takes_the_place_of_a_later_compaction() {
+    // 20k, then 60k more on each call up to 380k. Claude Code compacts there by itself and leaves 40k.
+    let mut calls: Vec<Call> = (0..7).map(|n| call(&n.to_string(), if n == 0 { 20_000.0 } else { 60_000.0 }, if n == 0 { 0.0 } else { n as f64 * 60_000.0 - 40_000.0 })).collect();
+    calls.push(Call { compacted: true, auto: Some(385_000.0), ..call("7", 40_000.0, 0.0) });
+    let session = Session { calls, ..Session::default() };
+    let mut plan = plan::Plan::default();
+    plan.take("--window", Some(&"233000".to_string())).unwrap();
+    let (_, row) = plan::rows(&[session], &plan).remove(0);
+    let sent = |t: &crate::totals::Totals| t.input + t.cache_write + t.cache_read + t.output;
+    // 20 + 80 + ... + 380 = 1400k, the summary call reads 380k and writes 5k, and 40k.
+    close(sent(&row.now), 1_400_000.0 + 385_000.0 + 40_000.0 + 800.0);
+    assert_eq!((row.compacted, row.then.compactions), (1, 2));
+    // 20 + 80 + 140 + 200; those 200k read for a summary of 5k, then 20 + 25 left + 60 = 105k; 165k; read again for
+    // another, then 105k. Claude Code's own does not come, so the last call sends 105k too.
+    close(sent(&row.then), 440_000.0 + 205_000.0 + 105_000.0 + 165_000.0 + 170_000.0 + 105_000.0 + 105_000.0 + 800.0);
+}
+
+/// A subagent of 20k, 120k and 205k, compacted there to 30k, then 40k and 50k. In the first and in the last but
+/// one it reads the same file.
+fn compacted(home: &Path, kind: &str, trigger: &str, reads: bool) {
+    agent(home, "long", kind, 20_000);
+    let file = home.join("projects/p/s/subagents/long.jsonl");
+    let first = std::fs::read_to_string(&file).unwrap().lines().next().unwrap().to_owned();
+    // 4,400 characters are 2,000 tokens.
+    let text: String = (0..100).map(|n| format!("{n:>6}\tline {n:>4} of a file with something in it\n").chars().chain("x".repeat(44).chars()).take(43).chain(['\n']).collect::<String>()).collect();
+    let read = |id: &str| json!([{"type": "tool_use", "id": id, "name": "Read", "input": {"file_path": "a"}}]);
+    let result = |id: &str| json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": text}]}}).to_string();
+    let none = json!([]);
+    let mut lines = vec![first, said("1", [0, 20_000, 0, 0], read("r1")), result("r1")];
+    lines.push(said("2", [0, 100_000, 20_000, 0], none.clone()));
+    lines.push(said("3", [0, 85_000, 120_000, 0], none.clone()));
+    lines.push(json!({"type": "system", "subtype": "compact_boundary", "compactMetadata": {"trigger": trigger, "preTokens": 205_000}}).to_string());
+    lines.push(json!({"type": "user", "isCompactSummary": true, "message": {"content": "s".repeat(2_200)}}).to_string());
+    lines.push(said("4", [0, 30_000, 0, 0], none.clone()));
+    lines.push(said("5", [0, 10_000, 30_000, 0], if reads { read("r2") } else { none.clone() }));
+    lines.extend(reads.then(|| result("r2")));
+    lines.push(said("6", [0, 10_000, 40_000, 0], none));
+    std::fs::write(file, lines.join("\n")).unwrap();
+}
+
+#[test]
+fn an_earlier_compaction_saves_until_claude_code_would_compact() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let look = || savings::measure(home.path(), Some(data.path())).of(None);
+    // Later calls would have sent 205k, 215k and 225k; the summary call read 205k and wrote 1k.
+    compacted(home.path(), "whole", "auto", false);
+    let found = look();
+    assert_eq!(found.parts.earlier_compactions, 1);
+    close(found.parts.earlier.sent, 3.0 * 175_000.0 - 206_000.0);
+    close(found.net_tokens.unwrap(), 319_000.0);
+    assert_eq!(found.totals().parts, [0, 319_000, 0, 0]);
+    // The first two at the price of reads and the growth at that of writes; it wrote its 30k again.
+    let other = 205_000.0 * 0.1 + 205_000.0 * 0.1 + 12_500.0 + 215_000.0 * 0.1 + 12_500.0;
+    let real = 37_500.0 + 3_000.0 + 12_500.0 + 4_000.0 + 12_500.0;
+    close(found.parts.earlier.weighted, other - real - 20_500.0 - 5_000.0);
+    let text = savings::text(&found).unwrap();
+    assert!(text.contains("319k because Memorie had long chats compacted earlier, 1 times"), "{text}");
+
+    // A call that only read the file again would not have been made, and what it brought was still there.
+    compacted(home.path(), "whole", "auto", true);
+    let found = look();
+    close(found.parts.read_again.sent, 40_000.0);
+    close(found.parts.earlier.sent, 175_000.0 - 40_000.0 + (205_000.0 + 10_000.0 + 8_000.0 - 50_000.0) - 206_000.0);
+
+    // With the person's own window it would have been compacted at 217k: the last call would have sent 30k, and
+    // another summary call 216k.
+    compacted(home.path(), "whole", "auto", false);
+    std::fs::write(home.path().join("settings.json"), r#"{"autoCompactWindow": 250000}"#).unwrap();
+    close(look().parts.earlier.sent, 175_000.0 + 175_000.0 + 216_000.0 + 30_000.0 - 50_000.0 - 206_000.0);
+    // And with one of 230k just as it was.
+    std::fs::write(home.path().join("settings.json"), r#"{"autoCompactWindow": 230000}"#).unwrap();
+    assert_eq!(look().parts.earlier, Default::default());
+}
+
+#[test]
+fn only_a_compaction_that_memorie_caused_counts() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let count = || savings::measure(home.path(), Some(data.path())).of(None).parts.earlier_compactions;
+    // An agent without a window of Memorie, and one that was compacted by hand.
+    compacted(home.path(), "claude", "auto", false);
+    assert_eq!(count(), 0);
+    compacted(home.path(), "whole", "manual", false);
+    assert_eq!(count(), 0);
+    // A window in the settings is for every chat, but only if Memorie wrote it.
+    compacted(home.path(), "claude", "auto", false);
+    let place = home.path().join("settings.json");
+    std::fs::write(&place, r#"{"autoCompactWindow": 233000}"#).unwrap();
+    assert_eq!(count(), 0);
+    let notes = json!({place.to_str().unwrap(): {"keys": {"autoCompactWindow": 233_000}, "since": 1}});
+    std::fs::write(data.path().join("savings.json"), notes.to_string()).unwrap();
+    assert_eq!(count(), 1);
+    // It stays counted when the window changes.
+    std::fs::write(&place, r#"{"autoCompactWindow": 260000}"#).unwrap();
+    std::fs::write(data.path().join("savings.json"), notes.to_string().replace("233000", "260000")).unwrap();
+    assert_eq!(count(), 1);
+    // One far from the point of that window has another cause.
+    std::fs::remove_dir_all(data.path()).unwrap();
+    std::fs::create_dir(data.path()).unwrap();
+    std::fs::write(&place, r#"{"autoCompactWindow": 300000}"#).unwrap();
+    std::fs::write(data.path().join("savings.json"), notes.to_string().replace("233000", "300000")).unwrap();
+    assert_eq!(count(), 0);
+}
+
+#[test]
+fn the_causes_name_the_largest_and_what_memorie_does_now() {
+    let home = tempfile::tempdir().unwrap();
+    for n in 0..3 {
+        agent(home.path(), &format!("c{n}"), "claude", 50_000);
+    }
+    agent(home.path(), "l", "light", 10_000);
+    agent(home.path(), "PRIVATE", "PRIVATE-agent", 20_000);
+    let agents = home.path().join("agents");
+    std::fs::create_dir(&agents).unwrap();
+    std::fs::write(agents.join("general-purpose.md"), format!("---\nautoCompactWindow: 233000\n---\n{}", read::WHOLE_MARK)).unwrap();
+    // One with a name of Claude Code, but of the person.
+    std::fs::write(agents.join("claude.md"), "---\nautoCompactWindow: 233000\n---\nMine.").unwrap();
+    // A subagent that waited six minutes and wrote its 50k again, with 1k that was new.
+    let file = home.path().join("projects/p/s/subagents/c0.jsonl");
+    std::fs::write(file, [dated("w1", "2030-01-01T10:00:00Z", 50_000, 0), dated("w2", "2030-01-01T10:06:00Z", 51_000, 0)].join("\n")).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let notes = json!({home.path().join("settings.json").to_str().unwrap(): {"since": 1}});
+    std::fs::write(data.path().join("savings.json"), notes.to_string()).unwrap();
+    let found = savings::measure(home.path(), Some(data.path())).of(None);
+    let short: Vec<_> = found.causes.iter().map(|c| (c.chats, c.runs, c.calls, c.tokens, c.began_light, c.begin_light_now, c.compact_earlier_now)).collect();
+    let waited = found.causes[0].tokens;
+    assert!(waited >= 301_000, "{waited}");
+    assert_eq!(short, [
+        ("claude", 3, 6, waited, 0, false, false),
+        ("main", 1, 1, 100_000, 0, false, false),
+        ("other subagents", 1, 2, 40_000, 0, false, false),
+        ("general-purpose", 1, 2, 20_000, 1, false, true),
+    ]);
+    assert_eq!((found.waits.calls, found.waits.rewritten), (1, 50_000));
+    let text = savings::text(&found).unwrap();
+    assert!(text.contains("'claude' subagents: 3 with 6 calls of 50k on average, starting at 50k, none light. Now: no change"), "{text}");
+    assert!(text.contains("50k written to the cache again by subagents that had waited over 5 minutes, in 1 calls"), "{text}");
+    assert!(!text.contains("PRIVATE"));
+}
+
+#[test]
+fn what_an_earlier_compaction_saved_agrees_with_the_replay() {
+    // One that grows from 20k to 350k, and the same work with a window: compacted after 200k, it leaves 45k.
+    let sent = |id: usize, size: u64, fresh: u64| call(&id.to_string(), fresh as f64, (size - fresh) as f64);
+    let long: Vec<Call> = (0..34).map(|n| sent(n, 20_000 + 10_000 * n as u64, if n == 0 { 20_000 } else { 10_000 })).collect();
+    let mut plan = plan::Plan::default();
+    plan.take("--window", Some(&"233000".to_string())).unwrap();
+    let (_, row) = plan::rows(&[Session { calls: long, subagent: true, ..Session::default() }], &plan).remove(0);
+    let all = |t: &crate::totals::Totals| t.input + t.cache_write + t.cache_read + t.output;
+    let replayed = all(&row.now) - all(&row.then);
+    close(replayed, 15.0 * 155_000.0 - 205_000.0);
+
+    let home = tempfile::tempdir().unwrap();
+    agent(home.path(), "a", "whole", 20_000);
+    let file = home.path().join("projects/p/s/subagents/a.jsonl");
+    let mut lines = vec![std::fs::read_to_string(&file).unwrap().lines().next().unwrap().to_owned()];
+    lines.push(said("0", [0, 20_000, 0, 0], json!([])));
+    lines.extend((1..19).map(|n| said(&n.to_string(), [0, 10_000, 10_000 + 10_000 * n, 0], json!([]))));
+    lines.push(json!({"type": "system", "subtype": "compact_boundary", "compactMetadata": {"trigger": "auto", "preTokens": 201_000}}).to_string());
+    lines.push(json!({"type": "user", "isCompactSummary": true, "message": {"content": "s".repeat(11_000)}}).to_string());
+    lines.push(said("19", [0, 55_000, 0, 0], json!([])));
+    lines.extend((20..34).map(|n| said(&n.to_string(), [0, 10_000, 55_000 + 10_000 * (n - 20), 0], json!([]))));
+    std::fs::write(file, lines.join("\n")).unwrap();
+    // What came with the call that was compacted cannot be told from what the compaction left, so it is not claimed.
+    let measured = savings::measure(home.path(), None).of(None).parts.earlier.sent;
+    close(measured, replayed - 15.0 * 10_000.0);
 }

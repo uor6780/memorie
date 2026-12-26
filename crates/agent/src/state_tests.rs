@@ -104,6 +104,8 @@ fn a_check_older_than_a_change_is_told_as_such() {
     p.say("old", "prompt", None, "Refuse negative prices");
     p.store.add_run("old", "npm test", Some(true)).unwrap();
     p.wait(HOUR);
+    p.edit("old", "MEMORIE.md");
+    assert!(!p.now().checks[0].contains("not run since"), "{:?}", p.now());
     p.edit("old", "cart.js");
     assert!(p.now().checks[0].contains("not run since cart.js changed"), "{:?}", p.now());
 }
@@ -142,8 +144,9 @@ fn a_question_in_between_does_not_hide_the_work() {
     p.say("ask", "reply", None, "It adds");
     let state = p.now();
     assert!(state.done[0].contains("an earlier chat") && state.done[0].contains("cart.js"), "{state:?}");
-    assert!(state.done[1].contains("Prices done, tests left"), "{state:?}");
-    assert_eq!(state.last_reply.as_deref(), Some("It adds"));
+    assert!(state.done[1].contains("It adds"), "{state:?}");
+    assert_eq!(state.last_reply.as_deref(), Some("Prices done, tests left"));
+    assert!(state.is_earlier);
 }
 
 #[test]
@@ -185,8 +188,10 @@ fn a_small_task_in_between_does_not_hide_what_was_left() {
     p.edit("second", "README.md");
     p.say("second", "reply", None, "Fixed the typo. Nothing is left to do.");
     p.wait(HOUR);
-    let left = p.now().left;
-    assert!(left.iter().any(|line| line.contains("An earlier chat, 2 hours ago") && line.ends_with("docs/exports.md.")), "{left:?}");
+    let state = p.now();
+    assert!(state.is_earlier && state.last_reply.as_deref() == Some(open), "{state:?}");
+    assert!(state.done[0].contains("an earlier chat, 2 hours ago: orders.py") && state.done[1].contains("Fixed the typo"), "{state:?}");
+    let left = state.left;
     assert!(left.iter().any(|line| line.contains("never got a reply") && line.contains("\"Draw the harbour map\"")), "{left:?}");
 
     // Another chat goes on with it, so its own words count.
@@ -195,6 +200,30 @@ fn a_small_task_in_between_does_not_hide_what_was_left() {
     p.say("third", "reply", None, "Bills and people are done, and the map of the harbour is drawn. Shops is next.");
     let left = p.now().left;
     assert!(!left.iter().any(|line| line.contains("earlier chat") || line.contains("harbour")), "{left:?}");
+}
+
+#[test]
+fn a_project_without_git_whose_first_request_came_late_carries_on() {
+    let p = project();
+    // The memory began with the first file, and the request before it was read from the record of the chat.
+    p.edit("first", "MEMORIE.md");
+    p.say("first", "tool", Some("Write"), "MEMORIE.md");
+    p.say("first", "prompt", None, "A web page that sells honey. Prices in cents.");
+    p.edit("first", "honey.py");
+    p.say("first", "reply", None, "The page works.\n\nStill to do:\n- the basket");
+    index::sync(&p.store, Duration::from_secs(60)).unwrap();
+    p.wait(HOUR);
+    p.say("side", "prompt", None, "What is a drone?");
+    p.say("side", "reply", None, "A male bee.");
+    let state = p.now();
+    assert!(state.is_earlier && state.last_reply.as_deref().unwrap().contains("the basket"), "{state:?}");
+    assert!(state.done[0].contains("honey.py"), "{state:?}");
+    // Nothing is said of a Git that is not there.
+    assert!(!state.left.iter().any(|line| line.contains("Git")), "{state:?}");
+    let start = crate::carry::text(&p.store, Some("new"), None).unwrap().unwrap();
+    assert!(start.contains("sells honey") && start.contains("How the chat with the main work ended") && start.contains("the basket"), "{start}");
+    let files = crate::carry::files(&p.store, "carry on").unwrap().concat();
+    assert!(files.contains("== honey.py"), "{files}");
 }
 
 #[test]
@@ -268,7 +297,7 @@ fn how_the_project_is_checked_is_told_without_a_result() {
     p.say("old", "prompt", None, "Build the exports");
     p.store.add_run("old", "python3 run_tests.py claims; git status", None).unwrap();
     p.store.add_run("old", "python3 run_tests.py export | grep OK", None).unwrap();
-    assert_eq!(p.now().checks, ["- Ran, result not known, just now: `python3 run_tests.py export`"]);
+    assert_eq!(p.now().checks, ["- This project is checked with `python3 run_tests.py export`"]);
 }
 
 #[test]

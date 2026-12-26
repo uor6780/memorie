@@ -80,20 +80,50 @@ fn by_name(args: &[String]) -> bool {
 }
 
 #[derive(Default)]
-struct Cargo {
+pub(crate) struct Cargo {
     verb: String,
     /// For the verbs that only compile: `--all-targets`, `--tests` and the like. Without any, the library and programs.
     targets: BTreeSet<String>,
     /// What clippy is told about its lints.
     lints: Vec<String>,
-    workspace: bool,
-    packages: BTreeSet<String>,
+    pub workspace: bool,
+    pub packages: BTreeSet<String>,
     /// Features, profile and the like: with others, other code is tested.
-    setup: BTreeSet<String>,
-    is_partial: bool,
+    pub setup: BTreeSet<String>,
+    pub is_partial: bool,
+    pub is_excluding: bool,
+    /// For `test`: the `--test` files, the names that choose tests, and whether something else narrows them.
+    files: BTreeSet<String>,
+    names: Vec<String>,
+    is_exact: bool,
+    is_narrowed: bool,
 }
 
 impl Cargo {
+    pub fn of(check: &Check) -> Option<Self> {
+        let (tool, args) = check.words.split_first()?;
+        let is_plain = tool == "cargo" && !args.iter().any(|word| word.contains(['$', '`']));
+        if is_plain { Self::read(args) } else { None }
+    }
+
+    pub fn is_test(&self) -> bool {
+        self.verb == "test"
+    }
+
+    /// Whether every target of its packages is compiled, tests included. Names choose what runs, not what compiles.
+    pub fn compiles_everything(&self) -> bool {
+        if self.is_test() { self.files.is_empty() && !self.is_narrowed } else { self.targets.contains("--all-targets") }
+    }
+
+    /// Whether a run of part of the tests has the test `name` of the file `path`, in the package at `folder`.
+    pub fn runs(&self, name: &str, path: &str, folder: &Path) -> bool {
+        let in_file = self.files.is_empty()
+            || self.files.iter().any(|file| Path::new(path) == folder.join("tests").join(format!("{file}.rs")));
+        let is_chosen = self.names.is_empty()
+            || self.names.iter().any(|part| if self.is_exact { part == name } else { name.contains(part.as_str()) });
+        !self.is_narrowed && !self.is_excluding && in_file && is_chosen
+    }
+
     /// Whether it compiles, checks or runs everything that `failed` does. A lint that one run forbids may be a plain
     /// warning in another, so those have to be the same.
     fn reaches(&self, failed: &Self) -> bool {
@@ -123,7 +153,7 @@ impl Cargo {
                     is_compile = true;
                     found.verb = match option { "c" => "check", "b" => "build", verb => verb }.into();
                 }
-                "--no-run" if is_test => found.is_partial = true,
+                "--no-run" if is_test => (found.is_partial, found.is_narrowed) = (true, true),
                 "--all-targets" | "--lib" | "--bins" | "--tests" | "--examples" | "--benches" if is_compile => {
                     found.targets.insert(option.into());
                 }
@@ -134,11 +164,19 @@ impl Cargo {
                 "-j" | "--jobs" | "--target-dir" | "--message-format" => _ = value()?,
                 "--workspace" | "--all" => found.workspace = true,
                 "-p" | "--package" => _ = found.packages.insert(value()?),
-                "--test" | "--bin" | "--exclude" => {
-                    value()?;
+                "--test" => {
+                    found.files.insert(value()?);
                     found.is_partial = true;
                 }
-                "--lib" | "--bins" | "--tests" | "--doc" => found.is_partial = true,
+                "--exclude" => {
+                    value()?;
+                    (found.is_partial, found.is_excluding) = (true, true);
+                }
+                "--bin" => {
+                    value()?;
+                    (found.is_partial, found.is_narrowed) = (true, true);
+                }
+                "--lib" | "--bins" | "--tests" | "--doc" => (found.is_partial, found.is_narrowed) = (true, true),
                 "--release" | "-r" => _ = found.setup.insert("--release".into()),
                 "--all-features" | "--no-default-features" => _ = found.setup.insert(option.into()),
                 "--features" | "-F" | "--profile" | "--target" | "--config" => {
@@ -147,7 +185,10 @@ impl Cargo {
                 _ if option.starts_with('+') && found.verb.is_empty() => _ = found.setup.insert(option.into()),
                 "--" => break,
                 _ if option.starts_with('-') || !is_test => return None,
-                _ => found.is_partial = true,
+                name => {
+                    found.names.push(name.to_owned());
+                    found.is_partial = true;
+                }
             }
         }
         if is_compile {
@@ -160,13 +201,16 @@ impl Cargo {
                 "--show-output" => {}
                 "--test-threads" => _ = args.next()?,
                 _ if arg.starts_with("--test-threads=") => {}
-                "--exact" => found.is_partial = true,
+                "--exact" => (found.is_partial, found.is_exact) = (true, true),
                 "--skip" => {
                     args.next()?;
-                    found.is_partial = true;
+                    (found.is_partial, found.is_narrowed) = (true, true);
                 }
                 _ if arg.starts_with('-') => return None,
-                _ => found.is_partial = true,
+                name => {
+                    found.names.push(name.to_owned());
+                    found.is_partial = true;
+                }
             }
         }
         is_test.then_some(found)

@@ -168,6 +168,8 @@ pub struct Purpose {
     pub hash: String,
     /// The file changed or disappeared after it was described.
     pub may_be_old: bool,
+    /// Found by Memorie in the files themselves: their own words, which no agent or person gave as a description.
+    pub automatic: bool,
 }
 
 #[derive(Debug, Clone, Default)]

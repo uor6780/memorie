@@ -16,6 +16,10 @@ const SIBLINGS: usize = 4;
 /// Below this, a file with no description is not a key file.
 const KEY_WEIGHT: i64 = 12;
 const SUBFOLDERS: usize = 16;
+/// Tokens of a file that is read in no time.
+const SMALL: i64 = 150;
+/// In a project with no more files than this, each one matters.
+const FEW: usize = 24;
 /// With more flows than this, the overview names their files without saying what each step does.
 const DETAILED_FLOWS: usize = 5;
 /// Settings are rarely imported, so their links do not show how much depends on them.
@@ -46,16 +50,8 @@ pub fn overview(store: &Store, max_chars: usize) -> Result<String> {
     let project = Project::load(store)?;
     let name = store.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let mut head = format!("PROJECT {name}");
-    let readme = project.files.values().find(|file| {
-        !file.path.contains('/') && file.path.to_lowercase().starts_with("readme")
-    });
-    match project.purposes.get("project") {
-        Some(purpose) => head += &format!("\n{}", clean(&purpose.purpose)),
-        None => {
-            if let Some(file) = readme.filter(|file| !file.summary.is_empty()) {
-                head += &format!("\n~ {}", clean(&file.summary));
-            }
-        }
+    if let Some(purpose) = project.purposes.get("project") {
+        head += &format!("\n{}", said(purpose));
     }
     let tokens: i64 = project.files.values().map(|file| file.tokens).sum();
     head += &format!("\n{} files, about {} tokens", project.files.len(), short(tokens));
@@ -64,7 +60,7 @@ pub fn overview(store: &Store, max_chars: usize) -> Result<String> {
         .folders
         .iter()
         .map(|(path, folder)| {
-            (path, project.purpose("folder", path).is_some(), folder.weight, folder.files)
+            (path, project.is_described("folder", path), folder.weight, folder.files)
         })
         .collect();
     folders.sort_by_key(|(path, described, weight, _)| {
@@ -72,9 +68,9 @@ pub fn overview(store: &Store, max_chars: usize) -> Result<String> {
     });
     let folders = folders
         .into_iter()
-        .filter(|(path, described, ..)| *described || !path.contains('/'))
+        .filter(|(path, ..)| project.purpose("folder", path).is_some() || !path.contains('/'))
         .map(|(path, _, _, files)| match project.purpose("folder", path) {
-            Some(purpose) => format!("{path}/: {}", clean(&purpose.purpose)),
+            Some(purpose) => format!("{path}/: {}", said(purpose)),
             None => format!("{path}/ ({files} files){}", inside(&project, path)),
         })
         .collect();
@@ -99,7 +95,7 @@ pub fn overview(store: &Store, max_chars: usize) -> Result<String> {
     let flow_text = if flows.len() <= DETAILED_FLOWS { flow_with_steps } else { flow_line };
     let sections = vec![
         Section::new("RUN AND CHECK", 8, commands(store)?),
-        Section::new("FOLDERS", 20, folders),
+        Section::new("FOLDERS (~ words of its own files)", 20, folders),
         Section::new("KEY FILES (~ first words of the file, not a description)", 30, files),
         Section::new("FLOWS", 14, flows.iter().map(|flow| flow_text(&project, flow)).collect()),
         Section::new("DECISIONS", 16, notes_of(store, "decision")?),
@@ -132,12 +128,13 @@ fn inside(project: &Project, path: &str) -> String {
 /// Every described file, then the most important of the others that say what they are.
 fn key_files(project: &Project) -> Vec<String> {
     let mut per_folder: HashMap<&str, usize> = HashMap::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    // The words of a main module are already those of its folder.
+    let mut seen: HashSet<String> = project.purposes.values().filter(|own| own.automatic && own.subject.starts_with("folder:")).map(said).collect();
     let mut lines = Vec::new();
     let mut plain = 0;
     for file in project.ranked(true) {
         let Some(text) = file_text(project, &file.path) else { continue };
-        if project.purpose("file", &file.path).is_none() {
+        if !project.is_described("file", &file.path) {
             let siblings = per_folder.entry(parents(&file.path).next().unwrap_or_default()).or_default();
             let important = plain < 6 || project.weights[&file.path] >= KEY_WEIGHT;
             if plain >= PLAIN_FILES || *siblings >= SIBLINGS || !important || !seen.insert(text.clone()) {
@@ -221,7 +218,7 @@ fn zoom_file(store: &Store, project: &Project, flows: &[Flow], path: &str, max: 
     }
     head += &format!("\nabout {} tokens, {} edits by agents", short(file.tokens), file.edits);
     if let Some(folder) = parents(path).find_map(|folder| project.purpose("folder", folder)) {
-        head += &format!("\nin {}/: {}", &folder.subject["folder:".len()..], clean(&folder.purpose));
+        head += &format!("\nin {}/: {}", &folder.subject["folder:".len()..], said(folder));
     }
     let relations = store.relations()?;
     let linked = |out: bool| -> Vec<String> {
@@ -280,7 +277,7 @@ fn zoom_folder(store: &Store, project: &Project, flows: &[Flow], path: &str, max
     let inside = |other: &str| other == path || other.starts_with(&prefix);
     let mut head = format!("FOLDER {path}/");
     if let Some(purpose) = project.purpose("folder", path) {
-        head += &format!("\n{}", clean(&purpose.purpose));
+        head += &format!("\n{}", said(purpose));
     }
     head += &format!("\n{} files", folder.files);
     let mut folders: Vec<_> = project
@@ -292,7 +289,7 @@ fn zoom_folder(store: &Store, project: &Project, flows: &[Flow], path: &str, max
     let folders = folders
         .into_iter()
         .map(|(other, folder)| match project.purpose("folder", other) {
-            Some(purpose) => format!("{other}/: {}", clean(&purpose.purpose)),
+            Some(purpose) => format!("{other}/: {}", said(purpose)),
             None => format!("{other}/ ({} files)", folder.files),
         })
         .collect();
@@ -332,7 +329,7 @@ fn zoom_folder(store: &Store, project: &Project, flows: &[Flow], path: &str, max
         .map(note_line)
         .collect();
     let sections = vec![
-        Section::new("FOLDERS", 15, folders),
+        Section::new("FOLDERS (~ words of its own files)", 15, folders),
         Section::new("FILES (~ first words of the file, not a description)", 45, files),
         Section::new("CONNECTIONS", 15, links),
         Section::new("FLOWS", 10, flows_through(project, flows, inside)),
@@ -342,7 +339,7 @@ fn zoom_folder(store: &Store, project: &Project, flows: &[Flow], path: &str, max
     Ok(fit(&head, sections, "", max))
 }
 
-/// The most important gaps first.
+/// The most important gaps first: what neither an agent nor its own files explain, and what may be old.
 pub fn todo(store: &Store, limit: usize) -> Result<Vec<Gap>> {
     let mut gaps = gaps(&Project::load(store)?);
     gaps.truncate(limit);
@@ -362,6 +359,19 @@ fn gaps(project: &Project) -> Vec<Gap> {
     };
     add(i64::MAX, "project".into(), project.purposes.get("project"), "what the project is".into());
     for (path, folder) in project.folders.iter().filter(|(_, folder)| folder.files > 1) {
+        // `src` holds the code of the folder above, and both are explained together.
+        if path.strip_suffix("/src").is_some_and(|above| project.purpose("folder", above).is_some()) && project.purpose("folder", path).is_none() {
+            continue;
+        }
+        // One that only holds other folders is explained once most of them are.
+        let prefix = format!("{path}/");
+        let below = |other: &str| other.strip_prefix(&prefix).is_some_and(|rest| !rest.contains('/'));
+        let children: Vec<&String> = project.folders.range(prefix.clone()..).map(|(other, _)| other).take_while(|other| other.starts_with(&prefix)).filter(|other| below(other)).collect();
+        let known = children.iter().filter(|child| project.purpose("folder", child).is_some()).count();
+        let holds_files = project.files.range(prefix.clone()..).map(|(file, _)| file).take_while(|file| file.starts_with(&prefix)).any(|file| below(file));
+        if project.purpose("folder", path).is_none() && !holds_files && !children.is_empty() && known * 2 >= children.len() {
+            continue;
+        }
         let weight = (folder.weight / 4).min(60) / (1 + path.matches('/').count() as i64);
         add(weight, format!("folder:{path}"), project.purpose("folder", path), format!("{} files", folder.files));
     }
@@ -378,11 +388,33 @@ fn gaps(project: &Project) -> Vec<Gap> {
             why.push(format!("{} edits", file.edits));
         }
         let settings = path.contains('/') && [".toml", ".yaml", ".yml", ".ini"].iter().any(|end| path.ends_with(end));
+        if project.purpose("file", path).is_none() && !matters(project, path, linked.contains_key(path.as_str())) {
+            continue;
+        }
         let weight = project.weights[path] + if settings { SETTINGS_WEIGHT } else { 0 };
         add(weight, format!("file:{path}"), project.purpose("file", path), why.join(", "));
     }
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.subject.cmp(&b.1.subject)));
     found.into_iter().map(|(_, gap)| gap).collect()
+}
+
+/// Whether a file nobody described is worth an agent's words. Everybody knows what a manifest or a licence
+/// is, and data and small files that nothing uses are read in less than it takes to describe them.
+fn matters(project: &Project, path: &str, is_used: bool) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    let stem = name.split('.').next().unwrap_or_default();
+    let is_known = matches!(
+        name.as_str(),
+        "cargo.toml" | "package.json" | "pyproject.toml" | "composer.json" | "go.mod" | "tsconfig.json" | "requirements.txt" | "__init__.py"
+    ) || matches!(stem, "license" | "licence" | "copying" | "notice" | "changelog" | "memorie" | "readme" | "agents" | "claude");
+    // The name of a test and what it tests say what it is for.
+    let is_test = path.split('/').any(|part| matches!(part.split('.').next(), Some("test" | "tests" | "__tests__" | "fixtures" | "snapshots")))
+        || stem.starts_with("test_")
+        || stem.ends_with("_test")
+        || stem.ends_with("_tests")
+        || [".test.", ".spec."].iter().any(|mark| name.contains(mark));
+    let file = &project.files[path];
+    !is_known && !is_test && file.size > 0 && (is_used || file.edits > 0 || file.tokens >= SMALL || project.files.len() <= FEW)
 }
 
 fn gap_line(gap: &Gap) -> String {
@@ -394,35 +426,29 @@ fn gap_line(gap: &Gap) -> String {
 }
 
 fn file_text(project: &Project, path: &str) -> Option<String> {
-    if let Some(purpose) = project.purpose("file", path) {
-        let old = if purpose.may_be_old { " [may be old]" } else { "" };
-        return Some(clean(&purpose.purpose) + old);
-    }
-    let summary = clean(&project.files.get(path)?.summary);
-    (!summary.is_empty() && !is_code(&summary) && !repeats_path(&summary, path)).then(|| format!("~ {summary}"))
+    let purpose = project.purpose("file", path)?;
+    Some(said(purpose) + if purpose.may_be_old { " [may be old]" } else { "" })
 }
 
-/// "Ticket jobs." for src/jobs/ticket.ts says nothing the path does not.
-fn repeats_path(summary: &str, path: &str) -> bool {
-    let path = path.to_lowercase();
-    summary
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !matches!(*word, "" | "a" | "an" | "the" | "for" | "of" | "and" | "to" | "in"))
-        .all(|word| path.contains(word))
+/// A description, or after `~` the words of the file itself, which nobody gave as one.
+fn said(purpose: &Purpose) -> String {
+    let text = clean(&purpose.purpose);
+    if purpose.automatic { format!("~ {text}") } else { text }
 }
 
-/// The indexer falls back to the first line of code, which says nothing about the file.
-fn is_code(summary: &str) -> bool {
-    let first = summary.split([' ', '(', '!']).next().unwrap_or_default();
-    summary.starts_with(['{', '[', ':', '.', '@', '$', '<', '&'])
-        || summary.ends_with([',', ';', '{'])
-        || [" = ", "=>", "::", "();", "&lt;"].iter().any(|mark| summary.contains(mark))
-        || matches!(
-            first,
-            "const" | "let" | "var" | "fn" | "pub" | "struct" | "enum" | "impl" | "mod" | "def" | "class"
-                | "function" | "async" | "export" | "public" | "private" | "static" | "type" | "interface" | "CREATE"
-        )
+/// The described folders nearest the root, with what each is for, for a page that people read. Which ones
+/// and their order do not depend on small changes, so the page stays the same while its content does.
+pub fn outline(store: &Store, max: usize) -> Result<Vec<(String, String)>> {
+    let project = Project::load(store)?;
+    let mut folders: Vec<(&String, usize, &Purpose)> =
+        project.folders.iter().filter_map(|(path, folder)| Some((path, folder.files, project.purpose("folder", path)?))).collect();
+    folders.sort_by_key(|(path, files, purpose)| {
+        (path.matches('/').count(), purpose.automatic, Reverse(usize::BITS - files.leading_zeros()), *path)
+    });
+    folders.truncate(max);
+    folders.sort_by_key(|(path, ..)| *path);
+    // Escaped whole: the page keeps its own marks in comments.
+    Ok(folders.into_iter().map(|(path, _, purpose)| (path.clone(), clean(&purpose.purpose).replace('<', "&lt;"))).collect())
 }
 
 /// A path in a flow, which may have been deleted or moved since somebody wrote it.

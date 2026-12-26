@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::totals::{READ, READ_LOW};
+
 /// Characters counted for one image, about 1,500 tokens.
 const IMAGE_CHARS: usize = 6_000;
 
@@ -55,6 +57,10 @@ pub struct Call {
     pub read_only: bool,
     /// The context was compacted just before this call.
     pub compacted: bool,
+    /// Claude Code did it by itself, when the chat had these tokens.
+    pub auto: Option<f64>,
+    /// When, in seconds, 0 if unknown.
+    pub compacted_at: f64,
     /// Reminders, hooks or other attachments arrived with the results.
     pub attached: bool,
     /// Characters Memorie added since the previous call: what its hooks said,
@@ -66,6 +72,8 @@ pub struct Call {
     pub only_own: bool,
     /// Characters of each command output that Memorie shortened, as shown.
     pub shortened: Vec<usize>,
+    /// Its model reads the cache at half the usual price.
+    pub cheap_reads: bool,
     /// Not counted: already seen in another transcript, or older than the days
     /// asked for. It stays because later calls carry its context.
     pub skipped: bool,
@@ -74,6 +82,11 @@ pub struct Call {
 impl Call {
     pub fn context(&self) -> f64 {
         self.input + self.cache_write + self.cache_read
+    }
+
+    /// What a token read from the cache costs, against one of plain input.
+    pub fn read_price(&self) -> f64 {
+        if self.cheap_reads { READ_LOW } else { READ }
     }
 
     /// Part of its cache writes that lasts an hour.
@@ -87,6 +100,10 @@ impl Call {
 pub struct Session {
     pub calls: Vec<Call>,
     pub subagent: bool,
+    /// Its type, for a subagent.
+    pub agent: String,
+    /// Its last model.
+    pub model: String,
     /// Characters of each real compaction summary.
     pub summaries: Vec<usize>,
     /// It began with the instructions of Memorie's light agent.
@@ -123,6 +140,8 @@ struct Line {
     subtype: Value,
     #[serde(default, rename = "isCompactSummary")]
     summary: Value,
+    #[serde(default, rename = "compactMetadata")]
+    compaction: Value,
     #[serde(default)]
     message: Value,
     #[serde(default)]
@@ -212,7 +231,11 @@ pub fn load(files: &[PathBuf], since: SystemTime) -> Loaded {
     let since = since.duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |t| t.as_secs_f64());
     let mut loaded = Loaded::default();
     let mut seen = HashSet::new();
-    for (mut session, bad) in parse(files).into_iter().flatten() {
+    for (file, read) in files.iter().zip(parse(files)) {
+        let Some((mut session, bad)) = read else { continue };
+        if session.subagent {
+            session.agent = agent_type(file).unwrap_or_else(|| "unknown".into());
+        }
         loaded.bad_lines += bad;
         for call in &mut session.calls {
             // A call without a time cannot be shown to be old.
@@ -224,6 +247,12 @@ pub fn load(files: &[PathBuf], since: SystemTime) -> Loaded {
         }
     }
     loaded
+}
+
+/// What Claude Code notes next to the transcript of a subagent.
+fn agent_type(transcript: &Path) -> Option<String> {
+    let about: Value = serde_json::from_slice(&std::fs::read(transcript.with_extension("meta.json")).ok()?).ok()?;
+    Some(about.get("agentType")?.as_str()?.to_owned())
 }
 
 /// Each file parsed, in the same order; `None` if it cannot be opened.
@@ -321,6 +350,8 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
         }
         if line.subtype == "compact_boundary" {
             next.compacted = true;
+            next.auto = line.compaction["preTokens"].as_f64().filter(|_| line.compaction["trigger"] == "auto");
+            next.compacted_at = line.timestamp.as_str().and_then(seconds).unwrap_or(0.0);
         }
         if line.kind == "attachment" {
             next.attached = true;
@@ -360,6 +391,11 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
                 call.began = now;
             }
             call.ended = now;
+            if let Some(model) = line.message["model"].as_str().filter(|model| !model.starts_with('<')) {
+                out.model.clear();
+                out.model.push_str(model);
+            }
+            call.cheap_reads = line.message["model"].as_str().is_some_and(reads_cheaply);
             let number = |key: &str| usage.get(key).and_then(Value::as_f64).unwrap_or(0.0);
             // A message is written once per block; the last usage is the final one.
             call.input = number("input_tokens");
@@ -458,7 +494,9 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
         call.user_chars += std::mem::take(&mut held.user_chars);
         call.own_chars += std::mem::take(&mut held.own_chars);
         call.shortened.append(&mut held.shortened);
-        call.compacted |= std::mem::take(&mut held.compacted);
+        if std::mem::take(&mut held.compacted) && !call.compacted {
+            (call.compacted, call.auto, call.compacted_at) = (true, held.auto, held.compacted_at);
+        }
         call.attached |= std::mem::take(&mut held.attached);
         if call.context() > 0.0 {
             call.read_only &= !call.tools.is_empty();
@@ -470,6 +508,11 @@ pub fn session(mut from: impl BufRead) -> (Session, usize) {
     }
     out.calls = calls;
     (out, bad)
+}
+
+/// Prices of platform.claude.com/docs/en/about-claude/pricing, December 2026.
+fn reads_cheaply(model: &str) -> bool {
+    ["opus-5-5", "opus-5-6", "sonnet-5-5", "sonnet-5-6"].iter().any(|name| model.contains(name))
 }
 
 fn list(value: &Value) -> impl Iterator<Item = &Value> {
@@ -571,7 +614,7 @@ fn chars(value: &Value) -> usize {
 }
 
 /// Whether a tool call only looks at things. Unknown tools count as writing.
-fn only_reads(name: &str, input: &Value) -> bool {
+pub fn only_reads(name: &str, input: &Value) -> bool {
     match name {
         "Read" | "Grep" | "Glob" | "LS" | "WebFetch" | "WebSearch" | "ToolSearch" => true,
         "Bash" => input

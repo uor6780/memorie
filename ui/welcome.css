@@ -42,6 +42,8 @@
 .cn-copy{width:54px;height:25px;margin-left:3px;border:1px solid light-dark(#d4d4d4,#383c3e);border-radius:7px;font-size:12px;font-weight:500;color:var(--ink);background:light-dark(rgb(255 255 255/.75),rgb(255 255 255/.07));transition:background .15s}
 .cn-copy:hover{background:light-dark(#f0f0f0,#25292b)}
 .cn-copy:disabled{opacity:.4}
+.cn-join{height:28px;margin-top:9px;padding:0 14px;border-radius:7px;font-size:12px;font-weight:600;color:var(--bg);background:var(--ink);transition:opacity .15s}
+.cn-join:hover{opacity:.86}.cn-join:disabled{opacity:.55}.cn-join[hidden]{display:none}
 .cn-list{position:absolute;top:calc(100% - 2px);right:0;z-index:6;width:max-content;display:grid;grid-template-columns:auto auto;gap:1px;padding:5px;overflow:auto;scrollbar-width:thin;scrollbar-color:light-dark(#c4c4c4,#54595c) transparent;border-radius:10px;background:light-dark(#fff,#202325);box-shadow:var(--high)}
 .cn-list[hidden]{display:none}
 .cn-list button{display:flex;align-items:center;gap:9px;min-width:0;height:30px;padding:0 14px 0 8px;border-radius:6px;font-size:12.5px;text-align:left;color:var(--ink)}

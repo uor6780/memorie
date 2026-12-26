@@ -37,6 +37,9 @@ funcionan falla fallan fallo fallos problema problemas roto rota archivo archivo
 revisa revisar comprueba comprobar abre abrir cierra cerrar muestra mostrar llegan llega nuevo nueva numero version \
 trabajo tarea final";
 
+/// What a short word may end in and still be the same: 'tax' and 'taxes', 'pay' and 'payment'.
+const ENDS: [&str; 5] = ["s", "es", "ing", "ment", "ments"];
+
 /// Shortest root taken to mean the same in both languages.
 const COGNATE: usize = 5;
 
@@ -70,7 +73,7 @@ impl Stem {
         if self.prefix {
             word.starts_with(&self.text)
         } else {
-            word == self.text || word.strip_suffix('s') == Some(&self.text)
+            word.strip_prefix(&self.text).is_some_and(|end| end.is_empty() || ENDS.contains(&end))
         }
     }
 
@@ -78,7 +81,7 @@ impl Stem {
         if self.prefix {
             format!("\"{}\"*", self.text)
         } else {
-            format!("\"{0}\" OR \"{0}s\"", self.text)
+            ENDS.iter().fold(format!("\"{}\"", self.text), |query, end| format!("{query} OR \"{}{end}\"", self.text))
         }
     }
 }
@@ -323,6 +326,13 @@ mod tests {
     fn splits_identifiers() {
         assert_eq!(words("createCharge sesión_id"), ["create", "charge", "sesion", "id"]);
         assert_eq!(words("SESIÓN CONTRASEÑA Índice"), ["sesion", "contrasena", "indice"]);
+    }
+
+    #[test]
+    fn short_words_match_their_plurals_and_nothing_longer() {
+        let stem = Stem::new("tax");
+        assert!(["tax", "taxes", "taxing"].iter().all(|word| stem.matches(word)) && !stem.matches("taxi"));
+        assert!(Stem::new("pay").matches("payments"));
     }
 
     #[test]

@@ -54,9 +54,12 @@ pub fn findings(store: &Store) -> Result<Vec<Finding>> {
         let sure = newer.kind == older.kind
             && Meaning::of(&newer.text).same_as(&Meaning::of(&older.text));
         let next = if sure {
-            "`memorie keeper --run` merges them."
+            "The Keeper merges them by itself, once a day.".to_owned()
         } else {
-            "Mark the one that is wrong or repeated as old in Memorie, or run `memorie keeper --run --agent claude`."
+            format!(
+                "Check which one is true, then save it with memory_learn, in a note that starts with \"Replaces {}:\".",
+                note_ref(pair.older)
+            )
         };
         found.push(Finding {
             kind: kind.into(),
@@ -189,7 +192,7 @@ fn stale_notes(store: &Store, current: &[Note]) -> Result<Vec<Finding>> {
             kind: "stale_note".into(),
             title,
             detail: format!(
-                "{} Check it, then save what is true now with `memorie learn`, in a note that starts with \"Replaces {id}:\".",
+                "{} Check it, then save what is true now with memory_learn, in a note that starts with \"Replaces {id}:\".",
                 closed(&shorten(&note.text, 200))
             ),
             refs: std::iter::once(note_ref(note.id))
@@ -215,12 +218,10 @@ fn related_errors(store: &Store) -> Result<Vec<Finding>> {
         .map(|(path, errors)| Finding {
             kind: "related_errors".into(),
             title: format!("{} open errors in {path} may share a cause", errors.len()),
-            detail: errors
-                .iter()
-                .take(3)
-                .map(|error| shorten(&error.message, 100))
-                .collect::<Vec<_>>()
-                .join(" / "),
+            detail: format!(
+                "{} Run their check: a pass closes them. If they are gone in another way, send their ids to memory_learn as `fixed`.",
+                closed(&errors.iter().take(3).map(|error| shorten(&error.message, 100)).collect::<Vec<_>>().join(" / "))
+            ),
             refs: std::iter::once(path)
                 .chain(errors.iter().map(|error| format!("error:{}", error.id)))
                 .collect(),

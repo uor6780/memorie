@@ -99,20 +99,20 @@ fn claim(dir: &Path, now: i64) -> Result<bool> {
     Ok(true)
 }
 
-/// Whether the automatic check may run: it is on, and the data is not that of a trial run.
-fn is_wanted(dir: &Path) -> bool {
+/// Whether the daily turn may run: the data is not that of a trial run.
+fn is_real(dir: &Path) -> bool {
     let temporary = fs::canonicalize(env::temp_dir()).unwrap_or_else(|_| env::temp_dir());
     let real = dir.ancestors().find_map(|dir| fs::canonicalize(dir).ok()).unwrap_or_default();
     let is_trial = [temporary.as_path(), Path::new("/private/tmp"), Path::new("/private/var")].iter().any(|place| real.starts_with(place));
-    !is_trial && !dir.join(OFF).exists()
+    !is_trial
 }
 
-/// Starts the daily check in a process of its own, so that whoever calls does not wait.
+/// Starts the daily turn, `memorie update --auto`, in a process of its own, so that whoever calls does not wait. A
+/// program outside the app takes it too: it does not update itself, but it repairs what agents need.
 pub fn start() {
     let Ok(dir) = store::data_dir() else { return };
-    if !is_wanted(&dir)
+    if !is_real(&dir)
         || !is_due(&fs::read_to_string(dir.join(CHECKED)).unwrap_or_default(), store::now())
-        || app().is_err()
     {
         return;
     }
@@ -129,12 +129,12 @@ pub fn start() {
 /// The daily check. `launchers` are the commands that agents run.
 pub fn auto(launchers: &[PathBuf]) -> Result<()> {
     let dir = store::data_dir()?;
-    if !is_wanted(&dir) {
+    if !is_real(&dir) {
         return Ok(());
     }
-    let place = Place::current(launchers)?;
-    if claim(&dir, store::now())? {
-        place.update()?;
+    // The turn is taken also when nothing can be updated: other daily work goes with it.
+    if claim(&dir, store::now())? && is_on() {
+        Place::current(launchers)?.update()?;
     }
     Ok(())
 }
@@ -277,15 +277,13 @@ impl Place {
         }
         // From a folder that is no project, because a project may have its own connections.
         let call = |args: &[&str]| Command::new(&program).args(args).current_dir("/").stdin(Stdio::null()).output();
-        let list = call(&["agents"]).map(|done| String::from_utf8_lossy(&done.stdout).into_owned()).unwrap_or_default();
-        for id in list.lines().filter(|line| line.ends_with("  ready in every project")).filter_map(|line| line.split("  ").next()) {
-            match call(&["install", id]) {
-                Ok(done) if done.status.success() => {
-                    let text = String::from_utf8_lossy(&done.stdout).into_owned();
-                    said.extend(text.lines().filter(|line| !line.starts_with("Open a new chat")).map(str::to_owned));
-                }
-                _ => said.push(format!("Could not renew {id}. To try again: \"{}\" install {id}", program.display())),
+        // It knows which parts the person deleted, so they stay out.
+        match call(&["install", "--repair"]) {
+            Ok(done) if done.status.success() => {
+                let text = String::from_utf8_lossy(&done.stdout).into_owned();
+                said.extend(text.lines().filter(|line| !line.starts_with("Nothing to repair")).map(str::to_owned));
             }
+            _ => said.push(format!("Could not renew your agents. To try again: \"{}\" install --repair", program.display())),
         }
         said
     }

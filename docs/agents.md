@@ -8,7 +8,7 @@ There are three ways in. Use the first one your agent supports.
 | Command line | Any agent that can run commands | `memorie map`, `memorie learn`, `memorie guide`, `memorie search` |
 | Files | Agents that can only read and write project files | The `.memorie/` folder |
 
-The quickest start is `memorie install <agent>`, in a terminal or pasted into the agent. It merges the MCP server
+For Claude, press **Connect** in the window. For any agent, `memorie install <agent>` does it, in a terminal or pasted into the agent. It merges the MCP server
 into the agent's account settings, adds the skills `memorie`, `memorie-map` and `memorie-share` if the agent has a skills folder and,
 for Claude Code and Codex, the hooks. It refuses files it cannot read safely. Roo Code and Continue are set up by
 hand: choose Manual in the window. `memorie join --agent <name>` connects one project only.
@@ -188,17 +188,18 @@ is left in the inbox, then removes the folder.
 ## Limits
 
 - **Claude Desktop has two kinds of chat.** Its Code tab is Claude Code, so `memorie install claude` covers it, hooks
-  included. Its other chats have no hooks: `memorie install claude-desktop` gives them the memory's tools, and Claude
-  decides when to use them. `memorie install` without a name leaves those chats alone.
+  included. Its other chats have no hooks: they get the memory's tools, and Claude decides when to use them. Connecting either sets up both when both are on
+  the computer, and `memorie uninstall claude-desktop` takes those chats out.
 - **Web chats cannot read this memory by themselves.** claude.ai and chatgpt.com run on remote servers and cannot start
   a program on your computer. Their connectors need a server they can reach remotely, and Memorie does not offer one.
   You can paste or upload `MAP.md`, but that copy will not update, and it sends the content to that service.
+- **Any agent can read `MEMORIE.md`,** the [page in the project](usage.md#a-new-project), with no connection. It says what the project is and how to carry on, not what was said.
 - **Cloud agents have the same limit.** An agent working on a copy of the repository in the cloud does not see the
   memory on your computer. If the project [shares its map](usage.md#share-the-map-with-your-team), it can read that copy in the
   branch `memorie-map`.
 - **You may have to approve the server.** Memorie does not approve itself.
-- **Connected does not mean used.** Memorie asks the agent to use the memory in every task, edit files that exist instead of
-  duplicating them, and check what was already done. The agent still decides. Only Claude Code and Codex also have hooks.
+- **Connected does not mean used.** Claude Code and Codex have hooks, which bring earlier work by themselves. The others are told what the memory
+  tools are for, and decide when to call them.
 - **What an agent reads reaches its provider**, like the rest of the chat.
 - **Not every agent has been tried.** The files and shapes above come from each product's official documentation, checked
   on 22 December 2026. They have not all been tested with Memorie, and products change them.

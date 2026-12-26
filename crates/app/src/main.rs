@@ -236,6 +236,7 @@ fn run(mut check: Option<Check>) -> Result<()> {
                         }
                     }
                     Command::Copy { agent, manual } => job(Job::Copy(agent, manual)),
+                    Command::Connect { agents } => job(Job::Connect(agents)),
                     Command::Theme { dark } => {
                         let theme = if dark { Theme::Dark } else { Theme::Light };
                         window.set_theme(Some(theme));

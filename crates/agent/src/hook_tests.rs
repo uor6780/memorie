@@ -148,9 +148,11 @@ fn known_errors_come_as_reference_data_once() {
 }
 
 #[test]
-fn work_is_kept_without_asking_the_agent_for_a_call() {
+fn changes_ask_for_nothing_and_no_turn_is_given_back() {
     let p = project();
     let path = p.store.root.join("a.md");
+    fs::write(p.store.root.join("before.md"), "An old file\n").unwrap();
+    share::decline_page(&p.store.root).unwrap();
     p.send(Agent::Claude, "UserPromptSubmit", json!({"prompt": "Refuse negative prices"}));
     fs::write(&path, "new\n").unwrap();
     let edit = json!({"tool_name": "Edit", "tool_response": {}, "tool_input": {"file_path": path, "old_string": "old", "new_string": "new"}});
@@ -248,6 +250,8 @@ impl Chat<'_> {
     }
 
     fn write(&self, lines: &[Value]) {
+        let mut lines = lines.to_vec();
+        lines.iter_mut().for_each(|line| line["cwd"] = self.p.store.root.to_str().unwrap().into());
         let text = lines.iter().map(|line| line.to_string() + "\n").collect::<String>();
         fs::write(self.record(), text).unwrap();
     }
@@ -287,8 +291,8 @@ fn agent_says(words: &str) -> Value {
 fn a_new_chat_hears_the_last_one_without_a_call() {
     let p = project();
     let (old, new) = (Chat { p: &p, id: "old" }, Chat { p: &p, id: "new" });
-    assert_eq!(old.start("startup"), "", "the first chat of a project has nothing before it");
-    assert_eq!(old.ask("Prices are always whole cents, never floats"), "");
+    assert_eq!(old.start("startup"), begin::about(Agent::Claude), "the first chat of a project has nothing before it");
+    assert!(old.ask("Prices are always whole cents, never floats").starts_with("Memorie: This is a new project"));
     old.send("Stop", json!({"last_assistant_message": "The price module uses cents. The invoice page is left."}));
 
     let text = new.start("startup");
@@ -332,7 +336,7 @@ fn a_chat_closed_in_the_middle_is_carried_on() {
 fn what_another_chat_says_after_the_start_comes_with_the_first_prompt() {
     let p = project();
     let (open, other) = (Chat { p: &p, id: "open" }, Chat { p: &p, id: "other" });
-    assert_eq!(open.start("startup"), "");
+    assert_eq!(open.start("startup"), begin::about(Agent::Claude));
     other.start("startup");
     other.ask("The logo is green from now on");
     other.send("Stop", json!({"last_assistant_message": "Green it is"}));

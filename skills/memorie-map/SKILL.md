@@ -1,7 +1,6 @@
 ---
 name: memorie-map
-description: "Describe the whole project in Memorie: files, links, flows and decisions."
-disable-model-invocation: true
+description: "Fill in the project's map in Memorie. Use when the user asks for it, or when memory_map lists many gaps that the task needs."
 ---
 
 # Build the map

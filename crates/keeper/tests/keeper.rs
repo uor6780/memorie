@@ -410,3 +410,61 @@ fn bad_answers_and_slow_agents_change_nothing() {
         .unwrap();
     assert_eq!(failed, 5);
 }
+
+/// Everything about the automatic run in one test, because the data folder is one for the whole process.
+#[test]
+fn the_automatic_run_comes_once_a_day_and_is_undone_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("a.py"), "x").unwrap();
+    // SAFETY: no other test of this file reads the data folder.
+    unsafe { std::env::set_var("MEMORIE_HOME", dir.path().join("data")) };
+    keeper::auto(&root).unwrap();
+    assert!(!store::db_path(&root).unwrap().exists(), "a project without a memory gets none");
+
+    let store = Store::open(&root).unwrap();
+    assert_eq!(keeper::last_auto(&store).unwrap(), "");
+    let first = add(&store, "decision", "Prices are stored in cents", &[]);
+    let second = add(&store, "decision", "Prices are stored in cents.", &[]);
+    let old = add(&store, "finding", "Colours come from the theme table", &["gone.py"]);
+    let fail = || {
+        let out = "FAILED a.py::test_x - AssertionError: no\n1 failed in 0.1s\n";
+        digest::record_run(&store, "s", "claude", "pytest", out, Some(false)).unwrap();
+    };
+    fail();
+    std::thread::sleep(Duration::from_millis(3));
+    store.add_run("s", "pytest -q", Some(true)).unwrap();
+    let states = || [first, second, old].map(|id| store.note(id).unwrap().map(|note| note.status));
+    let before = states();
+    let again = || store.conn.execute("DELETE FROM sent WHERE session = 'memorie:keeper'", []).unwrap();
+
+    keeper::set_auto(false).unwrap();
+    keeper::auto(&root).unwrap();
+    assert_eq!((states(), store.open_errors().unwrap().len()), (before.clone(), 1), "it is off");
+    keeper::set_auto(true).unwrap();
+    keeper::set_auto(true).unwrap();
+
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| keeper::auto(&root));
+        }
+    });
+    let runs = || store.conn.query_row("SELECT count(*) FROM keeper_runs", [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(runs(), 1);
+    assert!(store.open_errors().unwrap().is_empty());
+    let told = keeper::last_auto(&store).unwrap();
+    assert!(told.starts_with("Last automatic run: 1, ") && told.contains("closed: `pytest` passed") && told.contains("--undo 1"), "{told}");
+    assert!(told.contains("merged into") && told.contains("marked as out of date"), "{told}");
+    again();
+    keeper::auto(&root).unwrap();
+    assert_eq!(runs(), 1, "a day without changes leaves no trace");
+
+    undo(&store, 1).unwrap();
+    assert_eq!((states(), store.open_errors().unwrap().len()), (before.clone(), 1));
+    assert_eq!(store.open_errors().unwrap()[0].reopened, 0, "it did not come back by itself");
+    assert!(keeper::last_auto(&store).unwrap().contains("It was undone"));
+    again();
+    keeper::auto(&root).unwrap();
+    assert_eq!((states(), store.open_errors().unwrap().len()), (before, 1), "what was put back stays");
+}

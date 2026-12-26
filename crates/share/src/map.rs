@@ -238,7 +238,7 @@ impl Private {
         self.ignored.contains(path)
     }
 
-    fn is_in(&self, text: &str) -> bool {
+    pub fn is_in(&self, text: &str) -> bool {
         let starts_there = |mark: &str| {
             text.match_indices(mark).any(|(at, _)| {
                 let before = &text[..at];

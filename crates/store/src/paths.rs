@@ -149,7 +149,7 @@ pub fn is_temporary(folder: &Path) -> bool {
 }
 
 /// The path with its links resolved, also when its last folders do not exist yet.
-fn existing(path: &Path) -> PathBuf {
+pub(crate) fn existing(path: &Path) -> PathBuf {
     path.ancestors()
         .find_map(|dir| Some(fs::canonicalize(dir).ok()?.join(path.strip_prefix(dir).ok()?)))
         .unwrap_or_else(|| path.to_path_buf())

@@ -34,6 +34,7 @@ Trademarks and logos belong to their respective owners and are used here only to
 | pdf | Simple Icons 11.0.0, `adobeacrobatreader` (white, thickened, on an original red tile) | CC0-1.0 | https://developer.adobe.com/developer-distribution/creative-cloud/docs/guides/branding_guidelines |
 | word, excel | Original letter tiles made for this project; not Microsoft artwork | Project licence | Not applicable |
 | csv, image, text, map, bank, shell, file | Original glyphs made for this project | Project licence | Not applicable |
+| memorie | Memorie's own mark, `design/brand/memorie-mark.svg`, rounded to whole units | Own work | None |
 
 In the agents menu, Claude Code and Codex use the `claude` and `agents` marks above. Every other agent gets a neutral
 terminal glyph made for this project, drawn in `ui/app.js`.

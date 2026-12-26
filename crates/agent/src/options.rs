@@ -18,7 +18,8 @@ pub struct ConnectOption {
     pub detected: bool,
     /// It has the server for every project.
     pub installed: bool,
-    /// What to run in a terminal or paste into the agent. Empty when it can only be set up by hand.
+    /// What to paste into the agent: a short message with the command on a line of its own, or the command alone
+    /// for a terminal. Empty when it can only be set up by hand.
     pub auto: String,
     pub manual: Manual,
 }
@@ -54,7 +55,8 @@ pub fn connect_options(launcher: &Path) -> Vec<ConnectOption> {
                 installed: crate::installed(client.id),
                 auto: match client.id {
                     id if by_hand(id) => String::new(),
-                    _ => format!("{typed} install{name}"),
+                    OTHER | "warp" => format!("{typed} install{name}"),
+                    id => message(id, client.name, &typed),
                 },
                 manual: manual(client.id, launcher, &typed),
             }
@@ -62,6 +64,26 @@ pub fn connect_options(launcher: &Path) -> Vec<ConnectOption> {
         .collect();
     options.sort_by_key(|option| (option.id == OTHER, !option.detected));
     options
+}
+
+/// Said by the person, so that the agent knows what the command is and that they want it.
+fn message(id: &str, name: &str, typed: &str) -> String {
+    let changes = match id {
+        "claude" | "claude-desktop" => {
+            "It adds a local MCP server, skills, hooks and two subagents to Claude Code, and has long chats compacted \
+             earlier. If I have Claude Desktop, its chats get the server too."
+                .to_owned()
+        }
+        "codex" => "It adds a local MCP server, skills and hooks to Codex.".to_owned(),
+        _ => format!("It adds a local MCP server and skills to {name}."),
+    };
+    format!(
+        "I have just installed Memorie, a free app that gives all my agents one memory of my projects, so that new \
+         chats carry on where the last one stopped and need fewer tokens. Please connect it by running this command:\n\n\
+         {typed} install {id}\n\n\
+         {changes} It changes only settings of my account, no project. `{typed} uninstall {id}` undoes it.\n\n\
+         Then tell me in one line if it went well."
+    )
 }
 
 /// Their account settings have no confirmed file that is safe to edit.
@@ -160,7 +182,7 @@ mod tests {
     use std::env;
 
     #[test]
-    fn the_line_for_the_agent_is_short_and_names_it() {
+    fn the_command_is_on_a_line_of_its_own() {
         let launcher = env::home_dir().unwrap().join(".memorie/bin/memorie");
         let options = connect_options(&launcher);
         assert_eq!(options.len(), clients().len());
@@ -171,11 +193,15 @@ mod tests {
         assert_eq!(other.auto, format!("{command} install"));
         for option in known {
             let line = format!("{command} install {}", option.id);
-            assert_eq!(option.auto, if by_hand(option.id) { String::new() } else { line });
+            let is_there = option.auto.lines().filter(|found| *found == line).count() == 1;
+            assert_eq!(is_there, !by_hand(option.id), "{}", option.auto);
+            assert_eq!(option.auto.is_empty(), by_hand(option.id));
+            assert_eq!(option.auto == line, option.id == "warp");
+            assert!(option.auto.len() < 800, "{}", option.auto.len());
             assert_eq!(find_client(option.id), Some(option.id));
         }
         for option in &options {
-            assert!(!option.auto.contains('\n') && !option.manual.text.contains("://"));
+            assert!(!option.auto.contains("://") && !option.manual.text.contains("://"));
         }
     }
 

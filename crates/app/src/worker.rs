@@ -46,6 +46,8 @@ pub enum Job {
     Refresh,
     /// An agent, and whether it is set up by hand.
     Copy(String, bool),
+    /// The person asked for these agents to be set up.
+    Connect(Vec<String>),
     /// Files changed in a watched project, or the list of projects changed.
     Files,
     /// The watcher of a project, or nothing when it could not start.
@@ -131,6 +133,9 @@ fn work(
                     eprintln!("cannot link the memorie command: {error:#}");
                 }
                 let _ = jobs.send(Job::Linked);
+                for change in agent::repair() {
+                    eprintln!("{change}");
+                }
             });
         }
         Err(error) => eprintln!("cannot prepare the memorie command: {error:#}"),
@@ -252,6 +257,12 @@ fn work(
 
 fn perform(job: Job, run: &impl Fn(String)) -> Result<()> {
     match job {
+        Job::Connect(agents) => {
+            let answers = join(&agents);
+            // The page learns what is really installed before it says so.
+            run(connect());
+            run(format!("window.memorieConnected?.({});", app::script(&answers)));
+        }
         Job::Copy(agent, manual) => {
             let copied = launcher().and_then(|launcher| {
                 clipboard::copy(&app::connect_text(&launcher, &agent, manual).context("There is nothing to copy")?)
@@ -470,6 +481,30 @@ fn unsaid(problems: Vec<String>) -> String {
     if new.is_empty() { String::new() } else { message(&new.join(". ")) }
 }
 
+/// Sets up these agents, and how each one went: ready, half done, or why not.
+fn join(agents: &[String]) -> Vec<serde_json::Value> {
+    // The first one brings the other along. The button named every one of these, so any still left out is asked for by name.
+    let mut first = agents.first().map(|agent| {
+        launcher().and_then(|launcher| agent::set_up(agent, &launcher, &agent::Savings::default())).map(|done| done.lines)
+    });
+    let answer = |agent: &String| {
+        let done = match first.take() {
+            Some(done) => done,
+            None if agent::installed(agent) => Ok(Vec::new()),
+            None => launcher().and_then(|launcher| agent::install(agent, &launcher)).map(|done| done.notes),
+        };
+        let ready = done.is_ok() && agent::installed(agent);
+        if let Ok(lines) = &done
+            && !ready
+        {
+            eprintln!("{agent} is only half connected: {}", lines.join(" "));
+        }
+        let why = done.as_ref().err().map(|error| format!("{error:#}")).unwrap_or_default();
+        serde_json::json!({"id": agent, "ready": ready, "started": done.is_ok(), "why": app::homely(&why)})
+    };
+    agents.iter().map(answer).collect()
+}
+
 fn connect() -> String {
     format!("window.memorieConnect?.({});", app::script(&app::connect_data()))
 }
@@ -590,6 +625,94 @@ mod tests {
         assert!(card.is_new(vec![]) && !card.is_new(vec![]));
         assert!(card.is_new(vec!["claude"]) && !card.is_new(vec!["claude"]));
         assert!(connect().starts_with("window.memorieConnect?.({\"agents\":["));
+    }
+
+    const ROLE: &str = "MEMORIE_TEST_ROLE";
+
+    /// A copy of these tests with a home of its own, next to a stand-in for the command.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn other_processes_are_seen_and_claude_is_connected() {
+        let own = env::current_exe().unwrap();
+        let dir = tempfile::tempdir_in(own.parent().unwrap()).unwrap();
+        let (app, home) = (dir.path().join("memorie-app"), dir.path().join("home"));
+        fs::copy(&own, &app).unwrap();
+        fs::copy("/usr/bin/true", dir.path().join("memorie")).unwrap();
+        fs::create_dir_all(home.join("Library/Application Support/Claude")).unwrap();
+        let output = std::process::Command::new(&app)
+            .args(["--exact", "worker::tests::plays_a_role", "--ignored", "--nocapture"])
+            .env(ROLE, "app")
+            .env("HOME", &home)
+            .env("MEMORIE_HOME", home.join("memory"))
+            .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        println!("{said}");
+        assert!(output.status.success(), "{said}{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    #[ignore = "run by other_processes_are_seen_and_claude_is_connected"]
+    fn plays_a_role() {
+        let root = env::home_dir().unwrap().join("cinema");
+        match env::var(ROLE).as_deref() {
+            Ok("agent") => {
+                // Its own project, though these tests run inside the folder of another.
+                fs::create_dir_all(root.join(".git")).unwrap();
+                fs::write(root.join("MEMORIE.md"), "# cinema\n\n## About\nSells tickets.\n").unwrap();
+                open(&root).unwrap();
+            }
+            Ok("app") => watches_and_connects(&root),
+            _ => {}
+        }
+    }
+
+    fn watches_and_connects(root: &Path) {
+        let ((jobs, inbox), (say, said)) = (channel(), channel());
+        let sender = jobs.clone();
+        thread::spawn(move || {
+            let mut page = Page { ready: false, visible: true, connecting: false };
+            work(&inbox, &sender, &move |script| drop(say.send(script)), &mut page);
+        });
+        let until = |what: &str, text: &str| {
+            let start = Instant::now();
+            loop {
+                let left = Duration::from_secs(20).saturating_sub(start.elapsed());
+                let script: String = said.recv_timeout(left).unwrap_or_else(|_| panic!("{what}: never"));
+                if script.contains(text) {
+                    println!("{what}: {} ms", start.elapsed().as_millis());
+                    assert!(start.elapsed() < Duration::from_secs(5), "{what} is slow");
+                    return script;
+                }
+            }
+        };
+        jobs.send(Job::Ready).unwrap();
+        // Without projects there is nothing to tell the page yet.
+        thread::sleep(Duration::from_millis(1500));
+        let done = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", "worker::tests::plays_a_role", "--ignored"])
+            .env(ROLE, "agent")
+            .status();
+        assert!(done.unwrap().success());
+        let script = until("a new project is shown", "\"name\":\"cinema\"");
+        if !script.contains("About%0ASells tickets.") {
+            until("its MEMORIE.md is shown", "About%0ASells tickets.");
+        }
+        thread::sleep(Duration::from_millis(1500));
+        fs::write(root.join("shop.ts"), "export const shop = 1;\n").unwrap();
+        until("a new file is shown", "shop.ts|");
+
+        jobs.send(Job::Connect(vec!["claude".into(), "claude-desktop".into()])).unwrap();
+        let answer = until("Claude is connected", "memorieConnected");
+        println!("{answer}");
+        let home = env::home_dir().unwrap();
+        let settings = fs::read_to_string(home.join("Library/Application Support/Claude/claude_desktop_config.json"));
+        assert!(settings.unwrap().contains("memorie") && agent::installed("claude-desktop"));
+        assert!(answer.contains(r#"{"id":"claude-desktop","ready":true,"started":true,"why":""}"#), "{answer}");
+        assert!(answer.contains(&format!(r#"{{"id":"claude","ready":{}"#, agent::installed("claude"))), "{answer}");
+        assert!(home.join(".claude/settings.json").is_file());
     }
 
     #[test]

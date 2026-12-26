@@ -4,7 +4,7 @@
 //! that folder's files use, and what the last chat changed. A wrong file is paid again on every call, so
 //! nothing is given when these do not agree on something.
 
-use crate::{code, files};
+use crate::{code, files, made, related::related, work};
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use store::{FileRow, Store};
@@ -41,8 +41,6 @@ const GO_ON: &[&str] = &[
     "unfinished", "where were we", "pick up", "sigue", "seguir", "sigamos", "contin", "adelante", "queda", "falta", "termina", "resto", "weiter", "mach fertig",
     "poursui", "reprend", "la suite", "prosegui", "riprendi", "avanti", "prossegu", "verder", "продолж", "дальше", "继续", "繼續", "続け", "続き", "계속",
 ];
-/// More changes than this in one chat are a checkout or a formatter, not what somebody was working on.
-const MAX_CHANGED: usize = 60;
 /// Of one definition of a file too long to give whole.
 const PART_LINES: usize = 120;
 /// Bigger folders are not needed whole.
@@ -84,11 +82,11 @@ const SPEECH: &[&str] = &[
 /// ends where a file ends, and the most needed come first. Empty when plain code cannot tell.
 pub fn needed(store: &Store, prompt: &str, max_chars: usize, parts: usize) -> Result<Vec<String>> {
     let prompt = Prompt::read(prompt);
-    let Choice { files, is_told, is_small } = choose(store, &prompt)?;
+    let Choice { files, is_told, is_small, session } = choose(store, &prompt)?;
     // What the last chat changed is a guess, so it may cost half as much.
     let parts = if is_told { parts } else { parts.div_ceil(2) };
     // The words that chose the files may also name one that nobody has made yet.
-    let absent = if is_told { absent(store, &prompt)? } else { absent(store, &Prompt::read(&last_words(store)?))? };
+    let absent = if is_told { absent(store, &prompt)? } else { absent(store, &Prompt::read(&last_words(store, session.as_deref())?))? };
     Ok(write(store, &prompt, &files, is_small, &absent, max_chars, parts))
 }
 
@@ -99,6 +97,8 @@ struct Choice {
     is_told: bool,
     /// All the code of a small project is among them.
     is_small: bool,
+    /// The chat whose work goes on.
+    session: Option<String>,
 }
 
 struct Prompt {
@@ -113,6 +113,8 @@ struct Prompt {
     names: BTreeSet<String>,
     /// What looks like a path or a file.
     paths: BTreeSet<String>,
+    /// What it asks of generated files and translations.
+    asked: made::Asked,
 }
 
 impl Prompt {
@@ -150,7 +152,7 @@ impl Prompt {
         // Where words are not separated by spaces, they are looked for anywhere.
         let has = |way: &&str| if way.is_ascii() { said.contains(&format!(" {way}")) } else { said.contains(*way) };
         let goes_on = text.chars().count() <= SHORT_REQUEST && GO_ON.iter().any(has);
-        Self { text: text.to_owned(), goes_on, words, spoken, names, paths }
+        Self { text: text.to_owned(), goes_on, words, spoken, names, paths, asked: made::Asked::read(text) }
     }
 }
 
@@ -200,8 +202,11 @@ fn is_test(path: &str) -> bool {
 }
 
 fn choose(store: &Store, prompt: &Prompt) -> Result<Choice> {
-    let files: Vec<FileRow> = store.files()?.into_iter().filter(|file| !file.hash.is_empty() && is_plain_name(&file.path)).collect();
-    let changed = changed_last(store, &files)?;
+    let is_named = |path: &str| prompt.paths.iter().any(|asked| path == asked || path.strip_suffix(asked.as_str()).is_some_and(|rest| rest.ends_with('/')));
+    let is_wanted = |path: &str| is_plain_name(path) && (is_named(path) || !prompt.asked.leaves_out(path));
+    let files: Vec<FileRow> = store.files()?.into_iter().filter(|file| !file.hash.is_empty() && is_wanted(&file.path)).collect();
+    let main = work::main(store, &files, None)?;
+    let (session, changed) = main.map_or((None, HashMap::new()), |main| (Some(main.session), main.changed));
     let sizes: HashMap<&str, i64> = files.iter().map(|file| (file.path.as_str(), file.size)).collect();
     let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
     let words: HashMap<&str, HashSet<String>> = paths.iter().map(|path| (path.as_str(), stems(path).into_iter().collect())).collect();
@@ -352,13 +357,32 @@ fn choose(store: &Store, prompt: &Prompt) -> Result<Choice> {
         }
     }
 
+    // The words of the request are nobody's name: what the project knows about its files tells which ones it means.
+    if prompt.names.is_empty() && prompt.paths.is_empty() && scores.values().all(|score| *score < ENOUGH) {
+        // To go on is no subject, whatever a file is called.
+        let but = |word: &str| prompt.goes_on && GO_ON.iter().any(|way| word.starts_with(way));
+        let is_written = |path: &str| files::load(&store.root, path, files::MAX_SEARCHED).is_ok_and(|file| !prompt.asked.leaves_out_text(path, &file.lines));
+        let own: Vec<&str> = paths.iter().map(String::as_str).filter(|path| !is_test(path) && (!made::holds_texts(path) || prompt.asked.names_language(path))).collect();
+        for (path, score) in related(store, &prompt.text, &own, but)? {
+            if let Some((path, _)) = words.get_key_value(path.as_str())
+                && is_written(path)
+            {
+                // Below what the request itself points to: what these use is not brought too.
+                scores.insert(path, ENOUGH + 0.5 + score / 1_000.0);
+            }
+        }
+        for path in own.iter().filter(|path| prompt.asked.names_language(path)) {
+            scores.insert(path, 5.0);
+        }
+    }
+
     // Of a small project the request may ask for something new, and then the code it goes into is all of it.
     let small = small(store, prompt, &sizes, scores.values().any(|score| *score >= ENOUGH))?;
     if small.is_empty() && scores.values().all(|score| *score < ENOUGH) {
-        if !prompt.goes_on && !continues(store, prompt, &changed)? {
-            return Ok(Choice { files: Vec::new(), is_told: true, is_small: false });
+        if !prompt.goes_on && !continues(store, prompt, &changed, session.as_deref())? {
+            return Ok(Choice { files: Vec::new(), is_told: true, is_small: false, session });
         }
-        return Ok(Choice { files: unfinished(store, &paths, &words, &changed)?, is_told: false, is_small: false });
+        return Ok(Choice { files: unfinished(store, &paths, &words, &changed, session.as_deref())?, is_told: false, is_small: false, session });
     }
     {
         // What the files to be changed use: agents open it before they write.
@@ -481,24 +505,24 @@ fn choose(store: &Store, prompt: &Prompt) -> Result<Choice> {
     let says = prompt.words.keys().filter(|word| !is_speech(word) && *word != "readm").count();
     // A README and what runs the tests are not where the change goes. It goes most likely where the last chat was.
     let is_source = |path: &str| !is_text(path) && !is_test(path) && !RUNS_TESTS.contains(&path) && sizes.get(path).is_some_and(|size| *size > LAUNCHER);
-    if !chosen.iter().any(|(path, score)| *score >= ENOUGH && is_source(path)) && (follows(prompt) && says > 2 || continues(store, prompt, &changed)?) {
-        let mut all = unfinished(store, &paths, &words, &changed)?;
+    if !chosen.iter().any(|(path, score)| *score >= ENOUGH && is_source(path)) && (follows(prompt) && says > 2 || continues(store, prompt, &changed, session.as_deref())?) {
+        let mut all = unfinished(store, &paths, &words, &changed, session.as_deref())?;
         if !all.is_empty() {
             chosen.retain(|(path, _)| !all.iter().any(|(other, _)| other == path));
             all.extend(chosen);
             all.sort_by(|one, other| other.1.total_cmp(&one.1).then_with(|| one.0.cmp(&other.0)));
-            return Ok(Choice { files: all, is_told: false, is_small });
+            return Ok(Choice { files: all, is_told: false, is_small, session });
         }
     }
-    Ok(Choice { files: chosen, is_told: true, is_small })
+    Ok(Choice { files: chosen, is_told: true, is_small, session })
 }
 
 /// Whether a request that points to no file speaks of what the last chat worked on: it says some of its words.
-fn continues(store: &Store, prompt: &Prompt, changed: &HashMap<String, i64>) -> Result<bool> {
+fn continues(store: &Store, prompt: &Prompt, changed: &HashMap<String, i64>, session: Option<&str>) -> Result<bool> {
     if changed.is_empty() {
         return Ok(false);
     }
-    let mut known: HashSet<String> = stems(&last_words(store)?).into_iter().collect();
+    let mut known: HashSet<String> = stems(&last_words(store, session)?).into_iter().collect();
     let mut recent: Vec<(&String, &i64)> = changed.iter().collect();
     recent.sort_by(|one, other| other.1.cmp(one.1).then_with(|| one.0.cmp(other.0)));
     let mut query = store.conn.prepare_cached("SELECT body FROM chunks WHERE kind = 'file' AND ref = ?1 LIMIT 40")?;
@@ -549,7 +573,7 @@ fn defines_said(store: &Store, prompt: &Prompt, path: &str, own: &str) -> Result
     let mut query = store.conn.prepare_cached("SELECT body FROM chunks WHERE kind = 'file' AND ref = ?1")?;
     let bodies = query.query_map([path], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
     let lines: Vec<String> = bodies.iter().flat_map(|body| body.lines()).map(str::to_owned).collect();
-    Ok(code::outline(path, &lines).into_iter().any(|at| {
+    Ok(code::definitions(path, &lines).into_iter().any(|at| {
         let named = names_in(&lines[at - 1]).find(|name| !OPENERS.contains(name)).map(stems).unwrap_or_default();
         named.iter().any(|word| word != own && !is_speech(word) && prompt.spoken.contains(word))
     }))
@@ -571,6 +595,7 @@ fn unfinished(
     paths: &[String],
     words: &HashMap<&str, HashSet<String>>,
     changed: &HashMap<String, i64>,
+    session: Option<&str>,
 ) -> Result<Vec<(String, f64)>> {
     let mut recent: Vec<(&str, i64)> = changed.iter().map(|(path, when)| (path.as_str(), *when)).filter(|(path, _)| words.contains_key(path)).collect();
     if recent.is_empty() {
@@ -590,7 +615,7 @@ fn unfinished(
     let used: HashSet<String> =
         store.links()?.into_iter().filter(|(source, target)| sources.contains(source.as_str()) && !sources.contains(target.as_str())).map(|(_, target)| target).collect();
     let roles: HashSet<&str> = used.iter().map(|path| name(path)).filter(|name| !name.starts_with("__init__")).collect();
-    let said = Prompt::read(&last_words(store)?);
+    let said = Prompt::read(&last_words(store, session)?);
     let mut left: BTreeSet<&str> = BTreeSet::new();
     for path in paths.iter().map(String::as_str).filter(|path| !is_test(path) && !sources.contains(path)) {
         let is_named = said.paths.iter().any(|asked| path == asked);
@@ -618,14 +643,14 @@ fn unfinished(
 }
 
 /// The end of the last reply, where an agent says what is left, and the request before it.
-fn last_words(store: &Store) -> Result<String> {
+fn last_words(store: &Store, session: Option<&str>) -> Result<String> {
     let mut query = store.conn.prepare_cached(
-        "SELECT body FROM events WHERE kind = ?1 AND session =
-           (SELECT session FROM events WHERE kind = 'tool' ORDER BY id DESC LIMIT 1) ORDER BY id DESC LIMIT 1",
+        "SELECT body FROM events WHERE kind = ?1 AND session = ?2 ORDER BY id DESC LIMIT 1",
     )?;
     let mut text = String::new();
+    let Some(session) = session else { return Ok(text) };
     for kind in ["prompt", "reply"] {
-        let body = query.query_map([kind], |row| row.get::<_, String>(0))?.next().transpose()?.unwrap_or_default();
+        let body = query.query_map([kind, session], |row| row.get::<_, String>(0))?.next().transpose()?.unwrap_or_default();
         let skipped = body.chars().count().saturating_sub(LAST_WORDS);
         text.extend(body.chars().skip(skipped));
         text.push('\n');
@@ -687,7 +712,7 @@ fn sure_places(store: &Store, prompt: &Prompt, paths: &[String]) -> Result<HashS
         for path in paths.iter().filter(|path| folder(path) == place).take(SMALL_FOLDER) {
             let bodies = query.query_map([path], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
             let lines: Vec<String> = bodies.iter().flat_map(|body| body.lines()).map(str::to_owned).collect();
-            let defines = code::outline(path, &lines).into_iter().any(|at| {
+            let defines = code::definitions(path, &lines).into_iter().any(|at| {
                 // The name comes right after the word that opens it.
                 let named = names_in(&lines[at - 1]).find(|name| !OPENERS.contains(name)).map(stems).unwrap_or_default();
                 named.len() == 1 && named[0] != word && !is_speech(&named[0]) && prompt.spoken.contains(&named[0])
@@ -771,33 +796,6 @@ fn names_in(title: &str) -> impl Iterator<Item = &str> {
     title.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|name| !name.is_empty())
 }
 
-/// What the last chat with any work in it changed, with the time. Commands change files too, and only
-/// the time of the file tells that.
-fn changed_last(store: &Store, files: &[FileRow]) -> Result<HashMap<String, i64>> {
-    let mut query = store.conn.prepare_cached(
-        "SELECT min(ts), max(ts) FROM events WHERE session = (SELECT session FROM events WHERE kind = 'tool' ORDER BY id DESC LIMIT 1)",
-    )?;
-    let span: (Option<i64>, Option<i64>) = query.query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    let (Some(from), Some(to)) = span else { return Ok(HashMap::new()) };
-    let changed: HashMap<String, i64> = files
-        .iter()
-        .filter_map(|file| {
-            let when = file.last_change_ts.unwrap_or_default().max(file.mtime);
-            // The memory may keep a time a millisecond early. More room would take in a project made just before.
-            (from - 2..=to + 60_000).contains(&when).then(|| (file.path.clone(), when))
-        })
-        .collect();
-    if changed.len() <= MAX_CHANGED {
-        return Ok(changed);
-    }
-    // Written all at once by a program, or one after another in a long chat: then the last ones tell where it was.
-    let mut last: Vec<(String, i64)> = changed.into_iter().collect();
-    last.sort_by(|one, other| other.1.cmp(&one.1).then_with(|| one.0.cmp(&other.0)));
-    last.truncate(MAX_RECENT);
-    let is_work = last[0].1 - last[last.len() - 1].1 > 60_000;
-    Ok(if is_work { last.into_iter().collect() } else { HashMap::new() })
-}
-
 fn write(store: &Store, prompt: &Prompt, chosen: &[(String, f64)], is_small: bool, absent: &[String], max_chars: usize, most: usize) -> Vec<String> {
     let mut out: Vec<(String, usize)> = Vec::new();
     let mut left: Vec<(&String, usize)> = Vec::new();
@@ -820,6 +818,9 @@ fn write(store: &Store, prompt: &Prompt, chosen: &[(String, f64)], is_small: boo
         }
         let Ok(file) = files::load(&store.root, path, files::MAX_SEARCHED) else { continue };
         if file.lines.iter().all(|line| line.trim().is_empty()) {
+            continue;
+        }
+        if *score < NAMED && prompt.asked.leaves_out_text(path, &file.lines) || *score >= FIRST && prompt.asked.leaves_out_text(path, &file.lines) {
             continue;
         }
         // An agent may write a file back from what it was given, so one that cannot be shown as it is only gets named.
@@ -972,35 +973,33 @@ fn absent(store: &Store, prompt: &Prompt) -> Result<Vec<String>> {
 
 /// Of a long file, the parts the request speaks of and where everything else is.
 fn in_part(path: &str, file: &files::Text, prompt: &Prompt, max_chars: usize, least: usize) -> String {
-    let entries = code::outline(path, &file.lines);
-    let mut found: Vec<(usize, usize, usize)> = Vec::new();
-    for (at, first) in entries.iter().enumerate() {
-        let header = &file.lines[first - 1];
+    let parts = code::parts(path, &file.lines);
+    let step = parts.len().div_ceil(MAX_OUTLINE).max(1);
+    let some = if step > 1 { format!("one in {step} of its definitions, ") } else { String::new() };
+    let mut outline = format!("== {path} (outline only, {} lines; {some}read what you need)\n", file.lines.len());
+    for part in parts.iter().step_by(step) {
+        let header: String = file.lines[part.header - 1].trim_end().chars().take(100).collect();
+        outline += &format!("{}: {header}\n", part.header);
+    }
+    let room = max_chars.saturating_sub(outline.chars().count());
+    let mut found: Vec<(usize, &code::Part)> = Vec::new();
+    for part in &parts {
+        let header = &file.lines[part.header - 1];
         let named = names_in(header).filter(|name| prompt.names.contains(*name)).count();
         let said = stems(header).into_iter().collect::<HashSet<_>>().iter().filter(|word| !is_speech(word) && prompt.words.contains_key(*word)).count();
         // One word in common is little: a long file repeats them.
         if named > 0 || said >= least {
-            let last = entries.get(at + 1).map_or(file.lines.len(), |next| next - 1).min(first + PART_LINES - 1);
-            found.push((named * 3 + said, *first, last));
+            found.push((named * 3 + said, part));
         }
     }
-    let step = entries.len().div_ceil(MAX_OUTLINE).max(1);
-    let mut outline = format!("== {path} (outline only, {} lines; read what you need)\n", file.lines.len());
-    for line in entries.iter().step_by(step) {
-        let header: String = file.lines[line - 1].trim_end().chars().take(100).collect();
-        outline += &format!("{line}: {header}\n");
-    }
-    let room = max_chars.saturating_sub(outline.chars().count());
-    found.sort_by(|one, other| other.0.cmp(&one.0).then(one.1.cmp(&other.1)));
+    found.sort_by(|one, other| other.0.cmp(&one.0).then(one.1.header.cmp(&other.1.header)));
     let mut ranges: Vec<(usize, usize)> = Vec::new();
-    for (_, first, last) in found.into_iter().take(MAX_LISTED) {
-        ranges.push((first, last));
+    for (_, part) in found.into_iter().take(MAX_LISTED) {
+        ranges.push((part.first, part.last.min(part.header + PART_LINES - 1)));
         if block(path, file, &ranges).chars().count() > room {
             ranges.pop();
         }
     }
     ranges.sort_unstable();
-    let mut out = block(path, file, &ranges);
-    out += &outline;
-    out
+    block(path, file, &ranges) + &outline
 }

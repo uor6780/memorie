@@ -34,3 +34,9 @@ test('tokens are short, and a saving is told only when there is one', () => {
   for (const [n,t] of [[0,'0'],[999,'999'],[1000,'1K'],[9960,'10K'],[48200,'48K'],[999499,'999K'],[999500,'1M'],[4900000,'4.9M'],[186e6,'186M'],[1.853e9,'1.9B']]) assert.equal(tokens(n), t);
   for (const [spent,saved,t] of [[186e6,7.9e6,'4%'],[62,38,'38%'],[1e6,10,'<1%'],[1,1e6,'99%'],[100,0,''],[100,-5,''],[null,48200,''],[null,null,'']]) assert.equal(percent(spent, saved), t);
 });
+test('the hint tells from what the saving comes, the largest first', () => {
+  const {sources} = w.MemorieHome;
+  assert.equal(sources([18e6, 26.7e6, 663e3, -4e6]), '27M from compacting earlier, 18M from lighter subagents, 663K from shorter command outputs, minus 4M for what Memorie added');
+  assert.equal(sources([26e6, -2e6, 0, -4e6]), '26M from lighter subagents, minus 2M for compacting earlier and 4M for what Memorie added');
+  assert.equal(sources([]), 'what Memorie avoided, minus what it added');
+});

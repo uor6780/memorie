@@ -36,10 +36,20 @@ struct Facts {
     steps: Vec<String>,
 }
 
-/// Saves the state of the chat and returns the id of the event.
-pub(crate) fn capture(store: &Store, session: &str, agent: &str, record: Option<&Path>, cwd: &Path) -> Result<Option<i64>> {
-    let chat = record.map(transcript::read).unwrap_or_default();
-    let facts = gather(store, session, chat, cwd)?;
+/// The title of the event. That of a subagent has its id, because it shares the session of its chat.
+fn title(subagent: &str) -> String {
+    if subagent.is_empty() { "State of the chat before it was compacted".to_owned() } else { format!("State of the subagent {subagent} before it was compacted") }
+}
+
+/// Saves the state of the chat, or of the subagent with that id, and returns the id of the event.
+pub(crate) fn capture(store: &Store, session: &str, agent: &str, record: Option<&Path>, cwd: &Path, subagent: &str) -> Result<Option<i64>> {
+    let facts = if subagent.is_empty() {
+        gather(store, session, record.map(|record| transcript::read(record, &store.root)).unwrap_or_default(), cwd)?
+    } else {
+        // What the memory knows by session is of the whole chat, so only its own record speaks.
+        let Some(record) = record else { return Ok(None) };
+        gather(store, "", transcript::read_subagent(record, Some(&store.root)), cwd)?
+    };
     if facts.requests.is_empty() && facts.changed.is_empty() && facts.commands.is_empty() && facts.words.is_empty() {
         return Ok(None);
     }
@@ -50,25 +60,26 @@ pub(crate) fn capture(store: &Store, session: &str, agent: &str, record: Option<
         kind: "tool".to_owned(),
         tool: Some(TOOL.to_owned()),
         path: None,
-        title: "State of the chat before it was compacted".to_owned(),
+        title: title(subagent),
         body,
     })?;
     Ok(Some(id))
 }
 
-/// One line that says how to get it back. It is gathered again if the chat went on after the last one.
-pub(crate) fn way_back(store: &Store, session: &str, agent: &str, record: Option<&Path>, cwd: &Path) -> Result<Option<String>> {
+/// The state saved last, if nothing was added to the chat since. Others may write while a subagent is compacted.
+pub(crate) fn last(store: &Store, session: &str, subagent: &str) -> Result<Option<i64>> {
     let last = store
         .conn
-        .prepare_cached("SELECT id, tool FROM events WHERE session = ?1 ORDER BY id DESC LIMIT 1")?
-        .query_map([session], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)))?
+        .prepare_cached("SELECT id, title FROM events WHERE session = ?1 AND (?2 = '' OR title = ?3) ORDER BY id DESC LIMIT 1")?
+        .query_map([session, subagent, &title(subagent)], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
         .next()
         .transpose()?;
-    let id = match last {
-        Some((id, Some(tool))) if tool == TOOL => Some(id),
-        _ => capture(store, session, agent, record, cwd)?,
-    };
-    Ok(id.map(|id| format!("Memorie: the state of this chat before it was compacted, in full: `memorie show {id}` (memory_open event:{id}).")))
+    Ok(last.filter(|(_, known)| *known == title(subagent)).map(|(id, _)| id))
+}
+
+/// One line that says how to get it back.
+pub(crate) fn told(id: i64) -> String {
+    format!("Memorie: the state of this chat before it was compacted, in full: `memorie show {id}` (memory_open event:{id}).")
 }
 
 fn gather(store: &Store, session: &str, chat: Chat, cwd: &Path) -> Result<Facts> {

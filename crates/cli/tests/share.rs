@@ -528,12 +528,12 @@ fn a_chat_starts_with_what_the_others_learned() {
         answer["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default().to_owned()
     };
     let told = start("s1");
-    assert!(told.starts_with("This repository has a shared Memorie map that this computer has not loaded yet. Recommend it to the user once"), "{told}");
+    assert!(told.contains("\nThis repository has a shared Memorie map that this computer has not loaded yet. Recommend it to the user once"), "{told}");
     bea.run(&["share", "--get"]);
     ana.learn(&json!({ "notes": [{ "kind": "decision", "text": "Refunds take a week" }] }));
     ana.run(&["share", "--sync"]);
     let told = start("s2");
-    assert!(told.starts_with("This memory is shared with everyone who has the repository. "), "{told}");
+    assert!(told.contains("\nThis memory is shared with everyone who has the repository. "), "{told}");
     let wrapper = told.find("<memorie-carry-on>").unwrap();
     assert!(told.find("it travels with that push.").unwrap() < wrapper, "{told}");
     assert!(told[wrapper..].contains("Refunds take a week"), "{told}");

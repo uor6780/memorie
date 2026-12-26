@@ -50,7 +50,7 @@ Argument `batch` of `memory_learn`. Every key is optional.
 
 Limits and exact values:
 - Paths: relative to the project root, with `/`, no leading `./`, no trailing `/`, copied exactly. The path must exist.
-- `about` says in one sentence what the project does. `purpose` up to 160 characters. Every `why` up to 200.
+- `about` says in one sentence what the project does. A `purpose` is cut at 160 characters, a `why` at 200.
 - `keywords`: a list of words people would search for that are not in the path or the purpose.
 - Link `kind`: `uses`, `tests`, `configures`, `documents`, `stores`, `triggers`, `related`. Prefer any other over `related`. `from` is the one that acts: the test `tests` the code, the config `configures` the server.
 - Note `kind`: `decision`, `finding`, `failed_attempt`, `todo`. Optional: `why`, `files`, `evidence`, `keywords`.

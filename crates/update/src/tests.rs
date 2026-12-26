@@ -23,8 +23,7 @@ fn bundle(folder: &Path, version: &str, id: &str, log: &Path) {
     let source = folder.join("program.c");
     let code = format!(
         "#include <stdio.h>\n#include <string.h>\nint main(int n, char **a) {{ FILE *f = fopen(\"{}\", \"a\"); \
-         for (int i = 1; i < n; i++) fprintf(f, \"%s \", a[i]); fprintf(f, \"\\n\"); fclose(f); \
-         if (n > 1 && !strcmp(a[1], \"agents\")) puts(\"cursor  Cursor  ready in every project\\nclaude  Claude Code  not connected\"); return 0; }}",
+         for (int i = 1; i < n; i++) fprintf(f, \"%s \", a[i]); fprintf(f, \"\\n\"); fclose(f); return 0; }}",
         log.display()
     );
     fs::write(&source, code).unwrap();
@@ -112,7 +111,7 @@ fn a_good_update_brings_the_app_the_launcher_and_the_agents() {
     assert_eq!(world.place.version().unwrap(), "1.0.1");
     assert_eq!(fs::read_link(world.path("bin/memorie")).unwrap(), world.place.app.join("Contents/MacOS/memorie"));
     assert!(!world.path("bin/unused").exists(), "made a launcher that nobody uses");
-    assert_eq!(fs::read_to_string(world.path("new.log")).unwrap(), "--version \nagents \ninstall cursor \n");
+    assert_eq!(fs::read_to_string(world.path("new.log")).unwrap(), "--version \ninstall --repair \n");
     world.is_clean();
     assert_eq!(world.place.update().unwrap(), "Memorie 1.0.1 is up to date.");
 }
@@ -213,5 +212,5 @@ fn builds_and_trials_never_update_themselves() {
     assert_eq!(app_of(&exe).unwrap(), world.place.app);
     fs::write(world.path("CACHEDIR.TAG"), "").unwrap();
     assert!(app_of(&exe).is_err());
-    assert!(!is_wanted(&world.path("data")));
+    assert!(!is_real(&world.path("data")));
 }

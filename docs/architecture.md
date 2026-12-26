@@ -17,7 +17,9 @@ Agents have three ways in, all on the same database:
 
 `memorie install <agent>` sets up one agent for the whole account: MCP server, skills and, for Claude Code and Codex,
 hooks. On launch the app links `memorie` into the first suitable folder of the login shell's PATH; it never replaces
-another file and never edits shell profiles. The first hook or tool call in a Git project adds and indexes it.
+another file and never edits shell profiles. The first hook or tool call in a Git project adds and indexes it. Another folder is added when an agent
+creates or changes a file in it, never for a question; [the rules](usage.md#a-new-project) leave out the home folder and the like. Later, what is missing or old in a connected
+agent is put back, except hooks and skills the person edited, subagents they deleted, and agents they uninstalled.
 A project the person forgets goes to `ignored.json` in the data folder: hooks stay silent and tool calls are
 refused there until `memorie join`. If a project has its own hooks too, each event is handled once.
 
@@ -58,12 +60,12 @@ Dependencies point one way: `store`, `digest`, `index`, `search`, `atlas` and `w
 
 | Event | What Memorie does |
 | --- | --- |
-| `SessionStart` | Updates the index for a moment. New chat: what the person said in earlier chats and where the work stands, in one text that fits a hook answer; without earlier chats, at most 600 characters of open errors, failed attempts, decisions and to-dos, or nothing. Resumed chat: only what other chats said since it was last used, or nothing. A few facts about the computer, only when true, such as the name Python has here |
-| `PreCompact` (Claude Code) | Saves requests, rules, files, commands and open errors of the chat, and gives instructions for the summary |
-| `SessionStart` after a compaction | When the chat kept its own note, that note. Otherwise one line with the id of its saved state, which opens whole |
-| `UserPromptSubmit` | Saves the prompt. First prompt of a chat: older words of the person about it, and the files it needs, in parts from further commands. Later prompts: on a confident match, gives at most 500 characters of files, notes and errors. Notices the agent sends itself are ignored |
+| `SessionStart` | Updates the index for a moment. New chat: a few lines on what Memorie is, and what the person said in earlier chats and where the work stands, in one text that fits a hook answer; without earlier chats, at most 600 characters of open errors, failed attempts, decisions and to-dos, or nothing. Resumed chat: only what other chats said since it was last used, or nothing. A few facts about the computer, only when true, such as the name Python has here |
+| `PreCompact` (Claude Code) | Saves requests, rules, files, commands and open errors of the chat or subagent, and tells the summary to hold only what will not come back by itself |
+| `SessionStart` after a compaction | For a chat or a subagent (`relay`): the words of who asked, the files changed with their lines, the last checks, what still runs, and the id of the whole saved state. Also the chat's own note, if it kept one. Without a transcript, only the note or that id |
+| `UserPromptSubmit` | Saves the prompt. First prompt of a chat: what to do about [the project's page](#a-projects-page), older words of the person about it, and the files it needs, in parts from further commands. Later prompts: on a confident match, gives at most 500 characters of files, notes and errors. When a large chat turns to another job, once, that a new chat may be suggested. Notices the agent sends itself are ignored |
 | `PreToolUse` | Before an edit, gives what is known about the file |
-| `PostToolUse` | Records edits and command results; condenses long output where the agent allows it |
+| `PostToolUse` | Records edits and command results, starts the project of a first file; condenses long output where the agent allows it |
 | `PostToolUseFailure` (Claude Code) | Records the failure and adds known errors |
 | `Stop` | Saves the reply, and from the transcript what no hook told, and updates the index. The turn is never given back |
 
@@ -83,6 +85,12 @@ Rules that every change must keep:
   command, so Memorie only adds context there.
 - **Codex** sends output as plain text with no exit code. Its only way to replace output also tells the model that
   the command failed, so Memorie uses it only when the text already shows a failure.
+
+## A project's page
+
+`MEMORIE.md` has an About part, which belongs to the agent and the person, and a part between marks, which the program writes from the map and only when its content changes. In a
+new project (no commits and no files of its own) the agent is told to create it with the first request; if a first file comes before it, the hook writes the page just after. `Stop` renews the kept part. In an
+existing project the agent offers it: it is told to three times at most, until an answer of its names the page. An agent without hooks hears the same with its first question to the memory, and the MCP server writes and renews the page. The page never holds chats, errors or paths of a computer, and [sharing](usage.md#share-the-map-with-your-team) uses the same file.
 
 ## MCP tools
 
@@ -110,6 +118,7 @@ gives the folders.
 | --- | --- |
 | `files`, `links`, `chunks`, `chunks_fts` | The index of the project |
 | `purposes`, `relations`, `flows` | What agents wrote about the project, with author and date |
+| `found_purposes` | What files say about themselves in doc comments, headings and manifests, shown as automatic where nobody wrote a purpose. It is not shared |
 | `gone`, `notices` | What was known about files that left, and the notices of file changes |
 | `sessions`, `events` | Chats, with their prompts and replies, whole, and tool results. `Store::talks` and `Store::words` read what was said without touching the results |
 | `notes`, `note_files` | Notes and the version of each file they refer to |
@@ -150,7 +159,8 @@ changes. With neither running, the next index update catches up.
 
 ## Keeper
 
-Without an agent, it applies only changes that plain code is sure about. With `--agent claude`, it starts one
+Without an agent, it applies only changes that plain code is sure about: it merges repeated notes, retires outdated ones and closes errors proven solved. `keeper::auto` does that once a day at most in each project; the `Stop` hook and the MCP server
+start it as a separate process, `memorie keeper --auto`, which prints nothing. With `--agent claude`, it starts one
 separate Claude Code process with no tools, hooks, MCP servers or saved session. It has a 90-second limit and a
 0.10 USD budget. Plain code checks every proposal and discards those that are not allowed. The process has
 `MEMORIE_KEEPER` set, so hooks ignore it.

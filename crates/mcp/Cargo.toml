@@ -13,6 +13,7 @@ gather.workspace = true
 index.workspace = true
 search.workspace = true
 atlas.workspace = true
+share.workspace = true
 watch.workspace = true
 keeper.workspace = true
 anyhow.workspace = true

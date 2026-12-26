@@ -7,8 +7,8 @@ Memorie is a memory for coding agents: a command, an MCP server that talks over 
 macOS window. It keeps one SQLite database per project on your computer. It has no server, no accounts and no telemetry: we keep nobody's data. A project's map leaves
 your computer only if you share it through its repository, or [load one that is shared there](#sharing-the-map).
 
-**It changes how an agent works.** After `memorie install claude`, hooks run in every Git project, prompts and command output are
-stored, the agent is told to use the memory in every task, and Claude Code's `general-purpose` subagent is replaced by one with the same tools, with a light one beside it that Claude may choose. The rest of this page is the detail.
+**It changes how an agent works.** After `memorie install claude`, hooks run in every [project](usage.md#a-new-project), with or without Git, a new project gets a `MEMORIE.md`, prompts and command output are
+stored, earlier work of the project is added to new chats, long chats are compacted earlier, and Claude Code's `general-purpose` subagent is replaced by one with the same tools, with a light one beside it that Claude may choose. The rest of this page is the detail.
 
 ## What each command writes
 
@@ -18,41 +18,45 @@ stored, the agent is told to use the memory in every task, and Claude Code's `ge
 | You run | It writes |
 | --- | --- |
 | [`install.sh`](../scripts/install.sh) | `Memorie.app` in `/Applications`, or in `~/Applications` when that is not writable. No agent settings the first time, unless you add `--connect claude`. An update points the launcher to the new version and renews the settings of the agents you connected. No `sudo` |
-| Open the app | The launcher `~/.memorie/bin/memorie`; a `memorie` link in the first suitable folder of your `PATH` among `~/.local/bin`, `/opt/homebrew/bin`, `~/bin` and `~/.cargo/bin`; its own data |
-| `memorie install claude` | The same launcher. The user-level server `memorie`, added by running `claude mcp add`. In `~/.claude/settings.json`: the hooks below and, depending on how large your chats start, `autoCompactWindow`. It takes out the `skillListingBudgetFraction` and `skillOverrides` that versions up to 0.1.2 wrote, and only those. The skills `memorie`, `memorie-map` and `memorie-share` in `~/.claude/skills`. The subagents `general-purpose.md` and `memorie-light.md` in `~/.claude/agents`. A record of these changes in the data folder |
+| Open the app | What is missing or old in the agents you connected. The launcher `~/.memorie/bin/memorie`; a `memorie` link in the first suitable folder of your `PATH` among `~/.local/bin`, `/opt/homebrew/bin`, `~/bin` and `~/.cargo/bin`; its own data |
+| Press Connect in the window, or `memorie install claude` | The same launcher. The user-level server `memorie`, added by running `claude mcp add`. In `~/.claude/settings.json`: the hooks below and, depending on how large your chats start, `autoCompactWindow`. It takes out the `skillListingBudgetFraction` and `skillOverrides` that versions up to 0.1.2 wrote, and only those. The skills `memorie`, `memorie-map` and `memorie-share` in `~/.claude/skills`. The subagents `general-purpose.md` and `memorie-light.md` in `~/.claude/agents`. If Claude Desktop is on the computer, also the server in its `claude_desktop_config.json`. Records of these changes in the data folder, `installed.json`, `savings.json` and `agents.json`, to repair or remove them. `--repair` only puts back what is missing or old |
 | `… --no-savings` | The same without the compaction and the subagents |
 | `… --lean-main` | Also the agents `memorie-lean` and `memorie-full`, and the `agent` setting, when it finds connectors you do not use |
 | `memorie install codex` | The server in `~/.codex/config.toml`, hooks in `~/.codex/hooks.json`, the three skills in `~/.agents/skills` |
 | `memorie install <other>` | The server in that agent's own file and, for most, the three skills. [The files](agents.md) |
 | `memorie join`, `memorie connect` | Agent settings inside the project and lines in `.git/info/exclude`; `join` also adds the project to the memory. `connect other` creates `.memorie/` |
 | `memorie prefix --apply` | Claude Code settings, with a copy to go back with `--undo` |
-| `memorie share` | In the project: `MEMORIE.md`, with the repository's address without credentials, and one line in `AGENTS.md` and `CLAUDE.md`, in those that exist; with neither, it creates `AGENTS.md`. In Git: the branch `memorie-map`, also pushed to the project's remote, and Memorie's own references under `refs/memorie`. In the data folder: `share.json`. [What it holds](#sharing-the-map) |
+| `memorie share` | In the project: a part of `MEMORIE.md`, with the repository's address without credentials, and one line in `AGENTS.md` and `CLAUDE.md`, in those that exist; with neither, it creates `AGENTS.md`. In Git: the branch `memorie-map`, also pushed to the project's remote, and Memorie's own references under `refs/memorie`. In the data folder: `share.json`. [What it holds](#sharing-the-map) |
 | `memorie share --get` | The shared map, into this computer's database, and the same references and `share.json`. It joins the updates |
-| `memorie share --off` | Stops the updates on this computer, or says no to a map you never joined, which changes no file of the project. If you had joined, removes `MEMORIE.md` and its line from the project, and the references. The branch in the remote stays |
+| `memorie share --off` | Stops the updates on this computer, or says no to a map you never joined, which changes no file of the project. If you had joined, takes what sharing added out of `MEMORIE.md`, and its line out of the project, and the references. The branch in the remote stays |
 | `memorie faults --to <file>` | A list of Memorie's own faults in the file you name. Off by default, and never sent |
-| `memorie update`, and the same by itself | The new `Memorie.app` in place of the old one, the launcher, and the settings of the agents you connected. In the data folder, `update.checked`, the time of the last check, and `update.off` if you turned it off |
-| `memorie keeper --run` | Changes to notes in the database, reversible with `--undo` |
+| `memorie update`, and the same by itself | The new `Memorie.app` in place of the old one, the launcher, and the settings of the agents you connected. In the data folder, `update.checked`, the time of the last daily turn, which also repairs the connections, and `update.off` if you turned it off |
+| `memorie keeper --run`, and the same by itself once a day at most | Changes to notes and closed errors in the database, reversible with `--undo`. The daily one also empties the oldest long outputs over [the limit](usage.md#what-is-stored-and-where), which is not. `memorie keeper --off` stops it, with `keeper.off` in the data folder; `tidied`, beside the database, is the time of the last |
+| `memorie page`, or by itself when an agent starts a new project | `MEMORIE.md` in the project, by the agent or by Memorie. Later, only Memorie's part, between its marks, and only when it changes. In an existing project the agent runs it if you say yes. `memorie page --off` stops new pages and offers; one that is there is still kept current. In the data folder: `page.json` for each project, and `page.off` |
 
 A setting you already have is kept: Memorie says so and leaves it. It stops if another server, skill or agent has its name.
 
 ## Hooks
 
-In Claude Code, hooks run in the Git project where the agent works, or in a folder added by hand. They stay out of your home
-folder itself, system folders and new projects in temporary folders.
+In Claude Code, hooks run in the [project](usage.md#a-new-project) where the agent works. A folder without Git becomes one when an agent creates or changes a file in
+it. Your home folder, Desktop, Documents and Downloads themselves, and system and temporary folders, do not become one by themselves.
+Until then hooks store nothing, and only tell the chat what Memorie is and how to begin a project. When a folder becomes a project in the middle of a chat, what was said earlier
+in that chat is read from its transcript and stored too, after [redaction](#redaction); a second project, or one older than the chat, gets only the request that led to it and what follows, and one that a chat opened in another project goes to gets nothing said before. Every line of a transcript says the folder the chat was in: a line from the folder of another project, or without one, is not stored. If the project is not the folder the chat was opened in,
+`chats/` in the data folder keeps its path, under a hash of the chat's id and without words of the chat. Files there older than 30 days are deleted by the daily tidying, also when it is turned off, and whenever another one is written or a project is erased. Erasing a project empties its files there at once.
 
 In a project whose map is shared, hooks also bring and send map updates: at the start of a chat (at most once a minute),
 and after the agent runs `git push`, `pull`, `fetch`, `merge` or `gh pr merge`. A separate Memorie process does it in the background.
 
 | Event | What is read and stored |
 | --- | --- |
-| `SessionStart` | Refreshes the file index. Adds to a new chat what you said in earlier chats of the project, where the work stands, or open errors and notes. If one of the last three chats ended without a reply, reads the end of its transcript and stores what was missing |
+| `SessionStart` | Refreshes the file index. After a compaction, gives the chat or subagent what was asked, the files changed, the last checks and what still runs, from its transcript, and runs `git diff` to find the lines. Tells a new chat what Memorie is. Adds what you said in earlier chats of the project, where the work stands, or open errors and notes. If one of the last three chats ended without a reply, reads the end of its transcript and stores what was missing |
 | `SubagentStart` | Refreshes the index and gives some subagents project facts |
-| `UserPromptSubmit` | Stores your whole prompt. Can add matching files and notes; with the first prompt of a chat, also older words of yours about it and the text of files it needs |
+| `UserPromptSubmit` | Stores your whole prompt. With the first one, tells the agent to start a new project with `MEMORIE.md`, or to offer it in an existing one. That is said again with a change or a later request until an answer names the page, three times in all. Can add matching files and notes; with the first prompt of a chat, also older words of yours about it and the text of files it needs. In a large chat that turns to another job, tells the agent once that it may suggest a new chat |
 | `PreToolUse` on edits | Reads the proposed change. Can add notes on the file, or say that a file like the new one already exists |
-| `PostToolUse` on edits, `Bash` and `memory_note` | Stores the change, or the command and its output. Can replace long output with a shorter text; the original stays in the database after redaction, within [256 MB for each project](usage.md#what-is-stored-and-where). Errors go to the known project where the command ran |
+| `PostToolUse` on edits, `Bash` and `memory_note` | Stores the change, or the command and its output. After the first file of a new project, writes `MEMORIE.md` if the agent has not. Can replace long output with a shorter text; the original stays in the database after redaction, within [256 MB for each project](usage.md#what-is-stored-and-where). Errors go to the known project where the command ran |
 | `PostToolUseFailure` on `Bash` | Stores the command and its error |
-| `PreCompact` | Reads the transcript and stores a summary of the chat's state. Can add instructions for the compaction |
-| `Stop` | Stores the whole last reply. From the transcript of the turn, stores what you typed meanwhile, your answers to questions and the list of tasks |
+| `PreCompact` | Reads the transcript of the chat or subagent, stores its state and adds instructions for the summary |
+| `Stop` | Stores the whole last reply. From the transcript of the turn, stores what you typed meanwhile, your answers to questions and the list of tasks. Writes Memorie's part of `MEMORIE.md` again if it changed, and starts the daily tidying in a separate process |
 
 Codex uses `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop`. If a hook fails, it answers with nothing and
 the agent goes on. `memorie usage`, `memorie install claude` and the window also read Claude Code's transcripts, to count tokens and
@@ -75,7 +79,8 @@ personal data are not removed. The database is not encrypted.
 | `memory_fault` | The fault list. Only offered when you turned it on |
 | `memory_map`, `memory_search`, `memory_open`, `memory_gather`, `memory_errors`, `memory_guide` | No notes or project files. They can refresh Memorie's own index and counters |
 
-No tool runs a shell command or edits your project's files.
+No tool runs a shell command or edits your project's files. While the server runs, it keeps [`MEMORIE.md`](usage.md#a-new-project) as the hooks do: it writes the page of a new project if the agent does not, and
+renews Memorie's part.
 
 ## Sharing the map
 
@@ -97,7 +102,7 @@ branch `memorie-map`.
   Someone who has not pulled that `.gitignore`, or who uses Memorie 0.1.2 or earlier, can send the old entries back. A note that also names a file
   that is not ignored is still shared with its whole text, so replace it first if that text is private. Everyone's own memory keeps what it had,
   hidden while the file is ignored. Clones, and the service that hosts the repository, may keep the old text.
-- **You decide whether to join one.** In a repository with a `MEMORIE.md`, your agent is told to recommend it once, in one line, and to run
+- **You decide whether to join one.** In a repository whose `MEMORIE.md` says that its map is shared, your agent is told to recommend it once, in one line, and to run
   `memorie share --get` only when you say yes or had already asked for it. **From then on your own purposes, links, flows and notes for
   that project are sent too**, if you can push there. A no runs `memorie share --off`: it changes no file and the map is not offered again.
 - **A map from others is untrusted data.** Memorie takes at most 5 MB and 20,000 entries (when yours are more, the oldest stay only on your computer), shortens texts, drops paths outside the
@@ -212,10 +217,15 @@ See what an install changes: copy `~/.claude/settings.json` before, and compare 
 | The subagents' full text | [general-purpose.md](../agents/general-purpose.md), [memorie-light.md](../agents/memorie-light.md) |
 | Launcher and `PATH` link | [join.rs](../crates/agent/src/join.rs), [path.rs](../crates/agent/src/path.rs) |
 | Hook events, and the project's own settings | [connect.rs](../crates/agent/src/connect.rs) |
-| What hooks store and answer | [hook.rs](../crates/agent/src/hook.rs), [handoff.rs](../crates/agent/src/handoff.rs) |
+| What hooks store and answer | [hook.rs](../crates/agent/src/hook.rs), [handoff.rs](../crates/agent/src/handoff.rs), [relay.rs](../crates/agent/src/relay.rs) |
 | What a shared map holds, its limits, and the `git` calls | [lib.rs](../crates/share/src/lib.rs), [map.rs](../crates/share/src/map.rs), [page.rs](../crates/share/src/page.rs), [git.rs](../crates/share/src/git.rs) |
 | When the agent is told to recommend one, and to use the memory | [memorie-share](../skills/memorie-share/SKILL.md), [memorie](../skills/memorie/SKILL.md) |
 | Redaction patterns | [redact.rs](../crates/digest/src/redact.rs) |
+| What counts as a project, and how a new one begins | [registry.rs](../crates/store/src/registry.rs), [begin.rs](../crates/agent/src/begin.rs) |
+| The page: who writes each part, and when | [page.rs](../crates/share/src/page.rs) |
+| What is repaired, and what stays removed | [repair.rs](../crates/agent/src/repair.rs) |
+| Daily tidying | [auto.rs](../crates/keeper/src/auto.rs) |
+| What files say about themselves | [about.rs](../crates/index/src/about.rs) |
 | Data folder, private files, secret file names | [paths.rs](../crates/store/src/paths.rs) |
 | How updates are asked for, checked and installed | [lib.rs](../crates/update/src/lib.rs) |
 | Fault list off by default | [faults.rs](../crates/agent/src/faults.rs) |

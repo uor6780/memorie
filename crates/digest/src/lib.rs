@@ -4,13 +4,16 @@ mod command;
 mod condense;
 mod errors;
 mod misfiled;
+mod old;
 mod place;
+mod proof;
 mod redact;
 mod repeat;
 mod shape;
 mod suite;
 
 pub use misfiled::repair;
+pub use old::settled;
 pub use place::homes;
 pub use redact::{BREAKS, clean, indented, redact, visible};
 
@@ -177,6 +180,7 @@ pub fn record_run_from(
         let previous = last_run(store, &name)?;
         let known = store.open_errors()?;
         store.add_run(session, &name, report.ok)?;
+        let proofs = if report.ok == Some(true) { Vec::new() } else { proof::of_output(cmd, start, &out) };
         match report.ok {
             Some(true) => {
                 for error in known.iter().filter(|error| closes(&store.root, &name, &store.root, error)) {
@@ -219,6 +223,13 @@ pub fn record_run_from(
             }
             None => {}
         }
+        // One check of the line may have passed, or got further than before, also when the rest is not known.
+        let is_again = |id: i64| report.known_errors.iter().any(|error| error.id == id);
+        for error in known.iter().filter(|error| !proofs.is_empty() && !is_again(error.id)) {
+            if proof::settles(&proofs, &store.root, error).is_some() && store.close_error(error.id)? {
+                report.closed.push(error.id);
+            }
+        }
         Ok(())
     })?;
     Ok(report)
@@ -230,10 +241,7 @@ fn closes(pass_start: &Path, pass: &str, start: &Path, error: &ErrorRow) -> bool
     if pass == error.command && pass_start == start {
         return true;
     }
-    let passed = place::checks(pass, pass_start);
-    let mut failed = place::checks(&error.command, start);
-    failed.retain(|check| !suite::ignores(check, error.path.as_deref()));
-    !failed.is_empty() && failed.iter().all(|failed| passed.iter().any(|pass| suite::covers(pass, failed)))
+    proof::settles(&proof::all_passed(pass, pass_start), start, error).is_some()
 }
 
 /// The command as it runs from the root of the project, where it is read again later.
@@ -266,6 +274,9 @@ fn command_mistake(store: &Store, out: &str) -> bool {
 
 /// Trusts the exit status only when it can only belong to the check.
 fn result(command: &Command, out: &str, ok: Option<bool>) -> Option<bool> {
+    if ok != Some(false) && proof::is_cut(out) {
+        return errors::verdict(out, false).filter(|passed| !passed);
+    }
     match ok {
         Some(true) if command.success_is_exact => return Some(true),
         Some(false) if command.exact_exit => return Some(false),

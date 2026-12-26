@@ -505,14 +505,14 @@ fn the_window_follows_how_chats_start() {
             home.write(&format!(".claude/projects/-work/s{chat}.jsonl"), &format!("{}\n{}\n{}\n", line(0), line(1), line(2)));
         }
     };
-    for (start, window) in [(40_000, 260_000), (70_000, 300_000)] {
+    for (start, window) in [(40_000, 260_000), (90_000, 300_000)] {
         chats(start);
         let said = home.run("install claude");
         assert!(said.contains(&format!("before {window} tokens (yours start at about {start})")), "{said}");
         assert_eq!(home.settings()["autoCompactWindow"], window);
     }
     home.open();
-    assert!(home.run("status --project work").contains("before 300000 tokens (yours start at about 70000)"));
+    assert!(home.run("status --project work").contains("before 300000 tokens (yours start at about 90000)"));
     chats(210_000);
     assert!(!home.run("install claude").contains("compacted before"));
     assert!(home.settings().get("autoCompactWindow").is_none());

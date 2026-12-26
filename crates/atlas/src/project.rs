@@ -50,11 +50,16 @@ impl Project {
         self.purposes.get(&format!("{kind}:{path}"))
     }
 
+    /// Whether an agent or a person said what it is for. The rest may only have its own words.
+    pub fn is_described(&self, kind: &str, path: &str) -> bool {
+        self.purpose(kind, path).is_some_and(|purpose| !purpose.automatic)
+    }
+
     /// Files by importance; the described ones count more when `described_first`.
     pub fn ranked(&self, described_first: bool) -> Vec<&FileRow> {
         let mut files: Vec<&FileRow> = self.files.values().collect();
         files.sort_by_cached_key(|file| {
-            let bonus = match described_first && self.purpose("file", &file.path).is_some() {
+            let bonus = match described_first && self.is_described("file", &file.path) {
                 true => 40,
                 false => 0,
             };
@@ -115,8 +120,12 @@ fn purposes(store: &Store, files: &BTreeMap<String, FileRow>) -> Result<HashMap<
             may_be_old: !hash.is_empty() && now != Some(&hash),
             hash,
             subject: subject.clone(),
+            automatic: false,
         };
         found.insert(subject, purpose);
+    }
+    for purpose in store.found_purposes()? {
+        found.entry(purpose.subject.clone()).or_insert(purpose);
     }
     Ok(found)
 }

@@ -118,10 +118,13 @@ fn one(session: &Session, lever: &Lever, assumed: &Assumed, owed: &mut f64, tota
             prefix = prefix.min(size);
         }
         let body_now = context - prefix_real;
-        let restart = at > 0 && starts_over(call, real);
+        let over = at > 0 && starts_over(call, real);
+        // With an earlier window, Claude Code's own compaction would not have come here: the chat goes on.
+        let moved = over && ceiling.is_some() && call.auto.is_some();
+        let restart = over && !moved;
 
         // How much of the earlier context the provider really had in its cache.
-        let hit = if real > 0.0 { (call.cache_read / real).min(1.0) } else { 1.0 };
+        let hit = if real > 0.0 && !moved { (call.cache_read / real).min(1.0) } else { 1.0 };
         let beyond = (call.cache_read - real).max(0.0);
         let growth = context - real;
         let mut added = 0.0;
@@ -131,7 +134,7 @@ fn one(session: &Session, lever: &Lever, assumed: &Assumed, owed: &mut f64, tota
             body = body_now.min(body);
         } else if body_now >= real_body {
             added = kept(&session.calls[at - 1], call, body_now - real_body, keep, assumed);
-        } else if real_body > 0.0 {
+        } else if real_body > 0.0 && !moved {
             body *= body_now / real_body;
         }
         real = context;
@@ -177,13 +180,13 @@ fn one(session: &Session, lever: &Lever, assumed: &Assumed, owed: &mut f64, tota
                 total.compactions += 1;
                 total.calls += 2.0;
                 // The compaction call reads everything and writes the summary.
-                total.cache_read += before * hit;
+                total.read(before * hit, call);
                 total.write(before * (1.0 - hit), hour);
                 total.output += assumed.summary + call.output * talk;
                 // The next call writes the new context whole, prefix included.
                 total.write(sent, hour);
                 total.calls += lever.rework_calls;
-                total.cache_read += lever.rework_calls * sent;
+                total.read(lever.rework_calls * sent, call);
                 total.write(lever.rework_calls * assumed.rework_added, hour);
                 total.output += lever.rework_calls * assumed.rework_output;
             }
@@ -210,7 +213,7 @@ fn one(session: &Session, lever: &Lever, assumed: &Assumed, owed: &mut f64, tota
         let paid = call.input + call.cache_write;
         let plain = if paid > 0.0 { call.input / paid } else { 0.0 };
         total.calls += 1.0;
-        total.cache_read += read;
+        total.read(read, call);
         total.input += fresh * plain;
         total.write(fresh * (1.0 - plain), call.hour_share());
         total.output += call.output * talk;

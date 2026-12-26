@@ -29,7 +29,8 @@ fn mark() -> Result<PathBuf> {
 
 fn is_ours(path: &Path, mark: &Value) -> Result<bool> {
     let known = path.to_str().and_then(|path| mark.get(path)).and_then(Value::as_str);
-    Ok(known.is_some() && read(path)?.as_deref() == known)
+    // An empty file is a write that was cut short.
+    Ok(known.is_some() && read(path)?.is_some_and(|text| Some(text.as_str()) == known || text.is_empty()))
 }
 
 /// Claude Code knows an agent by the `name` in its first lines, not by its file.
@@ -63,6 +64,27 @@ pub(crate) fn deleted(folder: &Path) -> Result<Vec<String>> {
         Path::new(path).starts_with(folder) && fs::symlink_metadata(path).is_err()
     });
     Ok(gone.filter_map(|(_, text)| text.as_str().and_then(name).map(str::to_owned)).collect())
+}
+
+/// Whether Memorie wrote any in `folder`.
+pub(crate) fn has_any(folder: &Path) -> Result<bool> {
+    Ok(read_json(&mark()?)?.as_object().into_iter().flatten().any(|(path, _)| Path::new(path).starts_with(folder)))
+}
+
+/// Whether one of them was left empty.
+pub(crate) fn is_cut_short(folder: &Path) -> Result<bool> {
+    let known = read_json(&mark()?)?;
+    let mut paths = known.as_object().into_iter().flatten().map(|(path, _)| Path::new(path)).filter(|path| path.starts_with(folder));
+    Ok(paths.any(|path| fs::metadata(path).is_ok_and(|found| found.len() == 0)))
+}
+
+/// Forgets the ones of a folder that is gone, so that they are not taken for deleted one by one.
+pub(crate) fn forget(folder: &Path) -> Result<()> {
+    let mut known = read_json(&mark()?)?;
+    if let Some(all) = known.as_object_mut() {
+        all.retain(|path, _| !Path::new(path).starts_with(folder));
+    }
+    write(&mark()?, &format!("{known:#}\n"))
 }
 
 /// What `add` did. `main` is the agent for the main session, when it was asked for and could be written.

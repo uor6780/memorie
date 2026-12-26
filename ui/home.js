@@ -186,7 +186,7 @@
       float flap = max(fold, max(.58-u.x, .76-u.y));
       c = mix(c, uEdge, clamp(.5-flap/e,0.,1.));
       vec2 g = (u-vec2(.41,.43))/.6;
-      vec2 cell = vec2(mod(vT,8.), floor(vT/8.)), t = (cell + vec2(.5+g.x*.8125,.5-g.y*.8125))/vec2(8.,4.);
+      vec2 cell = vec2(mod(vT,8.), floor(vT/8.)), t = (cell + vec2(.5+g.x*.8125,.5-g.y*.8125))/vec2(8.,5.);
       vec4 l = texture(uLogo, t, -.7);
       if (max(abs(g.x),abs(g.y)) < .56) c = c*(1.-l.a) + l.rgb;
     }
@@ -229,7 +229,7 @@
   function grow(project, w, h, foot) {
     var area = w * (h - foot), r = rng(project.id || project.name), named = area > 100000, small = Math.max(.76, Math.min(1, area / 130000));
     var files = read(project, Math.round(Math.max(20, Math.min(96, area / 3000))), Math.round(Math.max(5, Math.min(24, area / 9000))));
-    var find = window.MemorieFormat.finder(files), hubs = [], by = Object.create(null), i, j, n;
+    var find = window.MemorieFormat.finder(files), shared = window.MemorieFormat.shared, hubs = [], by = Object.create(null), i, j, n;
     function hub(d) {
       if (by[d]) return by[d];
       var up = d === '' ? null : hub(d.lastIndexOf('/') < 0 ? '' : d.slice(0, d.lastIndexOf('/')));
@@ -243,7 +243,7 @@
     var room = Math.max(3, Math.round(area / 5000 / hubs.length)), most = 1, count = 0;
     hubs.forEach(function (h) {
       most = Math.max(most, h.busy);
-      h.files.sort(function (a, b) { return b.bad - a.bad || b.weight - a.weight; });
+      h.files.sort(function (a, b) { return b.bad - a.bad || (b.path === shared) - (a.path === shared) || b.weight - a.weight; });
       h.files = h.files.slice(0, Math.min(room, 12)); count += h.files.length;
     });
     var unit = Math.max(38, Math.min(92, Math.sqrt(area / ((count + hubs.length * 1.5) * 2.1)))), side = 24 / unit;
@@ -431,7 +431,7 @@
     if (drawn[dark]) return done(drawn[dark]);
     var ready = done; done = function (c) { ready(drawn[dark] = c); };
     var set = window.MEMORIE_ICONS || {}, keys = Object.keys(set), c = document.createElement('canvas'), g = c.getContext('2d'), left = keys.length;
-    c.width = 1024; c.height = 512; if (!left) done(c);
+    c.width = 1024; c.height = 640; if (!left) done(c);
     keys.forEach(function (k, i) {
       var im = new Image(), end = function () { if (!--left) done(c); };
       im.onload = function () { g.drawImage(im, i % 8 * 128 + 12, (i >> 3) * 128 + 12, 104, 104); end(); };
@@ -506,13 +506,21 @@
   function total() {
     var all = window.MEMORIE || [], known = all.filter(function (p) { return Number.isFinite(p.spent) && Number.isFinite(p.saved); });
     function sum(k) { return known.reduce(function (n, p) { return n + p[k]; }, 0); }
-    return { spent: sum('spent'), saved: sum('saved'), of: all.length, in: known.length, soon: !known.length && all.some(function (p) { return Number.isFinite(p.saved); }) };
+    var by = known.every(function (p) { return Array.isArray(p.savedBy); }) ? [0, 1, 2, 3].map(function (i) { return known.reduce(function (n, p) { return n + p.savedBy[i]; }, 0); }) : [];
+    return { spent: sum('spent'), saved: sum('saved'), by: by, of: all.length, in: known.length, soon: !known.length && all.some(function (p) { return Number.isFinite(p.saved); }) };
   }
   /* the bar is every token there would have been; the part that stands out is what Memorie spared */
   function bar(spent, saved) {
     var b = el('span', 'hc-bar'), part = el('span', 'hc-part'); b.setAttribute('aria-hidden', 'true');
     part.style.width = share(spent, saved) * 100 + '%'; if (saved > 0) b.append(part);
     return { box: b, part: part };
+  }
+  /* from what the saving comes, the largest first; without its parts, what it is */
+  function sources(by) {
+    var from = ['lighter subagents', 'compacting earlier', 'shorter command outputs'].map(function (name, i) { return [by[i], name]; })
+      .filter(function (s) { return s[0] > 0; }).sort(function (a, b) { return b[0] - a[0]; }).map(function (s) { return tokens(s[0]) + ' from ' + s[1]; });
+    var less = [[by[0], 'heavier subagents'], [by[1], 'compacting earlier'], [by[3], 'what Memorie added']].filter(function (s) { return s[0] < 0; }).map(function (s) { return tokens(-s[0]) + ' for ' + s[1]; });
+    return from.length ? from.join(', ') + (less.length ? ', minus ' + less.join(' and ') : '') : 'what Memorie avoided, minus what it added';
   }
   /* what is saved, over its part of the whole. News turn its digits like a counter; nothing moves on arriving. Pressing it
      says what counts */
@@ -539,7 +547,7 @@
       if (turn) line.part.style.width = (showed || 0) * 100 + '%';
     } else press.append(el('span', 'hc-cut', 'All tokens count, cached ones included')), box.classList.add('none');
     showed = share(t.spent, t.saved);
-    tip.textContent = 'Spent is every token Claude Code processed since Memorie was installed, in the chats of these projects still on this computer. Saved is an estimate: what Memorie avoided, minus what it added.'
+    tip.textContent = 'Spent is every token Claude Code processed since Memorie was installed, in the chats of these projects still on this computer. Saved is an estimate: ' + sources(t.by) + '.'
       + (t.in < t.of ? ' Counted in ' + t.in + ' of ' + t.of + ' projects; nothing is known yet of the others.' : '');
     function show(on) { press.setAttribute('aria-expanded', String(on)); }
     function away(e) { if (!box.contains(e.target)) show(false); }
@@ -633,11 +641,18 @@
     /* new data mounts Home again: what was being typed goes on */
     var back = performance.now() - left.time < 60 ? left : null, gl = null;
     if (back) { input.value = back.text; if (back.on) { input.focus({ preventScroll: true }); input.setSelectionRange(back.at, back.at); } }
-    function keep() { left = { time: performance.now(), text: input.value, on: document.activeElement === input, at: input.selectionStart, entry: gl ? entry : 1 }; }
+    function keep() { left = { time: performance.now(), text: input.value, on: document.activeElement === input, at: input.selectionStart, entry: gl ? entry : 1, cards: Object.fromEntries(cards.map(function (c) { return [c.p.id, { at: c.li.hidden ? null : [c.at[0] + c.dx, c.at[1] + c.dy], scene: c.scene, yaw: c.yaw, pitch: c.pitch }]; })) }; }
     if (input.value) filter();
     arrange();
     /* a scroll bar that takes room has just made the area narrower */
     arrange();
+    /* the news are seen to arrive: cards slide to their new place, and a new project grows from its name */
+    if (back && !calm.matches && !window.MemorieRest.still && Object.keys(back.cards).length) cards.forEach(function (c) {
+      var was = back.cards[c.p.id]; if (c.li.hidden || !c.at) return;
+      if (!was) { c.fresh = true; return; }
+      c.was = was.scene; c.yaw = was.yaw; c.pitch = was.pitch;
+      if (was.at && !broken) { c.dx = was.at[0] - c.at[0]; c.dy = was.at[1] - c.at[1]; shift(c); }
+    });
 
     gl = broken ? null : had ? had.gl : canvas.getContext('webgl2', { antialias: false, depth: false, alpha: true, premultipliedAlpha: true, powerPreference: 'low-power' });
     if (!gl) {
@@ -696,19 +711,19 @@
     }
     /* a tile is laid out when it is first seen and again when its shape has changed; what was there glides to its new place */
     function prepare(c) {
-      var w = c.at[2], h = c.at[3], old = c.scene;
-      if (!old || !late && (old.w !== w || old.h !== h)) {
+      var w = c.at[2], h = c.at[3], old = c.scene || c.was; c.was = null;
+      if (!c.scene || !late && (old.w !== w || old.h !== h)) {
         var s = grow(c.p, w, h, c.foot);
         if (old && !calm.matches) {
           var was = {}, k = old.unit / s.unit;
           old.nodes.forEach(function (n) { was[n.key] = n.q; });
-          s.nodes.forEach(function (n) { var q = was[n.key] || (n.hub || n.of || n).up && was[(n.hub || n.of || n).up.key]; n.from = q ? [q[0] * k, q[1] * k, q[2]] : n.to; n.q = n.from.slice(); });
+          s.nodes.forEach(function (n) { var q = was[n.key] || (n.hub || n.of || n).up && was[(n.hub || n.of || n).up.key]; n.from = q ? [q[0] * k, q[1] * k, q[2]] : n.to; n.q = n.from.slice(); n.grow = !was[n.key]; });
           s.age = 0;
         }
-        if (!old && first && entry < 1) {
+        if (!old && (c.fresh || first && entry < 1)) {
           var mid = s.nodes[0].to;
           s.nodes.forEach(function (n) { n.from = mid; n.q = mid.slice(); n.grow = n.kind !== 2; });
-          s.age = -.12 * Math.min(6, cards.indexOf(c));
+          s.age = c.fresh ? -.3 : -.12 * Math.min(6, cards.indexOf(c)); c.fresh = false;
         }
         c.scene = s; unload(c);
       }
@@ -942,6 +957,6 @@
     };
   }
 
-  window.MemorieHome = { mount: mount, ago: ago, tokens: tokens, percent: percent };
+  window.MemorieHome = { sources: sources, mount: mount, ago: ago, tokens: tokens, percent: percent };
   window.MemorieAir = { mount: airMount };
 })();

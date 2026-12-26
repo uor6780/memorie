@@ -14,7 +14,8 @@ What earlier chats said, decided, changed and left undone is already in this cha
 | A change to something that exists | Edit the file that has it, documents too. Add a second version when the user asks for one |
 | A request for something that may be done | Check the files. If it is there, say so and where, and offer to change it |
 | Something fails twice | `memory_errors`: it lists fixes that already failed |
-| You learned what neither the chat nor the files show | `memory_learn` beside your last check, never as a step of its own. Otherwise save nothing |
+| A task that changed files ends | Chats, the user's words and what files are for are kept by themselves. One `memory_learn` beside your last check only for what you decided or found that neither shows |
+| A new project begins | `MEMORIE.md` first, as Memorie said in the chat; `memory_guide` with `{"topic":"start"}` has its form |
 
 `memory_learn` takes `{"batch":{"notes":[{"kind":"decision","text":"...","why":"..."}],"files":[{"path":"...","purpose":"..."}]}}`. Kinds: decision, finding, failed_attempt, todo. To correct a note, start the new text with the id it replaces: `Replaces note:12: ...`.
 

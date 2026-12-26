@@ -26,7 +26,7 @@ const TITLE_CHARS: usize = 120;
 
 /// At the end of a turn, before its reply is saved, so that everything stays in the order it was said.
 pub(crate) fn turn_ended(store: &Store, session: &str, agent: &str, record: &Path) -> Result<()> {
-    let chat = transcript::read_end(record, TURN_BYTES);
+    let chat = transcript::read_end(record, TURN_BYTES, Some(&store.root));
     store.atomic(|| {
         drop_unfinished(store, session)?;
         keep(store, session, agent, &chat)
@@ -54,7 +54,7 @@ pub(crate) fn left_open(store: &Store, session: &str, record: &Path) -> Result<(
         if !is_name || kind == "reply" && !(is_known_end && changed_after(&path, ts)) {
             continue;
         }
-        let chat = transcript::read_end(&path, LEFT_BYTES);
+        let chat = transcript::read_end(&path, LEFT_BYTES, Some(&store.root));
         store.atomic(|| {
             drop_unfinished(store, &id)?;
             keep(store, &id, &agent, &chat)?;

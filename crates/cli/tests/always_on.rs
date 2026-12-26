@@ -66,14 +66,17 @@ fn a_chat_in_a_project_adds_and_indexes_it() {
 }
 
 #[test]
-fn a_chat_elsewhere_leaves_nothing() {
+fn a_question_elsewhere_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let plain = dir.path().join("notes");
     fs::create_dir(&plain).unwrap();
     // Some people keep their home folder in Git.
     fs::create_dir(dir.path().join(".git")).unwrap();
-    for folder in [dir.path(), &plain, Path::new("/"), Path::new("/usr/bin")] {
+    // It only hears how a new project begins.
+    assert!(say(&data, dir.path(), "hello").contains("a folder of its own"));
+    assert!(say(&data, &plain, "hello").contains("This is a new project"));
+    for folder in [Path::new("/"), Path::new("/usr/bin")] {
         assert_eq!(say(&data, folder, "hello").trim(), "{}", "{}", folder.display());
     }
     assert!(!data.exists());

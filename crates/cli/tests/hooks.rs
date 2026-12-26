@@ -233,13 +233,20 @@ fn a_folder_that_is_no_project_is_left_alone() {
     let world = World::new();
     let plain = world.dir.path().join("notes");
     fs::create_dir(&plain).unwrap();
-    for (event, fields) in every_event(&world) {
+    fs::write(plain.join("old.txt"), "old").unwrap();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(5_000);
+    fs::File::options().write(true).open(plain.join("old.txt")).unwrap().set_modified(past).unwrap();
+    // The change of a file in a project brings the chat there.
+    let is_change = |event: &str, fields: &Value| event == "PostToolUse" && fields["tool_name"] == "Edit";
+    for (event, fields) in every_event(&world).into_iter().filter(|(event, fields)| !is_change(event, fields)) {
         for folder in [plain.clone(), world.dir.path().join("gone"), PathBuf::from("/")] {
             let mut fields = fields.clone();
             fields["cwd"] = folder.to_str().unwrap().into();
             let answer = world.hook("s1", event, fields.clone());
             check(event, &answer);
-            if event != "PreCompact" {
+            if event == "SessionStart" && folder == plain {
+                assert!(answer == "{}" || said(&answer).starts_with("Memorie is at work here"), "{answer}");
+            } else if event != "PreCompact" {
                 assert_eq!(answer, "{}", "{event} in {}", folder.display());
             }
         }
@@ -347,7 +354,7 @@ fn a_shared_map_is_mentioned_once_in_a_chat() {
         fields.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         said(&world.hook(session, "SessionStart", fields))
     };
-    assert_eq!(start("a", json!({})), "", "nothing is shared");
+    assert!(!start("a", json!({})).contains("memorie share"), "nothing is shared");
     fs::write(world.project.join("MEMORIE.md"), "<!-- memorie:shared-map v1 -->\n# Shared project map\n").unwrap();
     assert_eq!(start("sub", json!({"agent_id": "x"})), "");
     assert_eq!(start("b", json!({"source": "resume"})), "");

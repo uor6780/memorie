@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::read::{Loaded, Session};
 use crate::sim::{Assumed, Lever, MIN_GAIN, replay, starts_over};
 use crate::totals::{
-    OUTPUT, READ, READ_WHOLE, Totals, WRITE, WRITE_1H, after_compaction, allocate, chars_per_token, fixed_prefix,
+    OUTPUT, READ, READ_LOW, READ_WHOLE, Totals, WRITE, WRITE_1H, after_compaction, allocate, chars_per_token, fixed_prefix,
     kinds, median, pauses, reported,
 };
 
@@ -39,7 +39,7 @@ pub fn usage(loaded: &Loaded, days: u64, as_json: bool) -> anyhow::Result<String
             "weighted_cost": total.cost().round(),
             "weighted_cost_reads_whole": total.cost_reads_whole().round(),
             "cost_percent": {
-                "cache_read": share(total.cache_read * READ),
+                "cache_read": share(total.cache_read_cost),
                 "cache_write": share(total.write_cost()),
                 "output": share(total.output * OUTPUT),
                 "input": share(total.input),
@@ -78,16 +78,16 @@ pub fn usage(loaded: &Loaded, days: u64, as_json: bool) -> anyhow::Result<String
     )?;
     writeln!(
         out,
-        "Measured, share of weighted cost. How a plan counts cache reads is not published, so there are two readings: x{READ} (their price) | x{READ_WHOLE} (whole)."
+        "Measured, share of weighted cost. How a plan counts cache reads is not published, so there are two readings: their price (x{READ_LOW} on Opus and Sonnet 5.5 and 5.6, x{READ} on others) | whole."
     )?;
     for (name, tokens, weight, whole) in [
-        ("cache read", total.cache_read, READ, READ_WHOLE),
+        ("cache read", total.cache_read, total.cache_read_cost / total.cache_read.max(1.0), READ_WHOLE),
         ("cache write, 5 min", total.cache_write - long, WRITE, WRITE),
         ("cache write, 1 hour", long, WRITE_1H, WRITE_1H),
         ("output", total.output, OUTPUT, OUTPUT),
         ("plain input", total.input, 1.0, 1.0),
     ] {
-        let weights = if weight == whole { weight.to_string() } else { format!("{weight} | {whole}") };
+        let weights = if weight == whole { weight.to_string() } else { format!("{weight:.2} | {whole}") };
         writeln!(
             out,
             "  {:3.0}% | {:3.0}% {name}: {} x {weights}",
@@ -306,7 +306,7 @@ pub fn simulation(loaded: &Loaded, days: u64, as_json: bool) -> anyhow::Result<S
     let base = replay(sessions, &Lever::default(), &assumed);
     let off = (base.cost() / real.cost().max(1.0) - 1.0) * 100.0;
     let assumptions = vec![
-        format!("Weights: cache read x{READ}, cache write x{WRITE}, output x{OUTPUT}, plain input x1; writes that last an hour x{WRITE_1H}. COST counts cache reads at x{READ}, their price; WHOLE at x{READ_WHOLE}. Which one a plan's limit uses is not published."),
+        format!("Weights: cache read x{READ_LOW} on Opus and Sonnet 5.5 and 5.6 and x{READ} on others, cache write x{WRITE}, output x{OUTPUT}, plain input x1; writes that last an hour x{WRITE_1H}. COST counts cache reads at their price; WHOLE as plain input. Which one a plan's limit uses is not published."),
         "Fewer calls: that part of the calls of subagents is left out, evenly. What they return and write stays and arrives with the next call. Whether the model can ask for that much at once is not known.".into(),
         "Less output of subagents: only what they write is cheaper; the context keeps its size.".into(),
         "Window of main sessions or of subagents: compacts only those, as built-in compaction does.".into(),

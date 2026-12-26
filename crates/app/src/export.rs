@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
     env,
-    fmt::Write,
+    fmt::Write as _,
     fs,
+    io::Read as _,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex, PoisonError, atomic::{AtomicU64, Ordering}},
@@ -18,6 +19,9 @@ const TITLE_CHARS: usize = 80;
 const TEXT_CHARS: usize = 180;
 /// A whole note, as long as agents may write it. The map cuts its own label.
 const NOTE_CHARS: usize = 2000;
+/// The map of the project that Memorie keeps for every agent, in the project itself.
+const SHARED_MAP: &str = "MEMORIE.md";
+const DOCUMENT_BYTES: u64 = 64 * 1024;
 const MIN_REQUEST_CHARS: usize = 12;
 /// An agent's own save can reach the disk a little after its edit is recorded.
 const SAVE_MARGIN_MS: i64 = 60_000;
@@ -58,11 +62,14 @@ struct Spending {
     /// What it did not process thanks to Memorie, less what Memorie added. Can be negative. Nothing until there
     /// is enough to measure it.
     saved: Option<i64>,
+    /// The parts of what was saved: light subagents, earlier compaction, shorter outputs, and what Memorie added.
+    #[serde(default, rename = "savedBy")]
+    parts: Option<[i64; 4]>,
 }
 
 impl From<meter::Totals> for Spending {
     fn from(totals: meter::Totals) -> Self {
-        Self { spent: i64::try_from(totals.spent).ok(), saved: Some(totals.saved) }
+        Self { spent: i64::try_from(totals.spent).ok(), saved: Some(totals.saved), parts: Some(totals.parts) }
     }
 }
 
@@ -351,7 +358,7 @@ fn read_totals(file: &Path) -> Totals {
         fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
     let spending = |entry| match entry {
         Entry::Now(spending) => spending,
-        Entry::Saved(saved) => Spending { spent: None, saved: Some(saved) },
+        Entry::Saved(saved) => Spending { saved: Some(saved), ..Spending::default() },
     };
     entries.into_iter().map(|(folder, entry)| (folder, spending(entry))).collect()
 }
@@ -406,6 +413,9 @@ fn raw(store: &Store) -> Result<String> {
         } else {
             (String::new(), file.mtime, file.summary.as_str())
         };
+        // This one is written to be read, so it is shown instead of what was last asked for.
+        let words = if file.path == SHARED_MAP { document(&store.root.join(SHARED_MAP)) } else { None };
+        let text = words.unwrap_or_else(|| short(text, TEXT_CHARS));
         write!(
             out,
             "{}|{}|{}|{}|{}|{}|{}|{}",
@@ -415,7 +425,7 @@ fn raw(store: &Store) -> Result<String> {
             file.edits,
             author,
             minutes(when),
-            field(&short(text, TEXT_CHARS)),
+            field(&text),
             references(links.get(&file.path).into_iter().flatten()),
         )?;
         if let Some((count, message)) = errors.get(&file.path) {
@@ -548,8 +558,49 @@ fn whole(text: &str) -> String {
     short(&text.split_whitespace().collect::<Vec<_>>().join(" "), NOTE_CHARS)
 }
 
+/// The start of a Markdown file as a person reads it: its lines, without its title, comments and marks.
+fn document(path: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    fs::File::open(path).ok()?.take(DOCUMENT_BYTES).read_to_end(&mut bytes).ok()?;
+    let text = plain(&String::from_utf8_lossy(&bytes));
+    (!text.is_empty()).then(|| homely(&text))
+}
+
+fn plain(markdown: &str) -> String {
+    let mut text = String::new();
+    let mut rest = markdown;
+    while let Some((before, comment)) = rest.split_once("<!--") {
+        text += before;
+        rest = comment.split_once("-->").map_or("", |(_, after)| after);
+    }
+    text += rest;
+    let mut out = String::new();
+    for line in text.lines().map(str::trim_end) {
+        let line = if line.starts_with('#') { line.trim_start_matches('#').trim_start() } else { line };
+        if line.is_empty() && (out.is_empty() || out.ends_with("\n\n")) {
+            continue;
+        }
+        out += &line.replace("**", "").replace('`', "");
+        out.push('\n');
+    }
+    // The card already has the name of the file as its title.
+    if let Some((title, body)) = out.split_once('\n')
+        && text.trim_start().starts_with("# ")
+        && !body.trim().is_empty()
+        && !title.is_empty()
+    {
+        out = body.to_owned();
+    }
+    let out = out.trim();
+    match out.char_indices().nth(NOTE_CHARS) {
+        // A line cut in two reads as a mistake.
+        Some((end, _)) => format!("{}\n\u{2026}", out[..end].rsplit_once('\n').map_or(&out[..end], |(whole, _)| whole).trim_end()),
+        None => out.to_owned(),
+    }
+}
+
 /// The text with the home folder as `~`, which is shorter and does not show who uses the computer.
-fn homely(text: &str) -> String {
+pub fn homely(text: &str) -> String {
     home().map_or_else(|| text.to_owned(), |home| without_home(text, &home.to_string_lossy()))
 }
 
@@ -915,6 +966,21 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_map_shows_its_own_words() {
+        let (dir, store) = project();
+        fs::write(
+            dir.path().join("MEMORIE.md"),
+            "<!-- a mark\nof two lines -->\n# Shared project map\n\n## About\n\n\n**Shop** sells `tickets`.\n- src: the code\n",
+        )
+        .unwrap();
+        store.upsert_file(&file("MEMORIE.md")).unwrap();
+        let raw = raw(&store).unwrap();
+        assert!(raw.contains("|About%0A%0AShop sells tickets.%0A- src: the code|"), "{raw}");
+        let long = plain(&"one line of words\n".repeat(400));
+        assert!(long.chars().count() <= NOTE_CHARS + 2 && long.ends_with("words\n\u{2026}"));
+    }
+
+    #[test]
     fn shortened_output_is_not_a_saving() {
         let (_dir, store) = project();
         store.add_usage("s", "condense", 40_000, 800).unwrap();
@@ -937,7 +1003,7 @@ mod tests {
             panic!("it never ended");
         };
 
-        let figures = Spending { spent: Some(900), saved: Some(-7) };
+        let figures = Spending { spent: Some(900), saved: Some(-7), parts: Some([1, 2, 0, -10]) };
         let known = fresh();
         let (open, wait) = std::sync::mpsc::channel::<()>();
         let totals = Totals::from([(folder.clone(), figures)]);
@@ -961,7 +1027,11 @@ mod tests {
 
         // What 0.1.3 left is shown until it is measured again.
         fs::write(&file, format!("{{\"{folder}\": 41}}")).unwrap();
-        let old = Spending { spent: None, saved: Some(41) };
+        let old = Spending { saved: Some(41), ..Spending::default() };
+        assert_eq!(last_known(fresh(), &file, &root, || panic!("cannot measure (expected)")), Some(old));
+        // So is what a version without the parts left.
+        fs::write(&file, format!("{{\"{folder}\": {{\"spent\": 900, \"saved\": 41}}}}")).unwrap();
+        let old = Spending { spent: Some(900), ..old };
         assert_eq!(last_known(fresh(), &file, &root, || panic!("cannot measure (expected)")), Some(old));
         fs::write(&file, "damaged").unwrap();
         assert_eq!(last_known(fresh(), &file, &root, || panic!("cannot measure (expected)")), None);
@@ -1023,9 +1093,10 @@ mod tests {
             name: "gone".into(),
             last_opened: 0,
         };
-        let card = serde_json::to_value(fill(&project, &store, Spending { spent: Some(90), saved: Some(-5) }).unwrap()).unwrap();
+        let card = serde_json::to_value(fill(&project, &store, Spending { spent: Some(90), saved: Some(-5), parts: Some([3, 0, 0, -8]) }).unwrap()).unwrap();
         assert_eq!(card["missing"], true);
         assert_eq!((&card["spent"], &card["saved"]), (&90.into(), &(-5).into()));
+        assert_eq!(card["savedBy"], serde_json::json!([3, 0, 0, -8]));
         assert_eq!(
             card["purposes"][0],
             serde_json::json!({"subject": "file:a.ts", "purpose": "Reads", "author": "cursor", "old": true})

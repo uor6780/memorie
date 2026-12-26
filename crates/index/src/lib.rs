@@ -1,8 +1,10 @@
 //! Incremental scan of project files into chunks and links.
 
+mod about;
 mod links;
 mod manifest;
 mod mask;
+mod meaning;
 mod names;
 mod select;
 pub use select::sizes;
@@ -122,6 +124,7 @@ struct Indexed {
     row: FileRow,
     chunks: Vec<Prepared>,
     links: Vec<String>,
+    about: about::About,
 }
 
 struct Prepared {
@@ -143,6 +146,7 @@ pub fn sync(store: &Store, budget: Duration) -> Result<SyncReport> {
         Some(files) => relink_pending(store, files, budget, &mut report),
         None => Ok(()),
     });
+    let result = result.and_then(|()| meaning::settle(store, deadline)).map(|settled| report.settled |= settled);
     store.conn.busy_timeout(Duration::from_millis(waited.max(0) as u64))?;
     match result {
         Ok(()) => Ok(report),
@@ -214,6 +218,7 @@ fn sync_until(
             store.atomic(|| {
                 gone.iter().try_for_each(|path| {
                     names.left(store, path, &[], None)?;
+                    meaning::left(store, path)?;
                     store.file_gone(path)
                 })
             })?;
@@ -383,10 +388,12 @@ pub fn sync_file(store: &Store, path: &Path) -> Result<()> {
     let Some(found) = found else {
         if let Some(before) = before {
             Names::read(store)?.left(store, &path, &[], None)?;
+            meaning::left(store, &path)?;
             store.file_gone(&path)?;
             if !before.hash.is_empty() && is_missing(&absolute) {
                 report.removed_paths.push(path);
             }
+            meaning::settle_places(store)?;
         }
         return report.settle(store);
     };
@@ -403,6 +410,7 @@ pub fn sync_file(store: &Store, path: &Path) -> Result<()> {
     if hash.is_none() && matches!(content, Content::Text(_)) {
         relink(store, &[path], &paths)?;
     }
+    meaning::settle_places(store)?;
     Ok(())
 }
 
@@ -496,6 +504,7 @@ fn read(absolute: &Path, found: &Found, before: Option<&str>, paths: &Paths) -> 
         },
         chunks,
         links: paths.links(&found.path, &redacted),
+        about: about::about(&found.path, &redacted),
     }))
 }
 
@@ -514,6 +523,7 @@ fn save(store: &Store, found: &Found, content: &Content, names: &Names) -> Resul
         }
         Content::Unusable => {
             names.left(store, &found.path, &[], Some(found.mtime))?;
+            meaning::left(store, &found.path)?;
             store.file_gone(&found.path)?;
             return Ok(Saved::Same);
         }
@@ -558,10 +568,12 @@ fn save(store: &Store, found: &Found, content: &Content, names: &Names) -> Resul
         } else if indexed.row.size > 0
             && let Some(from) = moved_from(store, path, &indexed.row.hash)?
         {
+            meaning::left(store, &from)?;
             store.file_moved(&from, path)?;
             saved = Saved::MovedFrom(from);
         }
     }
+    meaning::save(store, path, &indexed.about, &indexed.row.hash)?;
     store.index_purposes(path)?;
     names::compare_versions(store, path, &indexed.row.hash)?;
     Ok(saved)
