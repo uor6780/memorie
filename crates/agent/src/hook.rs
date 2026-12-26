@@ -181,7 +181,13 @@ fn beside(store: &Store, agent: Agent, input: &Value) -> Result<Option<String>> 
     let own = registry::has_page(&found.root) && (!is_file || found.file.ends_with(registry::PAGE));
     let page = own.then(|| registry::PAGE.to_owned());
     let made = Call { store: &other, agent, session, input }.first_page(page.as_slice());
-    Ok(made.map(|made| format!("{made} The project is not the open folder but {}.", found.root.display())))
+    Ok(made.map(|made| {
+        format!(
+            "{made} The project is not the open folder but {}. Its page is settled, so ask nothing about MEMORIE.md in this answer, \
+             neither for this project nor for the open folder.",
+            found.root.display()
+        )
+    }))
 }
 
 /// At the end of a turn: the projects this chat changed from here get what is missing.
