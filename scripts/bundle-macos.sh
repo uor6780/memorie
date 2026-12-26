@@ -47,20 +47,11 @@ done
 make_icon() { # theme, name
   set="$work/$2.iconset"
   mkdir "$set"
-  for drawing in "" -128 -32 -16; do
-    sips -s format png "$root/design/brand/icon/$1$drawing.svg" --out "$work/$1$drawing.png" >/dev/null
-  done
   for size in 16 32 64 128 256 512 1024; do
-    case "$size" in
-      16) drawing=-16 ;;
-      32) drawing=-32 ;;
-      64 | 128) drawing=-128 ;;
-      *) drawing="" ;;
-    esac
-    sips -z "$size" "$size" "$work/$1$drawing.png" --out "$work/size.png" >/dev/null
-    case "$size" in 64 | 1024) ;; *) cp "$work/size.png" "$set/icon_${size}x${size}.png" ;; esac
+    drawing="$root/design/brand/icon/$1-$size.png"
+    case "$size" in 64 | 1024) ;; *) cp "$drawing" "$set/icon_${size}x${size}.png" ;; esac
     half=$((size / 2))
-    case "$size" in 16 | 128) ;; *) cp "$work/size.png" "$set/icon_${half}x${half}@2x.png" ;; esac
+    case "$size" in 16 | 128) ;; *) cp "$drawing" "$set/icon_${half}x${half}@2x.png" ;; esac
   done
 
   iconutil -c icns "$set" -o "$contents/Resources/$2.icns"
