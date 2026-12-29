@@ -18,7 +18,7 @@ stored, earlier work of the project is added to new chats, long chats are compac
 | You run | It writes |
 | --- | --- |
 | [`install.sh`](../scripts/install.sh) | `Memorie.app` in `/Applications`, or in `~/Applications` when that is not writable. No agent settings the first time, unless you add `--connect claude`. An update points the launcher to the new version and renews the settings of the agents you connected. No `sudo` |
-| Open the app | What is missing or old in the agents you connected. The launcher `~/.memorie/bin/memorie`; a `memorie` link in the first suitable folder of your `PATH` among `~/.local/bin`, `/opt/homebrew/bin`, `~/bin` and `~/.cargo/bin`; its own data |
+| Open the app | From a disk image, the Downloads folder or the temporary place where macOS runs a download: `Memorie.app` in Applications, chosen as `install.sh` does, in place of an older one. From Downloads it is moved, not copied. The copy loses the mark of a download, because you have already allowed the app. Then, a [new version](#network) if there is one, and what is missing or old in the agents you connected. The launcher `~/.memorie/bin/memorie`; a `memorie` link in the first suitable folder of your `PATH` among `~/.local/bin`, `/opt/homebrew/bin`, `~/bin` and `~/.cargo/bin`; its own data |
 | Press Connect in the window, or `memorie install claude` | The same launcher. The user-level server `memorie`, added by running `claude mcp add`. In `~/.claude/settings.json`: the hooks below and, depending on how large your chats start, `autoCompactWindow`. It takes out the `skillListingBudgetFraction` and `skillOverrides` that versions up to 0.1.2 wrote, and only those. The skills `memorie`, `memorie-map` and `memorie-share` in `~/.claude/skills`. The subagents `general-purpose.md` and `memorie-light.md` in `~/.claude/agents`. If Claude Desktop is on the computer, also the server in its `claude_desktop_config.json`. Records of these changes in the data folder, `installed.json`, `savings.json` and `agents.json`, to repair or remove them. `--repair` only puts back what is missing or old |
 | `… --no-savings` | The same without the compaction and the subagents |
 | `… --lean-main` | Also the agents `memorie-lean` and `memorie-full`, and the `agent` setting, when it finds connectors you do not use |
@@ -30,7 +30,7 @@ stored, earlier work of the project is added to new chats, long chats are compac
 | `memorie share --get` | The shared map, into this computer's database, and the same references and `share.json`. It joins the updates |
 | `memorie share --off` | Stops the updates on this computer, or says no to a map you never joined, which changes no file of the project. If you had joined, takes what sharing added out of `MEMORIE.md`, and its line out of the project, and the references. The branch in the remote stays |
 | `memorie faults --to <file>` | A list of Memorie's own faults in the file you name. Off by default, and never sent |
-| `memorie update`, and the same by itself | The new `Memorie.app` in place of the old one, the launcher, and the settings of the agents you connected. In the data folder, `update.checked`, the time of the last daily turn, which also repairs the connections, and `update.off` if you turned it off |
+| `memorie update`, and the same by itself | The new `Memorie.app` in place of the old one, the launcher, and the settings of the agents you connected. In the data folder, `update.checked`, the time of the last turn, which also repairs the connections, and `update.off` if you turned it off |
 | `memorie keeper --run`, and the same by itself once a day at most | Changes to notes and closed errors in the database, reversible with `--undo`. The daily one also empties the oldest long outputs over [the limit](usage.md#what-is-stored-and-where), which is not. `memorie keeper --off` stops it, with `keeper.off` in the data folder; `tidied`, beside the database, is the time of the last |
 | `memorie page`, or by itself when an agent starts a new project | `MEMORIE.md` in the project, by the agent or by Memorie. Later, only Memorie's part, between its marks, and only when it changes. In an existing project the agent runs it if you say yes. `memorie page --off` stops new pages and offers; one that is there is still kept current. In the data folder: `page.json` for each project, and `page.off` |
 
@@ -111,7 +111,7 @@ branch `memorie-map`.
 
 ## Network
 
-**Updates.** Once a day at most, when a chat starts or the app is open, the installed app runs `/usr/bin/curl` to read `latest.json` and its signature
+**Updates.** Each time you open the app, and otherwise at most every three hours, when a chat starts, an agent is connected or the app is open, the installed app runs `/usr/bin/curl` to read `latest.json` and its signature
 from `https://getmemorie.pages.dev`. The request says only `Memorie` as its user agent: nothing about you, your computer, your projects or the version you
 have. Cloudflare, the web host, sees the connection and its address, like any web server. If there is a newer version, it downloads it, and
 installs it only when all of this holds:
@@ -120,7 +120,9 @@ installs it only when all of this holds:
 - The file has the size and the SHA-256 that `latest.json` says.
 - The app inside is Memorie, of that same version, newer than yours; its signature seal is whole, and it runs on your computer.
 
-The new app takes the place of the old one in one step, and if anything fails the old one stays. Then it points the launcher to the new
+The new app takes the place of the old one in one step, and if anything fails the old one stays. The download and the old app are in a hidden folder beside the app, `.memorie-update.*`, which is
+deleted when the update ends, or at the next turn if it was cut off; nothing goes to Downloads. Opening the app waits up to 2 seconds for the answer and 15 for the
+new version, and then opens as it is while the update goes on. Then it points the launcher to the new
 version and renews the settings of the agents you had connected, with the choices you made. `memorie update --off` turns this off and `--on` turns it back on.
 A build of your own never updates itself.
 
@@ -188,8 +190,9 @@ curl -fsSLO https://getmemorie.pages.dev/Memorie.tar.gz.sha256
 shasum -a 256 -c Memorie.tar.gz.sha256
 ```
 
-Releases from 0.1.1 are built by GitHub Actions with build provenance, which ties the file to a commit and a workflow. Version 0.1.0
-has none. `<repository>` is the owner and name that [the source link](https://getmemorie.pages.dev/source) opens:
+The files of [the releases on GitHub](https://getmemorie.pages.dev/releases) from 0.1.1 are built by GitHub Actions with build provenance, which ties the file to a commit and a workflow. Version 0.1.0
+has none. After 0.1.9 the site, and so the updates, serve another build of the same commit, made on the maintainer's Mac with
+[release.sh](../scripts/release.sh): it has the signature of the release key and no provenance, so check the file from GitHub. `<repository>` is the owner and name that [the source link](https://getmemorie.pages.dev/source) opens:
 
 ```sh
 gh attestation verify Memorie.tar.gz --repo <repository>

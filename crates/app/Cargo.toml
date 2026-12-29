@@ -16,6 +16,7 @@ agent.workspace = true
 digest.workspace = true
 atlas.workspace = true
 meter.workspace = true
+update.workspace = true
 watch.workspace = true
 anyhow.workspace = true
 include_dir.workspace = true

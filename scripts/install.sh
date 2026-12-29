@@ -139,6 +139,8 @@ main() {
   else
     echo "Installed Memorie $version: $app"
   fi
+  # What an install or an update that was killed left behind. A recent one may still be at work.
+  find "$dest" -maxdepth 1 \( -name '.memorie-install.*' -o -name '.memorie-update.*' \) -mmin +60 -exec rm -rf {} + 2>/dev/null || true
   if [ -n "$other" ]; then echo "An older copy is still at $other; an administrator can delete it."; fi
 
   program="$app/Contents/MacOS/memorie"

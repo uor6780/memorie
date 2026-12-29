@@ -77,7 +77,7 @@ Usage: memorie <command>
   export                       Print the project's memory as JSON
   mcp                          Serve the memory over MCP, for any client
   hook <claude|codex>          Handle an agent's hook (used by agents)
-  update                       Install the newest version now. Memorie also does it by itself, once a day at most
+  update                       Install the newest version now. Memorie also does it by itself, every few hours
       --check  Only say if there is one      --off  Not by itself      --on  By itself again
   version                      Print the version
   help [command]               Show this text, or only the part about one command
@@ -123,6 +123,16 @@ fn main() -> ExitCode {
             agent::repair();
             Ok(())
         });
+        return ExitCode::SUCCESS;
+    }
+    // The window asks for this before it opens, and reads each step.
+    if command == "update" && words.iter().any(|word| word == "--open") {
+        let tell = |step| {
+            let mut out = io::stdout();
+            // The window may have stopped listening. The update goes on.
+            let _ = writeln!(out, "{}", if step == update::Step::Newer { "newer" } else { "installed" }).and_then(|()| out.flush());
+        };
+        quietly(|| update::open(&agent::launchers()?, tell));
         return ExitCode::SUCCESS;
     }
     if command == "keeper" && words.iter().any(|word| word == "--auto") {
@@ -623,7 +633,7 @@ fn run(command: &str, words: &[String]) -> Result<()> {
             args.finish()?;
             drop(out);
             // The hooks start it too, but this is what is left when they are lost.
-            update::start();
+            update::keep();
             mcp::serve(is_named.then_some(root.as_path()))?;
         }
         _ => bail!("unknown command '{command}'; see memorie help"),

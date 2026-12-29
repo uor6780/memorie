@@ -45,8 +45,8 @@ Settings, Privacy & Security, Open Anyway. [What gets written and how to check i
 
 ## Update
 
-From 0.1.6 new versions install themselves. Once a day at most, when a chat starts or the app is open, Memorie asks its site for a new version, checks
-its signature and installs it. [What it asks and checks](trust.md#network). [The releases](https://getmemorie.pages.dev/releases) list what is new.
+New versions install themselves. Each time you open the app, before its window, and otherwise at most every three hours, Memorie asks its site for a new version, checks
+its signature and installs it. Without a connection, or when the download is long, the window opens as it is and the update goes on behind it. [What it asks and checks](trust.md#network). [The releases](https://getmemorie.pages.dev/releases) list what is new.
 
 | Command | What it does |
 | --- | --- |
@@ -54,7 +54,7 @@ its signature and installs it. [What it asks and checks](trust.md#network). [The
 | `memorie update --check` | Only say if there is a new version |
 | `memorie update --off`, `--on` | Stop or allow updates by itself |
 
-It needs an app in a folder you can write to, such as Applications; one opened from the disk image does not update. To update by hand, or from 0.1.5 or earlier, do one of these once:
+It needs an app in a folder you can write to, such as Applications. One opened from the disk image or from Downloads puts itself there and opens again. To update by hand, or from 0.1.5 or earlier, do one of these once:
 
 - **With the install line:** run it again. It also renews the settings, skills and subagents of the agents you connected for every project.
 - **With `Memorie.dmg`:** replace the app and open it once. It renews them.
@@ -83,7 +83,7 @@ scripts/bundle-macos.sh
 open target/bundle.noindex/Memorie.app
 ```
 
-`scripts/package-macos.sh` makes the file for a release, `dist/Memorie.dmg`, for Apple silicon and Intel. The app needs
+`scripts/release.sh` makes and publishes a release in one step; `--dry-run` publishes nothing, and `--built` then publishes what it made. In it, `scripts/package-macos.sh` makes `dist/Memorie.dmg`, for Apple silicon and Intel. The app needs
 macOS 14.5 or later.
 
 The app is not signed with a developer identity. You can also run the window without a bundle:
@@ -136,7 +136,7 @@ file adds nothing, and a project you forgot stays forgotten.
 | A new project gets `MEMORIE.md`, and an existing one an offer | `memorie page --off`; `--on` turns it back on. A page that is already there is still kept current; one you delete is not made again |
 | Files and folders without a description show one from their own comments, headings and manifests, marked as automatic. What an agent or a person writes takes its place | No switch: it only reads the files that are already in the memory, and it is not part of a shared map. Those of folders do go into `MEMORIE.md` |
 | Repeated or outdated notes are tidied and errors proven solved are closed, once a day at most and without an agent | `memorie keeper --off`; `--on` turns it back on, and `memorie keeper` shows the number to undo a run |
-| Once a day, and when you open the app, missing or old hooks, skills and settings of the agents you connected are put back. A hook or skill you edited stays as you left it, and a subagent you deleted stays out; a deleted hook, skill or server comes back | `memorie uninstall <agent>`; `memorie install claude --no-savings` for the subagents |
+| Every few hours, and when you open the app, missing or old hooks, skills and settings of the agents you connected are put back. A hook or skill you edited stays as you left it, and a subagent you deleted stays out; a deleted hook, skill or server comes back | `memorie uninstall <agent>`; `memorie install claude --no-savings` for the subagents |
 | New versions are installed | `memorie update --off` |
 
 You decide whether to connect an agent, create the page in an existing project, [share or join a map](#share-the-map-with-your-team), forget a project, or let the
@@ -278,7 +278,7 @@ database is not encrypted. Beside them are small files for Memorie itself:
 | `installed.json`, `savings.json`, `agents.json` | What was installed in your agents, to repair or remove it |
 | `ignored.json` | The projects you forgot |
 | `page.off`, `keeper.off`, `update.off` | What you turned off |
-| `update.checked` | When the last daily turn was |
+| `update.checked` | When the last turn was |
 
 The index respects `.gitignore` and skips hidden files, dependencies, build folders (except what Git tracks in them, up to 100 files a folder), binaries, files over 1 MB
 and common names for secret files. Known kinds of secrets are removed before text is saved, but no filter catches

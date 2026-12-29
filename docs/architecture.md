@@ -48,7 +48,7 @@ agents are in [`guides/`](../guides/) and are built into the program. [agents.md
 | `meter` | Reads real token usage from local chats and replays them to estimate a change |
 | `prefix` | Finds what every chat loads and never uses; turns it off and back on |
 | `share` | Puts a project's map in its repository and keeps it in step, with the user's `git` |
-| `update` | Asks the site for a new version, checks it and puts it in place of the installed app. The hook of a new chat and the app start it |
+| `update` | Asks the site for a new version, checks it and puts it in place of the installed app. The app starts it before its window, and later it, the hook of a new chat and the MCP server do. It also puts an app opened from a disk image in Applications |
 | `mcp` | MCP server over standard input and output |
 | `cli` | The `memorie` command |
 | `app` | The `memorie-app` window, which embeds `ui/` |

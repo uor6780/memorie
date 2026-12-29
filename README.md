@@ -30,7 +30,7 @@ In our tests the new chat did the work right 12 times of 12. [Every run, and whe
 telemetry: nothing it stores is sent to us.
 
 - **You control it.** Read, export or erase what it knows, and disconnect any agent, whenever you want.
-- **It updates itself.** Once a day at most it asks our site for a new version, checks its signature and installs it. The request carries nothing
+- **It is always the newest version.** Each time you open it, and at most every three hours while you work, it asks our site for a new one, checks its signature and installs it. The request carries nothing
   about you or your projects; the web host sees the connection, like any web server. `memorie update --off` turns it off.
 - **It is secured.** Known kinds of passwords and keys are removed before text is saved, only your user account can open the memory's folder, and
   the installer checks every download before using it.

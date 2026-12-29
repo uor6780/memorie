@@ -160,7 +160,7 @@ fn another_app_is_not_installed() {
 #[test]
 fn a_failed_swap_leaves_the_old_app() {
     let world = World::new("1.0.1", BUNDLE_ID);
-    assert!(world.place.update_with(|_, _| Err(io::Error::other("no"))).is_err());
+    assert!(world.place.update_with(|_, _| Err(io::Error::other("no")), |_| ()).is_err());
     world.is_untouched();
     // The old app is already aside when the new one cannot get in.
     let tried = Cell::new(false);
@@ -169,14 +169,14 @@ fn a_failed_swap_leaves_the_old_app() {
         fs::rename(new, new.with_extension("gone"))?;
         step_aside(new, app)
     };
-    assert!(world.place.update_with(fail).is_err() && tried.get());
+    assert!(world.place.update_with(fail, |_| ()).is_err() && tried.get());
     world.is_untouched();
-    assert!(world.place.update_with(step_aside).is_ok());
+    assert!(world.place.update_with(step_aside, |_| ()).is_ok());
     assert_eq!(world.place.version().unwrap(), "1.0.1");
 }
 
 #[test]
-fn one_at_a_time_and_one_a_day() {
+fn one_at_a_time_and_one_each_turn() {
     let world = World::new("1.0.1", BUNDLE_ID);
     let lock = fs::File::open(&world.place.app).unwrap();
     lock.lock().unwrap();
@@ -189,7 +189,7 @@ fn one_at_a_time_and_one_a_day() {
             all.into_iter().filter(|_| true).map(|one| one.join().unwrap()).filter(|is_first| *is_first).count()
         })
     };
-    assert_eq!([count(DAY), count(2 * DAY - 1), count(2 * DAY), count(1)], [1, 0, 1, 1]);
+    assert_eq!([count(TURN), count(2 * TURN - 1), count(2 * TURN), count(1)], [1, 0, 1, 1]);
 }
 
 #[test]
@@ -213,4 +213,94 @@ fn builds_and_trials_never_update_themselves() {
     fs::write(world.path("CACHEDIR.TAG"), "").unwrap();
     assert!(app_of(&exe).is_err());
     assert!(!is_real(&world.path("data")));
+}
+
+#[test]
+fn it_tells_each_step_only_when_there_is_a_newer_version() {
+    let world = World::new("1.0.1", BUNDLE_ID);
+    let told = std::cell::RefCell::new(Vec::new());
+    let tell = |step| told.borrow_mut().push((step, world.place.version().unwrap()));
+    world.place.update_with(exchange, tell).unwrap();
+    assert_eq!(*told.borrow(), [(Step::Newer, "1.0.0".to_owned()), (Step::Installed, "1.0.1".to_owned())]);
+    // The app that opens again finds nothing newer, so it cannot go round.
+    world.place.update_with(exchange, tell).unwrap();
+    assert_eq!(told.borrow().len(), 2);
+}
+
+#[test]
+fn what_a_killed_update_left_goes_away_also_without_a_new_version() {
+    let world = World::new("1.0.0", BUNDLE_ID);
+    let old = |path: PathBuf| {
+        ok(Command::new("/usr/bin/touch").args(["-h", "-t", "202001010000"]).arg(&path));
+        path
+    };
+    let (stage, install) = (world.path("apps/.memorie-update.1"), world.path("apps/.memorie-install.a"));
+    fs::create_dir_all(stage.join("Memorie.app")).unwrap();
+    fs::create_dir_all(install.join("old.app")).unwrap();
+    old(install.clone());
+    let draft = world.path("bin/memorie.77.tmp");
+    std::os::unix::fs::symlink("/nowhere", &draft).unwrap();
+    old(draft.clone());
+    // Another process may be using these now, and the last one is not ours.
+    let recent = [world.path("apps/.memorie-install.b"), world.path("bin/memorie.78.tmp"), old({
+        fs::write(world.path("bin/other.tmp"), "").unwrap();
+        world.path("bin/other.tmp")
+    })];
+    fs::create_dir(&recent[0]).unwrap();
+    fs::write(&recent[1], "").unwrap();
+    assert!(world.place.update().unwrap().contains("up to date"));
+    assert!([stage, install, draft].iter().all(|path| path.symlink_metadata().is_err()));
+    assert!(recent.iter().all(|path| path.exists()));
+    world.is_untouched();
+}
+
+#[test]
+fn an_app_opened_from_a_passing_place_goes_to_applications() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new("1.0.1", BUNDLE_ID);
+    let [apps, own, downloads, image] = ["apps", "own", "downloads", "new"].map(|name| world.path(name));
+    let program = |folder: &Path| folder.join("Memorie.app/Contents/MacOS/memorie");
+    let settle = |from: &Path, is_passing| settle_in(&program(from), is_passing, &downloads, [&apps, &own]).unwrap();
+    // One that is already in a good place stays.
+    assert_eq!(settle(&image, false), None);
+    ok(Command::new("/usr/bin/xattr").args(["-w", "com.apple.quarantine", "0083;65a00000;Safari;"]).arg(program(&image)));
+    // The older copy is replaced, and the image is left as it is.
+    assert_eq!(settle(&image, true), Some(Settled { app: world.place.app.clone(), is_new: true }));
+    assert_eq!(world.place.version().unwrap(), "1.0.1");
+    assert!(program(&image).exists());
+    let marks = Command::new("/usr/bin/xattr").arg(program(&apps)).output().unwrap();
+    assert!(!String::from_utf8_lossy(&marks.stdout).contains("quarantine"));
+    assert_eq!(settle(&image, true), Some(Settled { app: world.place.app.clone(), is_new: false }));
+    world.is_clean();
+    // From Downloads it is moved, whatever its name, and an older one takes nothing back.
+    fs::create_dir(&downloads).unwrap();
+    bundle(&downloads, "1.0.0", BUNDLE_ID, &world.path("log"));
+    let named = downloads.join("Memorie 2.app");
+    fs::rename(downloads.join("Memorie.app"), &named).unwrap();
+    let settled = settle_in(&named.join("Contents/MacOS/memorie"), false, &downloads, [&apps, &own]).unwrap();
+    assert_eq!(settled, Some(Settled { app: world.place.app.clone(), is_new: false }));
+    assert!(!named.exists() && world.place.version().unwrap() == "1.0.1");
+    // Without permission, the home folder's.
+    fs::set_permissions(&apps, fs::Permissions::from_mode(0o500)).unwrap();
+    let settled = settle(&image, true);
+    fs::set_permissions(&apps, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(settled, Some(Settled { app: own.join("Memorie.app"), is_new: true }));
+    // A damaged one is replaced, although it is not older.
+    fs::write(world.place.app.join("Contents/extra"), "").unwrap();
+    assert!(verify(&world.place.app).is_err());
+    assert_eq!(settle(&image, true), Some(Settled { app: world.place.app.clone(), is_new: true }));
+    // Two at once make no second copy in the other folder.
+    fs::remove_dir_all(own.join("Memorie.app")).unwrap();
+    fs::remove_dir_all(&world.place.app).unwrap();
+    let turn = fs::File::open(&apps).unwrap();
+    turn.lock().unwrap();
+    assert!(settle_in(&program(&image), true, &downloads, [&apps, &own]).unwrap_err().is::<Busy>());
+    assert!(!own.join("Memorie.app").exists());
+    drop(turn);
+    assert_eq!(settle(&image, true), Some(Settled { app: world.place.app.clone(), is_new: true }));
+    // Another app with that name stays, and ours goes to the other folder.
+    fs::remove_dir_all(&world.place.app).unwrap();
+    bundle(&apps, "0.1.0", "com.example.other", &world.path("log"));
+    assert_eq!(settle(&image, true), Some(Settled { app: own.join("Memorie.app"), is_new: true }));
+    assert_eq!(info(&world.place.app, "CFBundleIdentifier").unwrap(), "com.example.other");
 }

@@ -48,11 +48,11 @@ whoever can read the repository can read it. `memorie page --off` stops new page
   indexed. [What that covers](trust.md#redaction).
 - **Access:** the folder and its databases can be opened only by your user account. They are not encrypted by Memorie; FileVault, in the
   settings of your Mac, encrypts the whole disk.
-- **Network:** once a day at most, it runs the `curl` of macOS to ask getmemorie.pages.dev for a new version, and downloads it if there is one. The
+- **Network:** each time you open the app, and otherwise at most every three hours, it runs the `curl` of macOS to ask getmemorie.pages.dev for a new version, and downloads it if there is one. The
   request carries nothing about you, your computer or your projects. As with any page, Cloudflare, which hosts the site, sees the connection and
   the address it comes from. Its window can load nothing from outside.
 - **Updates:** a new version is installed only if it is signed with the key of Memorie's releases. [What is checked](trust.md#network).
-- **Downloads:** the installer checks the SHA-256 and the app's signature seal, and every release from 0.1.1 carries
+- **Downloads:** the installer checks the SHA-256 and the app's signature seal, and every release on GitHub from 0.1.1 carries
   [proof of the source it was built from](trust.md#check-it-yourself).
 
 ## When text leaves your computer
@@ -64,4 +64,4 @@ whoever can read the repository can read it. `memorie page --off` stops new page
    `memorie share --off`. Whoever can read the repository can read them, and copies stay there. You join a map only if you say yes: your agent
    recommends it once, and a no is remembered. Prompts, replies, command output and errors are never part of it. [What is shared](trust.md#sharing-the-map).
 
-The website, the downloads and the daily question for a new version are served by Cloudflare, and the source by GitHub. They see the request, as with any page.
+The website, the downloads and the question for a new version are served by Cloudflare, and the source by GitHub. They see the request, as with any page.

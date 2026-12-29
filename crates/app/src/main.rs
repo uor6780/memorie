@@ -55,7 +55,21 @@ enum UserEvent {
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let check = match args.as_slice() {
-        [] => None,
+        [] => {
+            if updates::first(true) {
+                return Ok(());
+            }
+            None
+        }
+        // It has just come from a disk image or Downloads, and must not try again and again.
+        [flag] if flag == updates::SETTLED => {
+            if updates::first(false) {
+                return Ok(());
+            }
+            None
+        }
+        // An update has just opened it again, so it does not ask once more.
+        [flag] if flag == updates::UPDATED => None,
         [flag] if flag == "--check" => Some(Check::empty(None, false)?),
         [flag, option, seconds] if flag == "--check" && (option == "--wait-join" || option == "--wait-described") => {
             let seconds = seconds.to_str().and_then(|s| s.parse().ok()).context("not a number of seconds")?;
@@ -66,7 +80,12 @@ fn main() -> Result<()> {
         }
         [flag, folder] if flag == "--check" => Some(Check::start(folder.as_ref())?),
         // Older versions of macOS pass the process number to apps opened from the Finder.
-        [psn] if psn.to_string_lossy().starts_with("-psn_") => None,
+        [psn] if psn.to_string_lossy().starts_with("-psn_") => {
+            if updates::first(true) {
+                return Ok(());
+            }
+            None
+        }
         _ => bail!("usage: memorie-app [--check [<folder> | --tour <folder>... | --wait-join <seconds> | --wait-described <seconds>]]"),
     };
     run(check)
