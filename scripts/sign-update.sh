@@ -1,7 +1,7 @@
 #!/bin/sh
 # Makes dist/latest.json and dist/latest.json.sig from dist/Memorie.tar.gz, so installed apps can update themselves.
 # Usage: scripts/sign-update.sh
-# The private key is only at ~/.config/memorie-release/update.key. Keep a copy: without it, installed apps cannot update.
+# The private key is at ~/.config/memorie-release/update.key, and scripts/keep-key.sh keeps a copy: without it, installed apps cannot update.
 set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"

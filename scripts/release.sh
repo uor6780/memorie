@@ -41,7 +41,7 @@ newest="$(printf '%s\n%s\n' "$now" "$next" | sort -t. -k1,1n -k2,2n -k3,3n | tai
 [ -z "$(git status --porcelain)" ] || fail "commit your changes first"
 [ "$(git branch --show-current)" = main ] || fail "releases come from main"
 [ -z "$(git tag -l "v$next")" ] || fail "the tag v$next is already there"
-[ -f "$HOME/.config/memorie-release/update.key" ] || fail "the release key is not on this computer"
+scripts/keep-key.sh memorie || fail "the release key is not safe"
 if [ -z "$dry" ]; then
   git fetch --quiet origin main
   git merge-base --is-ancestor origin/main HEAD || fail "main is behind origin"
